@@ -155,6 +155,9 @@ pub struct NamClapProcessor<'a> {
     pub(crate) model_l: Option<Box<StaticModel>>,
     /// Active model for the right channel in dual-mono mode (None = bypass or mono).
     pub(crate) model_r: Option<Box<StaticModel>>,
+    /// Permanent empty slot used as `active_model_r` when running in mono port
+    /// configuration so the RT path never constructs or drops an `Option<Box<StaticModel>>`.
+    pub(crate) scratch_none_model: Option<Box<StaticModel>>,
     /// Monotonic generation of the currently active model identity.
     ///
     /// Set to the generation carried by the model-install payload in

@@ -18,7 +18,7 @@ fn compute_sum_sq(samples: &[f32]) -> f32 {
 }
 
 /// Computes absolute peak and sum of squared samples over an input slice.
-#[inline(always)]
+#[inline]
 pub(crate) fn compute_peak_and_sum_sq(samples: &[f32]) -> (f32, f32) {
     let mut peak = 0.0f32;
     let mut sum_sq = 0.0f32;
@@ -32,7 +32,7 @@ pub(crate) fn compute_peak_and_sum_sq(samples: &[f32]) -> (f32, f32) {
     (peak, sum_sq)
 }
 
-#[inline(always)]
+#[inline]
 pub(crate) fn copy_silence_to_output(
     out_l: &mut Option<&mut [f32]>,
     out_r: &mut Option<&mut [f32]>,
@@ -153,7 +153,7 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
     (peak, sum_sq)
 }
 
-#[inline(always)]
+#[inline]
 fn sanitize_copy_peak_sum_sq(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
     #[cfg(target_arch = "x86_64")]
     {
@@ -167,7 +167,7 @@ fn sanitize_copy_peak_sum_sq(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
 }
 
 /// Shared fused transfer kernel for wet output and delayed dry output.
-#[inline(always)]
+#[inline(never)]
 fn copy_channels_fused(
     out_l: &mut Option<&mut [f32]>,
     out_r: &mut Option<&mut [f32]>,

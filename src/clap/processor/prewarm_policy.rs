@@ -90,11 +90,20 @@ impl ModelFamily {
             | StaticModel::Lstm2x24(_)
             | StaticModel::LstmDyn(_) => Self::Lstm,
 
-            StaticModel::ConvNet(_)
-            | StaticModel::Linear(_)
-            | StaticModel::Container(_)
-            | StaticModel::Sequential(_)
-            | _ => Self::Other,
+            StaticModel::Container(c) => c
+                .submodels()
+                .iter()
+                .map(|(_, sub)| Self::from_model(sub))
+                .max_by(|a, b| {
+                    a.worst_case_sample_cost_ns()
+                        .total_cmp(&b.worst_case_sample_cost_ns())
+                        .then_with(|| b.family_factor().total_cmp(&a.family_factor()))
+                })
+                .unwrap_or(Self::Other),
+
+            StaticModel::ConvNet(_) | StaticModel::Linear(_) | StaticModel::Sequential(_) | _ => {
+                Self::Other
+            }
         }
     }
 
@@ -403,6 +412,28 @@ mod tests {
         assert_eq!(
             clamped_step, expected_max,
             "implausible cost must be clamped to MAX_PLAUSIBLE_SAMPLE_COST_NS"
+        );
+    }
+
+    #[test]
+    fn test_prewarm_policy_container_inherits_heaviest_submodel_family() {
+        use neural_amp_modeler_rs::common::diagnostics::SystemSnapshot;
+        use neural_amp_modeler_rs::loader::LoadOptions;
+        use neural_amp_modeler_rs::loader::build::load_and_build_model;
+
+        let path = crate::clap::test_util::model_path("a2_example.nam");
+        let sys = SystemSnapshot::capture();
+        let pair = load_and_build_model(&path, &sys, false, LoadOptions::default())
+            .expect("a2_example.nam must load");
+        let model = pair.model_l.expect("fixture must build a model");
+        assert!(
+            matches!(model.as_ref(), StaticModel::Container(_)),
+            "a2_example.nam must load as a Container"
+        );
+        assert_eq!(
+            ModelFamily::from_model(model.as_ref()),
+            ModelFamily::WaveNetA2,
+            "SlimmableContainer wrapping WaveNet A2 submodels must inherit WaveNetA2 family"
         );
     }
 }

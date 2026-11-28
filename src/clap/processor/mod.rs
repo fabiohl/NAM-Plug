@@ -389,135 +389,12 @@ impl<'a> PluginAudioProcessor<'a, NamClapShared, NamClapMainThread<'a>> for NamC
             // latch-armed-but-model-less case is defensively degenerate: it
             // clears and takes the normal path.
             if self.prewarm_pending {
-                if let Some(model) = self.model_l.as_mut() {
-                    let frames_count = audio.frames_count() as usize;
-                    let family = ModelFamily::from_model(model);
-                    let is_stereo_config = self
-                        .shared
-                        .cold
-                        .selected_port_config
-                        .load(Ordering::Relaxed)
-                        == crate::clap::plugin::CONFIG_ID_STEREO;
-                    let chains = if is_stereo_config && self.model_r.is_some() {
-                        2
-                    } else {
-                        1
-                    };
-                    // The frozen family table replaces the runtime EWMA when the latch is set.
-                    let measured_cost = if self.prewarm_static {
-                        None
-                    } else {
-                        self.prewarm_cost_ns_per_sample
-                    };
-                    let step = compute_prewarm_step(
-                        frames_count,
-                        self.min_frames_count,
-                        self.sample_rate,
-                        family,
-                        measured_cost,
-                        chains,
-                    );
-                    if step > 0 {
-                        self.prewarm_zero_budget_count = 0;
-                        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-                        let step_start = rdtsc_nanos();
-                        let _ = model.prewarm_step(step);
-                        if is_stereo_config && let Some(model_r) = self.model_r.as_mut() {
-                            let _ = model_r.prewarm_step(step);
-                        }
-                        // Refine the per-sample cost estimate from the real
-                        // drain elapsed time. A step that overran half the
-                        // callback period folds in the worst observed cost
-                        // immediately so the next callback's budget shrinks
-                        // before it can breach the deadline.
-                        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-                        {
-                            if !self.prewarm_static {
-                                #[cfg(any(test, feature = "testing"))]
-                                let elapsed = {
-                                    let injected =
-                                        TEST_PREWARM_ELAPSED_NS.swap(0, Ordering::Relaxed);
-                                    if injected > 0 {
-                                        injected
-                                    } else {
-                                        rdtsc_nanos().wrapping_sub(step_start)
-                                    }
-                                };
-                                #[cfg(not(any(test, feature = "testing")))]
-                                let elapsed = rdtsc_nanos().wrapping_sub(step_start);
-
-                                if elapsed <= MAX_PLAUSIBLE_ELAPSED_NS {
-                                    let effective_frames = if frames_count > 0 {
-                                        frames_count
-                                    } else {
-                                        self.min_frames_count.max(1)
-                                    };
-                                    let effective_rate = if self.sample_rate > 0.0 {
-                                        self.sample_rate
-                                    } else {
-                                        48000.0
-                                    };
-                                    let period_ns =
-                                        (effective_frames as f64 / effective_rate) * 1e9;
-                                    let total_samples = (step * chains) as f64;
-                                    let sample_cost = elapsed as f64 / total_samples;
-                                    const EWMA_ALPHA: f64 = 0.25;
-                                    let mut ewma = match self.prewarm_cost_ns_per_sample {
-                                        Some(prev) if prev.is_finite() && prev > 0.0 => {
-                                            f64::from(prev) * (1.0 - EWMA_ALPHA)
-                                                + sample_cost * EWMA_ALPHA
-                                        }
-                                        _ => sample_cost,
-                                    };
-                                    if elapsed as f64 > 0.5 * period_ns {
-                                        ewma = ewma.max(sample_cost);
-                                    }
-                                    self.prewarm_cost_ns_per_sample = Some(ewma as f32);
-                                }
-                            }
-                        }
-                        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-                        {
-                            #[cfg(any(test, feature = "testing"))]
-                            let _ = TEST_PREWARM_ELAPSED_NS.swap(0, Ordering::Relaxed);
-                        }
-                    } else {
-                        // Budget is zero for this callback.
-                        // Track consecutive starvation; do NOT force a sample if that would break deadline.
-                        self.prewarm_zero_budget_count =
-                            self.prewarm_zero_budget_count.saturating_add(1);
-                        // Emit request_callback() and update starvation telemetry strictly on the limit
-                        // transition (== LIMIT) rather than on every subsequent callback, preventing a
-                        // callback storm while zero budget persists. Do NOT assert HOST_CONTRACT_VIOLATION
-                        // for an internal budget constraint.
-                        if self.prewarm_zero_budget_count
-                            == prewarm_policy::PREWARM_ZERO_BUDGET_STARVATION_LIMIT
-                        {
-                            self.shared
-                                .rt_to_ui
-                                .prewarm_starvation_epoch
-                                .fetch_add(1, Ordering::Relaxed);
-                            // Clear potentially elevated EWMA to retry against conservative table cost
-                            self.prewarm_cost_ns_per_sample = None;
-                            self.host.request_callback();
-                        }
-                    }
-                    let right_incomplete = is_stereo_config
-                        && self.model_r.as_ref().is_some_and(|m| !m.prewarm_complete());
-                    if !model.prewarm_complete() || right_incomplete {
-                        return self.process_dry_contained_block(
-                            &mut audio,
-                            events.input,
-                            start_nanos,
-                        );
-                    }
+                core::hint::cold_path();
+                if let Some(early) =
+                    self.handle_prewarm_pending(&mut audio, events.input, start_nanos)
+                {
+                    return early;
                 }
-                self.prewarm_pending = false;
-                self.shared
-                    .rt_to_ui
-                    .prewarm_pending
-                    .store(false, Ordering::Relaxed);
-                self.prewarm_zero_budget_count = 0;
             }
 
             // DSP block (gate, inference, resampling, output, telemetry)
@@ -537,6 +414,128 @@ impl<'a> PluginAudioProcessor<'a, NamClapShared, NamClapMainThread<'a>> for NamC
 
     fn reset(&mut self) {
         self.reset_state();
+    }
+}
+
+impl<'a> NamClapProcessor<'a> {
+    #[cold]
+    #[inline(never)]
+    fn handle_prewarm_pending(
+        &mut self,
+        audio: &mut Audio,
+        input_events: &InputEvents,
+        start_nanos: u64,
+    ) -> Option<Result<ProcessStatus, PluginError>> {
+        if let Some(model) = self.model_l.as_mut() {
+            let frames_count = audio.frames_count() as usize;
+            let family = ModelFamily::from_model(model);
+            let is_stereo_config = self
+                .shared
+                .cold
+                .selected_port_config
+                .load(Ordering::Relaxed)
+                == crate::clap::plugin::CONFIG_ID_STEREO;
+            let chains = if is_stereo_config && self.model_r.is_some() {
+                2
+            } else {
+                1
+            };
+            // The frozen family table replaces the runtime EWMA when the latch is set.
+            let measured_cost = if self.prewarm_static {
+                None
+            } else {
+                self.prewarm_cost_ns_per_sample
+            };
+            let step = compute_prewarm_step(
+                frames_count,
+                self.min_frames_count,
+                self.sample_rate,
+                family,
+                measured_cost,
+                chains,
+            );
+            if step > 0 {
+                self.prewarm_zero_budget_count = 0;
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                let step_start = rdtsc_nanos();
+                let _ = model.prewarm_step(step);
+                if is_stereo_config && let Some(model_r) = self.model_r.as_mut() {
+                    let _ = model_r.prewarm_step(step);
+                }
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                {
+                    if !self.prewarm_static {
+                        #[cfg(any(test, feature = "testing"))]
+                        let elapsed = {
+                            let injected = TEST_PREWARM_ELAPSED_NS.swap(0, Ordering::Relaxed);
+                            if injected > 0 {
+                                injected
+                            } else {
+                                rdtsc_nanos().wrapping_sub(step_start)
+                            }
+                        };
+                        #[cfg(not(any(test, feature = "testing")))]
+                        let elapsed = rdtsc_nanos().wrapping_sub(step_start);
+
+                        if elapsed <= MAX_PLAUSIBLE_ELAPSED_NS {
+                            let effective_frames = if frames_count > 0 {
+                                frames_count
+                            } else {
+                                self.min_frames_count.max(1)
+                            };
+                            let effective_rate = if self.sample_rate > 0.0 {
+                                self.sample_rate
+                            } else {
+                                48000.0
+                            };
+                            let period_ns = (effective_frames as f64 / effective_rate) * 1e9;
+                            let total_samples = (step * chains) as f64;
+                            let sample_cost = elapsed as f64 / total_samples;
+                            const EWMA_ALPHA: f64 = 0.25;
+                            let mut ewma = match self.prewarm_cost_ns_per_sample {
+                                Some(prev) if prev.is_finite() && prev > 0.0 => {
+                                    f64::from(prev) * (1.0 - EWMA_ALPHA) + sample_cost * EWMA_ALPHA
+                                }
+                                _ => sample_cost,
+                            };
+                            if elapsed as f64 > 0.5 * period_ns {
+                                ewma = ewma.max(sample_cost);
+                            }
+                            self.prewarm_cost_ns_per_sample = Some(ewma as f32);
+                        }
+                    }
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+                {
+                    #[cfg(any(test, feature = "testing"))]
+                    let _ = TEST_PREWARM_ELAPSED_NS.swap(0, Ordering::Relaxed);
+                }
+            } else {
+                self.prewarm_zero_budget_count = self.prewarm_zero_budget_count.saturating_add(1);
+                if self.prewarm_zero_budget_count
+                    == prewarm_policy::PREWARM_ZERO_BUDGET_STARVATION_LIMIT
+                {
+                    self.shared
+                        .rt_to_ui
+                        .prewarm_starvation_epoch
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.prewarm_cost_ns_per_sample = None;
+                    self.host.request_callback();
+                }
+            }
+            let right_incomplete =
+                is_stereo_config && self.model_r.as_ref().is_some_and(|m| !m.prewarm_complete());
+            if !model.prewarm_complete() || right_incomplete {
+                return Some(self.process_dry_contained_block(audio, input_events, start_nanos));
+            }
+        }
+        self.prewarm_pending = false;
+        self.shared
+            .rt_to_ui
+            .prewarm_pending
+            .store(false, Ordering::Relaxed);
+        self.prewarm_zero_budget_count = 0;
+        None
     }
 }
 

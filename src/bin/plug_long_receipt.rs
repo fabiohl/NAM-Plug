@@ -40,7 +40,7 @@ use nam_plug::receipt::LONG_ROSTER;
 use nam_plug::receipt::build::{
     BuildArtifacts, BuildOptimizations, BuildProvenance, BuildReceipt, PackageInfo,
     compare_codegen, extract_engine_provenance, hash_file, parse_pgo_workload_receipt,
-    validate_ab_opt_ceremony_receipt, validate_pgo_workload,
+    resolve_engine_identity, validate_ab_opt_ceremony_receipt, validate_pgo_workload,
 };
 use nam_plug::receipt::long_artifact::{
     ARTIFACT_EXERCISED_KEY, ARTIFACT_PATH_KEY, ARTIFACT_SHA256_KEY, ArtifactConsistency,
@@ -930,7 +930,12 @@ fn cmd_build_receipt(args: &[String]) {
 
     let cargo_lock_path = Path::new(&cargo_lock);
     let cargo_lock_sha256 = hash_file(cargo_lock_path).unwrap_or_else(|_| "absent".to_string());
-    let engine_provenance = extract_engine_provenance(cargo_lock_path);
+    let project_root = cargo_lock_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let engine_provenance = extract_engine_provenance(cargo_lock_path)
+        .with_identity(resolve_engine_identity(project_root));
 
     let pre_strip_artifact_sha256 = pre_strip_artifact_path
         .as_ref()

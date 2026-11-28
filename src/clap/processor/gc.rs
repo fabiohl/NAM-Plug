@@ -5,7 +5,7 @@
 //! Must remain alloc/lock-free (array parking-lot + overflow buffer).
 
 use super::NamClapProcessor;
-use std::sync::atomic::Ordering;
+use neural_amp_modeler_rs::common::spsc::flush_gc_parking_lot;
 
 impl<'a> NamClapProcessor<'a> {
     /// Attempts to drain items parked in the parking lot back to the SPSC GC channel.
@@ -14,26 +14,16 @@ impl<'a> NamClapProcessor<'a> {
     /// Capacity of 16 is safe: 3 slots per swap (2 channels + 1 resampler), and draining
     /// happens on every block (~0.3–1.5ms @ 48kHz), yielding >96 slots/s throughput.
     ///
-    /// Fast path via the `parking_lot_dirty` Acquire latch: the 16-slot sweep
-    /// is skipped with a single load when no GC item was ever parked since the
-    /// last drain. Set with `Release` by every cascade retirement below.
+    /// Fast path via the `parking_lot_dirty` Acquire latch. The latch is set
+    /// with `Release` before every cascade retirement, even when an item enters
+    /// the SPSC directly, so one bounded empty sweep may be conservative.
     #[inline]
     pub(super) fn drain_parking_lot(&mut self) {
-        if !self.parking_lot_dirty.load(Ordering::Acquire) {
-            return;
-        }
-        let mut any_remaining = false;
-        for slot in self.parking_lot.iter_mut() {
-            let Some(item) = slot.take() else { continue };
-            if let Err(rtrb::PushError::Full(returned)) = self.gc_tx.push(item) {
-                *slot = Some(returned);
-                any_remaining = true;
-                break;
-            }
-        }
-        if !any_remaining {
-            self.parking_lot_dirty.store(false, Ordering::Release);
-        }
+        flush_gc_parking_lot(
+            &mut self.gc_tx,
+            &mut self.parking_lot,
+            &self.parking_lot_dirty,
+        );
     }
 
     /// Flushes retired `Box` shells from the RT parking lot back into `box_gc_tx`.

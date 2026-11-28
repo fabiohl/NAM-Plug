@@ -201,11 +201,13 @@ mod tests {
     /// Measured: first wet callback per fixture (release, k=1024, model-only
     /// configuration @ 48 kHz): lstm.nam = 24 = ceil(24000/1024);
     /// wavenet_a1_standard.nam = 1 (one-shot boolean stabilization);
-    /// a2_example.nam = 7 (engine `prewarm_samples()` for the A2 cascade ∈
-    /// (6144, 7168] → ceil(R/1024) = 7).
+    /// a2_example.nam = 13 (`SlimmableContainer` with 2 WaveNet A2 submodels,
+    /// each `prewarm_samples()` = 6332; `ContainerModel::prewarm_step` splits
+    /// the aggregate budget k=1024 evenly → 512 samples/submodel/callback →
+    /// ceil(6332 / 512) = 13).
     const EXPECTED_CALLBACKS_TO_WET_LSTM: usize = 24;
     const EXPECTED_CALLBACKS_TO_WET_A1: usize = 1;
-    const EXPECTED_CALLBACKS_TO_WET_A2: usize = 7;
+    const EXPECTED_CALLBACKS_TO_WET_A2: usize = 13;
 
     // ── Acceptance: seek/loop relocation — impulse before reset leaves no
     //    tail, and the impulse response after reset equals the fresh one. ──
@@ -979,8 +981,9 @@ mod tests {
         let mut out_r_256 = vec![0.0f32; 256];
 
         // Process blocks under normal quantum: prewarm progresses and converges!
+        // `a2_example.nam` is a 2-submodel SlimmableContainer (ceil(6332/512) = 13 callbacks at k=1024).
         let mut resumed = false;
-        for _ in 0..10 {
+        for _ in 0..(EXPECTED_CALLBACKS_TO_WET_A2 + 4) {
             process_block_harness(
                 &mut normal_started,
                 &mut in_l_256,

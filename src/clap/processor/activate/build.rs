@@ -862,6 +862,7 @@ impl<'a> NamClapProcessor<'a> {
             Ok(NamClapProcessor {
                 model_l,
                 model_r,
+                scratch_none_model: None,
                 model_generation,
                 cab_slot,
                 cab_bypass,

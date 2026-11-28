@@ -631,6 +631,9 @@ pub fn evaluate_certification(
                     dependency_type: "unknown".to_string(),
                     version: "unknown".to_string(),
                     checksum: None,
+                    resolved_commit: None,
+                    resolved_dirty: None,
+                    pinned_commit: None,
                 },
                 BuildOptimizations {
                     pgo_applied: false,

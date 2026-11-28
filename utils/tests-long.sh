@@ -193,9 +193,10 @@ subcase_count() {
         *) echo 1 ;;
     esac
 }
-# Observed proptest cardinality: the property test publishes its own case
-# budget (`HEAP_PROPTEST_CASES=<n>` under `--nocapture`). An absent line leaves
-# the count unproven, which must surface as a typed GAP instead of a constant.
+# Proptest case budget: the property test prints its configured case count
+# (`HEAP_PROPTEST_CASES=<n>` under `--nocapture`). The budget is credited only
+# when that invocation passes, because proptest reports success only after every
+# case ran. An absent line records a typed GAP instead of a constant.
 heap_proptest_cases() {
     sed -n 's/^HEAP_PROPTEST_CASES=\([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | tail -n 1
 }

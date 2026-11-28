@@ -113,63 +113,8 @@ impl<'a> NamClapProcessor<'a> {
             .rt_status
             .check_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED)
         {
-            self.shared
-                .rt_to_ui
-                .non_finite_epoch
-                .fetch_add(1, Ordering::Relaxed);
-            self.rt_status.clear_flag(
-                neural_amp_modeler_rs::common::spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED,
-            );
-            let is_stereo_config = self
-                .shared
-                .cold
-                .selected_port_config
-                .load(Ordering::Relaxed)
-                == crate::clap::plugin::CONFIG_ID_STEREO;
-            if let Some(model) = self.model_l.as_mut() {
-                model.prewarm_reset();
-                self.prewarm_pending = true;
-            }
-            if is_stereo_config && let Some(model) = self.model_r.as_mut() {
-                model.prewarm_reset();
-                self.prewarm_pending = true;
-            }
-            if self.prewarm_pending {
-                self.shared
-                    .rt_to_ui
-                    .prewarm_pending
-                    .store(true, Ordering::Relaxed);
-            }
-            self.prewarm_zero_budget_count = 0;
-            // The musical gate envelope may have ingested the non-finite block
-            // (its trigger runs before the input stage sanitizes); restore its
-            // freshly-built channel state so the reconverged wet path starts clean.
-            self.musical_gate.reset();
-            // The dry delay line must not replay pre-fault history (which would
-            // leak pre-containment audio through the bypass/crossfade path), and
-            // the parameter ramps must not originate in pre-fault state.
-            self.dry_delay.reset();
-            self.smoother_in.snap_to_target();
-            self.smoother_out.snap_to_target();
-            self.smoother_cal_in.snap_to_target();
-            self.smoother_cal_out.snap_to_target();
-            // Scratch hygiene identical to `reset()`: no pre-fault sample
-            // survives in a mutable slot the wet path could read before
-            // rewriting after reconvergence (`buf_cab_zero_*` is never written
-            // and stays all-zero).
-            self.buf_host_l.fill(0.0);
-            self.buf_host_r.fill(0.0);
-            self.buf_out_l.fill(0.0);
-            self.buf_out_r.fill(0.0);
-            self.buf_os_in_l.fill(0.0);
-            self.buf_os_in_r.fill(0.0);
-            self.buf_os_model_l.fill(0.0);
-            self.buf_os_model_r.fill(0.0);
-            self.buf_xfade_dry_l.fill(0.0);
-            self.buf_xfade_dry_r.fill(0.0);
-            self.buf_xfd_scratch_l.fill(0.0);
-            self.buf_xfd_scratch_r.fill(0.0);
-            return self.process_dry_contained_block(audio, input_events, start_nanos);
+            core::hint::cold_path();
+            return self.handle_non_finite_containment(audio, input_events, start_nanos);
         }
 
         // F-PLUG-06 / T-07.3: The orchestrator is the single owner of
@@ -226,22 +171,8 @@ impl<'a> NamClapProcessor<'a> {
         // (e.g. n_samples == 0 or 0 audio channels), apply all pending events now to guarantee
         // zero event loss.
         if event_idx < event_count {
-            let mut remaining_applied = false;
-            while event_idx < event_count {
-                core::hint::cold_path();
-                self.rt_status.set_flag(RT_STATUS_EVENT_TIMING_ANOMALY);
-                self.scheduled_events[event_idx].time = 0;
-                let evt = self.scheduled_events[event_idx];
-                self.param_target()
-                    .apply(evt.param_id, evt.value, evt.is_mod, true);
-                event_idx += 1;
-                remaining_applied = true;
-            }
-            if remaining_applied {
-                self.refresh_gate_config();
-                self.bypass_xfade.trigger(self.params.bypass);
-                self.cab_bypass_xfade.trigger(self.cab_bypass);
-            }
+            core::hint::cold_path();
+            self.apply_trailing_events(event_idx, event_count);
         }
 
         // F-PLUG-06 / T-07.3: Request host restart once at block boundary if
@@ -260,6 +191,92 @@ impl<'a> NamClapProcessor<'a> {
         }
 
         Ok(ProcessStatus::Continue)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_non_finite_containment(
+        &mut self,
+        audio: &mut Audio,
+        input_events: &InputEvents,
+        start_nanos: u64,
+    ) -> Result<ProcessStatus, PluginError> {
+        self.shared
+            .rt_to_ui
+            .non_finite_epoch
+            .fetch_add(1, Ordering::Relaxed);
+        self.rt_status
+            .clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED);
+        let is_stereo_config = self
+            .shared
+            .cold
+            .selected_port_config
+            .load(Ordering::Relaxed)
+            == crate::clap::plugin::CONFIG_ID_STEREO;
+        if let Some(model) = self.model_l.as_mut() {
+            model.prewarm_reset();
+            self.prewarm_pending = true;
+        }
+        if is_stereo_config && let Some(model) = self.model_r.as_mut() {
+            model.prewarm_reset();
+            self.prewarm_pending = true;
+        }
+        if self.prewarm_pending {
+            self.shared
+                .rt_to_ui
+                .prewarm_pending
+                .store(true, Ordering::Relaxed);
+        }
+        self.prewarm_zero_budget_count = 0;
+        // The musical gate envelope may have ingested the non-finite block
+        // (its trigger runs before the input stage sanitizes); restore its
+        // freshly-built channel state so the reconverged wet path starts clean.
+        self.musical_gate.reset();
+        // The dry delay line must not replay pre-fault history (which would
+        // leak pre-containment audio through the bypass/crossfade path), and
+        // the parameter ramps must not originate in pre-fault state.
+        self.dry_delay.reset();
+        self.smoother_in.snap_to_target();
+        self.smoother_out.snap_to_target();
+        self.smoother_cal_in.snap_to_target();
+        self.smoother_cal_out.snap_to_target();
+        // Scratch hygiene identical to `reset()`: no pre-fault sample
+        // survives in a mutable slot the wet path could read before
+        // rewriting after reconvergence (`buf_cab_zero_*` is never written
+        // and stays all-zero).
+        self.buf_host_l.fill(0.0);
+        self.buf_host_r.fill(0.0);
+        self.buf_out_l.fill(0.0);
+        self.buf_out_r.fill(0.0);
+        self.buf_os_in_l.fill(0.0);
+        self.buf_os_in_r.fill(0.0);
+        self.buf_os_model_l.fill(0.0);
+        self.buf_os_model_r.fill(0.0);
+        self.buf_xfade_dry_l.fill(0.0);
+        self.buf_xfade_dry_r.fill(0.0);
+        self.buf_xfd_scratch_l.fill(0.0);
+        self.buf_xfd_scratch_r.fill(0.0);
+        self.process_dry_contained_block(audio, input_events, start_nanos)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn apply_trailing_events(&mut self, mut event_idx: usize, event_count: usize) {
+        let mut remaining_applied = false;
+        while event_idx < event_count {
+            self.rt_status.set_flag(RT_STATUS_EVENT_TIMING_ANOMALY);
+            self.scheduled_events[event_idx].time = 0;
+            let evt = self.scheduled_events[event_idx];
+            self.param_target()
+                .apply(evt.param_id, evt.value, evt.is_mod, true);
+            event_idx += 1;
+            remaining_applied = true;
+        }
+        if remaining_applied {
+            self.refresh_gate_config();
+            self.bypass_xfade.trigger(self.params.bypass);
+            self.cab_bypass_xfade.trigger(self.cab_bypass);
+        }
     }
 
     fn for_each_port_slice<F>(

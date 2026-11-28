@@ -8,7 +8,7 @@ use neural_amp_modeler_rs::dsp::gate::DynamicHysteresis;
 use neural_amp_modeler_rs::dsp::pipeline::apply_output_stage;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
 
-#[inline(always)]
+#[inline]
 pub(super) fn advance_smoother_if_active(smoother: &mut ParamSmoother, n_samples: usize) {
     if (smoother.peek() - smoother.target_value()).abs() >= 1e-9 {
         for _ in 0..n_samples {
@@ -17,7 +17,7 @@ pub(super) fn advance_smoother_if_active(smoother: &mut ParamSmoother, n_samples
     }
 }
 
-#[inline(always)]
+#[inline]
 pub(super) fn resolve_input_cal_mult(
     smoother_cal_in: &mut ParamSmoother,
     buf_l: &mut [f32],
@@ -44,7 +44,7 @@ pub(super) fn resolve_input_cal_mult(
     }
 }
 
-#[inline(always)]
+#[inline]
 #[expect(
     clippy::too_many_arguments,
     reason = "wrapper around apply_output_stage plus optional calibration smoother ramp"
@@ -93,12 +93,57 @@ pub(super) fn apply_output_stage_calibrated(
     }
 }
 
-#[inline(always)]
+#[inline]
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors apply_iir_gain_ramp_sub_block plus the fused step list"
 )]
 pub(super) fn apply_gain_ramp_with_steps(
+    smoother: &mut ParamSmoother,
+    buf_l: &mut [f32],
+    buf_r: &mut [f32],
+    offset: usize,
+    n: usize,
+    steps: &[GainStep],
+    want_input: bool,
+    detect_clip: bool,
+    input_clipped: &mut bool,
+    process_mono: bool,
+) {
+    if steps.is_empty() {
+        apply_iir_gain_ramp_sub_block(
+            smoother,
+            buf_l,
+            buf_r,
+            offset,
+            n,
+            detect_clip,
+            input_clipped,
+            process_mono,
+        );
+        return;
+    }
+    apply_gain_ramp_step_list(
+        smoother,
+        buf_l,
+        buf_r,
+        offset,
+        n,
+        steps,
+        want_input,
+        detect_clip,
+        input_clipped,
+        process_mono,
+    );
+}
+
+#[cold]
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "outlined automation step splitter for piecewise IIR gain ramps"
+)]
+fn apply_gain_ramp_step_list(
     smoother: &mut ParamSmoother,
     buf_l: &mut [f32],
     buf_r: &mut [f32],
@@ -148,7 +193,7 @@ pub(super) fn apply_gain_ramp_with_steps(
     }
 }
 
-#[inline(always)]
+#[inline]
 #[expect(
     clippy::too_many_arguments,
     reason = "FFI design or complex DSP kernel signature required by construction"
@@ -240,6 +285,43 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
         }
         return;
     }
+
+    apply_iir_gain_ramp_slow(
+        smoother,
+        buf_l,
+        buf_r,
+        offset,
+        n,
+        start,
+        target,
+        detect_clip,
+        input_clipped,
+        process_mono,
+    );
+}
+
+#[cold]
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "outlined slow IIR ramp path keeps the steady-state fast path compact"
+)]
+fn apply_iir_gain_ramp_slow(
+    smoother: &mut ParamSmoother,
+    buf_l: &mut [f32],
+    buf_r: &mut [f32],
+    offset: usize,
+    n: usize,
+    start: f32,
+    target: f32,
+    detect_clip: bool,
+    input_clipped: &mut bool,
+    process_mono: bool,
+) {
+    #[cfg(feature = "dual-mono")]
+    let stereo = !process_mono;
+    #[cfg(not(feature = "dual-mono"))]
+    let _ = process_mono;
 
     // IIR exponential ramp: y[i] = target + (1-α)^(i+1) * (start - target).
     let alpha = smoother.alpha();

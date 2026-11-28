@@ -27,7 +27,7 @@ pub(crate) struct CabinetStage<'a> {
     pub buf_cab_zero_r: &'a [f32],
 }
 
-#[inline]
+#[inline(never)]
 pub(super) fn process_cabinet_stage(
     cab: &mut CabinetStage<'_>,
     buf_out_l: &mut [f32],

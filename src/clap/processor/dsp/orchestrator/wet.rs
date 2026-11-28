@@ -139,13 +139,11 @@ impl<'a> NamClapProcessor<'a> {
                     .selected_port_config
                     .load(Ordering::Relaxed)
                     == crate::clap::plugin::CONFIG_ID_STEREO;
-                let mut dummy_none_model: Option<Box<neural_amp_modeler_rs::models::StaticModel>> =
-                    None;
                 let active_model_r: &mut Option<Box<neural_amp_modeler_rs::models::StaticModel>> =
                     if is_stereo_config {
                         &mut self.model_r
                     } else {
-                        &mut dummy_none_model
+                        &mut self.scratch_none_model
                     };
 
                 let sub_m = {
