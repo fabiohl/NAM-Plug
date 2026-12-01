@@ -214,20 +214,29 @@ export component VuMeter inherits Rectangle {
             }
 
             // ── dB Graduation Scale (Center) ─────────────────────────────────
+            // Tick labels are placed at their exact dB position over the
+            // 150px meter bar: y = (1 - db_to_meter_frac(db)) * 150px for the
+            // [-60, +6] dB scale. Never use `alignment: space-between` over a
+            // non-linear label list (it misplaces ticks by up to +11 dB).
             VerticalLayout {
                 width: 14px;
-                alignment: space-between;
-                padding-top: 2px;
-                padding-bottom: 12px;
+                height: 168px;
+                alignment: start;
 
-                Text { text: " 0"; font-size: 7.5px; font-weight: 700; color: #F74E4E; horizontal-alignment: center; }
-                Text { text: "-3"; font-size: 7.5px; font-weight: 600; color: #F5CE62; horizontal-alignment: center; }
-                Text { text: "-6"; font-size: 7.5px; color: #a6b0be; horizontal-alignment: center; }
-                Text { text: "-12"; font-size: 7.5px; color: #7f8c8d; horizontal-alignment: center; }
-                Text { text: "-18"; font-size: 7.5px; font-weight: 600; color: #43E97B; horizontal-alignment: center; }
-                Text { text: "-24"; font-size: 7.5px; color: #636e7b; horizontal-alignment: center; }
-                Text { text: "-36"; font-size: 7.5px; color: #505963; horizontal-alignment: center; }
-                Text { text: "-48"; font-size: 7.5px; color: #3e444c; horizontal-alignment: center; }
+                Rectangle {
+                    width: parent.width;
+                    height: 150px;
+                    background: transparent;
+
+                    Text { y: (1.0 - (0.0 + 60.0) / 66.0) * 150px - 4px; width: parent.width; text: " 0"; font-size: 7.5px; font-weight: 700; color: #F74E4E; horizontal-alignment: center; }
+                    Text { y: (1.0 - (-3.0 + 60.0) / 66.0) * 150px - 4px; width: parent.width; text: "-3"; font-size: 7.5px; font-weight: 600; color: #F5CE62; horizontal-alignment: center; }
+                    Text { y: (1.0 - (-6.0 + 60.0) / 66.0) * 150px - 4px; width: parent.width; text: "-6"; font-size: 7.5px; color: #a6b0be; horizontal-alignment: center; }
+                    Text { y: (1.0 - (-12.0 + 60.0) / 66.0) * 150px - 4px; width: parent.width; text: "-12"; font-size: 7.5px; color: #7f8c8d; horizontal-alignment: center; }
+                    Text { y: (1.0 - (-18.0 + 60.0) / 66.0) * 150px - 4px; width: parent.width; text: "-18"; font-size: 7.5px; font-weight: 600; color: #43E97B; horizontal-alignment: center; }
+                    Text { y: (1.0 - (-24.0 + 60.0) / 66.0) * 150px - 4px; width: parent.width; text: "-24"; font-size: 7.5px; color: #636e7b; horizontal-alignment: center; }
+                    Text { y: (1.0 - (-36.0 + 60.0) / 66.0) * 150px - 4px; width: parent.width; text: "-36"; font-size: 7.5px; color: #505963; horizontal-alignment: center; }
+                    Text { y: (1.0 - (-48.0 + 60.0) / 66.0) * 150px - 4px; width: parent.width; text: "-48"; font-size: 7.5px; color: #3e444c; horizontal-alignment: center; }
+                }
             }
 
             // ── Output Meter Section ────────────────────────────────────────

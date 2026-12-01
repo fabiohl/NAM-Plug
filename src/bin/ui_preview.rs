@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.set_latency_text("0 spl (0.0 ms)".into());
     window.set_dsp_load_text("3.1% DSP".into());
     window.set_xrun_active(false);
-    window.set_oversample_text("1x (Off)".into());
+    window.set_oversample_text("Off".into());
     window.set_simd_badge("AVX2+FMA".into());
     window.set_backend_text("X11 Embedded".into());
 
@@ -171,7 +171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Oversampling segmented control
     {
         let handle = window.as_weak();
-        let modes = ["1x (Off)", "2x (HQ)", "4x (Ultra)"];
+        let modes = ["Off", "2x (Exp.)", "4x (Exp.)"];
         window.on_oversample_changed(move |mode| {
             if let Some(w) = handle.upgrade() {
                 let idx = (mode as usize).min(modes.len() - 1);
@@ -201,7 +201,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let handle = window.as_weak();
-        let modes = ["1x (Off)", "2x (HQ)", "4x (Ultra)"];
+        let modes = ["Off", "2x (Exp.)", "4x (Exp.)"];
         let mut idx = 0;
         window.on_cycle_oversample(move || {
             if let Some(w) = handle.upgrade() {

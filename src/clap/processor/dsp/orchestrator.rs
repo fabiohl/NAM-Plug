@@ -128,7 +128,8 @@ impl<'a> NamClapProcessor<'a> {
         let mut event_idx = 0;
         let mut metrics = BlockMetricsAccumulator::default();
         let mut last_gate_state = GateState::Open;
-        let mut any_active = false;
+        let mut any_sub_block_ran = false;
+        let mut any_gate_attenuating = false;
         let mut input_clipped = false;
 
         self.for_each_port_slice(
@@ -140,7 +141,8 @@ impl<'a> NamClapProcessor<'a> {
                     proc.cab_bypass_xfade.trigger(proc.cab_bypass);
                     metrics = BlockMetricsAccumulator::default();
                     last_gate_state = GateState::Open;
-                    any_active = false;
+                    any_sub_block_ran = false;
+                    any_gate_attenuating = false;
                     input_clipped = false;
                 }
 
@@ -152,13 +154,18 @@ impl<'a> NamClapProcessor<'a> {
                     &mut event_idx,
                     &mut metrics,
                     &mut last_gate_state,
-                    &mut any_active,
+                    &mut any_sub_block_ran,
+                    &mut any_gate_attenuating,
                     &mut input_clipped,
                     is_last,
                 );
 
                 if is_last {
-                    proc.report_gate_telemetry(any_active, last_gate_state);
+                    proc.report_gate_telemetry(
+                        any_sub_block_ran,
+                        any_gate_attenuating,
+                        last_gate_state,
+                    );
                     proc.update_rms_and_telemetry(
                         &metrics,
                         proc.shared.cold.sample_rate.load(Ordering::Relaxed),

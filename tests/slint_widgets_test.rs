@@ -15,8 +15,8 @@ fn test_slint_widgets_and_five_zones_lifecycle() {
 
     // ── Phase 1: Verify Initial Default Properties ───────────────────
     assert_eq!(window.get_input_gain_db(), 0.0);
-    assert_eq!(window.get_output_gain_db(), -3.0);
-    assert_eq!(window.get_gate_thresh_db(), -90.0);
+    assert_eq!(window.get_output_gain_db(), 0.0);
+    assert_eq!(window.get_gate_thresh_db(), -70.0);
     assert!(!window.get_bypass_active());
     assert!(!window.get_clip_active());
     assert!(window.get_is_stereo());

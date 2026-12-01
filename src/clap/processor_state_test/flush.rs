@@ -60,7 +60,7 @@ fn test_audio_processor_flush() {
 
     // 1. Verify that the parameter target is updated
     assert_eq!(processor.params.input_gain_db, 10.5);
-    let target_linear = processor.gain_lut.db_to_linear(10.5);
+    let target_linear = neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(10.5);
     assert!((processor.smoother_in.target_value() - target_linear).abs() < 1e-5);
 
     // 2. Verify that ui_to_rt param atomic is updated

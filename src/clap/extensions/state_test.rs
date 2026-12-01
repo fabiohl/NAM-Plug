@@ -46,6 +46,9 @@ fn test_v1_round_trip() {
         gate_mode: None,
         cab_bypass: false,
         cab_kind: None,
+        dc_blocker: false,
+        gate_active: false,
+        output_limit: Default::default(),
     };
     let json = serde_json::to_vec(&envelope).unwrap();
 
@@ -70,6 +73,9 @@ fn test_v1_save_format() {
         gate_mode: None,
         cab_bypass: false,
         cab_kind: None,
+        dc_blocker: false,
+        gate_active: false,
+        output_limit: Default::default(),
     };
     let json = serde_json::to_vec(&envelope).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
@@ -113,6 +119,9 @@ fn test_v1_round_trip_with_search_fields() {
         gate_mode: None,
         cab_bypass: false,
         cab_kind: None,
+        dc_blocker: true,
+        gate_active: false,
+        output_limit: Default::default(),
     };
     let json = serde_json::to_vec(&envelope).unwrap();
 
@@ -136,6 +145,9 @@ fn test_v1_search_fields_serialization_format() {
         gate_mode: None,
         cab_bypass: false,
         cab_kind: None,
+        dc_blocker: true,
+        gate_active: false,
+        output_limit: Default::default(),
     };
     let json = serde_json::to_vec(&envelope).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
@@ -157,6 +169,9 @@ fn test_v1_round_trip_with_ir_path() {
         gate_mode: None,
         cab_bypass: false,
         cab_kind: None,
+        dc_blocker: true,
+        gate_active: false,
+        output_limit: Default::default(),
     };
     let json = serde_json::to_vec(&envelope).unwrap();
 
@@ -179,6 +194,9 @@ fn test_v1_ir_path_serialization_format() {
         gate_mode: None,
         cab_bypass: false,
         cab_kind: None,
+        dc_blocker: true,
+        gate_active: false,
+        output_limit: Default::default(),
     };
     let json = serde_json::to_vec(&envelope).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
@@ -261,4 +279,73 @@ fn test_v2_calibration_rejects_out_of_range_level() {
         }
         other => panic!("expected PluginError::Error, got {other:?}"),
     }
+}
+
+#[test]
+fn v3_defaults_are_scientific_and_legacy_versions_are_unchanged() {
+    use neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy;
+
+    // A fresh v3 save carries the new defaults.
+    let params = ProcessingParams::default();
+    let bytes = serialize_envelope_v2_with_cab(
+        &params,
+        crate::clap::extensions::ir_level_policy::IrLevelPolicy::LoudnessNormalized,
+        crate::clap::extensions::calibration::CalibrationConfig::new_project_default(),
+        crate::clap::extensions::gate_mode::GateMode::Musical,
+        false,
+        None,
+    )
+    .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(parsed["version"], 3);
+    assert_eq!(parsed["dc_blocker"], true);
+    assert_eq!(parsed["gate_active"], false);
+    assert_eq!(parsed["output_limit"], "Off");
+    let (_, policy, _, gate, _, _, conditioning) = load_state_with_full_metadata(&bytes).unwrap();
+    assert_eq!(
+        policy,
+        crate::clap::extensions::ir_level_policy::IrLevelPolicy::LoudnessNormalized
+    );
+    assert_eq!(gate, crate::clap::extensions::gate_mode::GateMode::Musical);
+    assert!(conditioning.dc_blocker);
+    assert!(!conditioning.gate_active);
+    assert_eq!(conditioning.output_limit, OutputLimitPolicy::Off);
+
+    // v2 keeps the historical sound: peak normalization, silence gate, no DC
+    // blocker and no output limiting, even when the raw fields are absent.
+    let v2 = br#"{
+        "version": 2,
+        "params": {"input_gain_db": 0.0, "output_gain_db": 0.0, "gate_threshold_db": -90.0, "model_path": null, "bypass": false},
+        "ir_level_policy": "peak-normalized",
+        "gate_mode": "silence",
+        "cab_bypass": false
+    }"#;
+    let (_, policy2, _, gate2, _, _, conditioning2) = load_state_with_full_metadata(v2).unwrap();
+    assert_eq!(
+        policy2,
+        crate::clap::extensions::ir_level_policy::IrLevelPolicy::PeakNormalized
+    );
+    assert_eq!(gate2, crate::clap::extensions::gate_mode::GateMode::Silence);
+    assert!(!conditioning2.dc_blocker);
+    assert!(conditioning2.gate_active);
+    assert_eq!(conditioning2.output_limit, OutputLimitPolicy::Off);
+}
+
+#[test]
+fn legacy_gain_outside_unified_range_is_soft_clamped() {
+    let v2 = br#"{
+        "version": 2,
+        "params": {"input_gain_db": 30.0, "output_gain_db": -96.0, "gate_threshold_db": -90.0, "model_path": null, "bypass": false},
+        "ir_level_policy": "peak-normalized",
+        "cab_bypass": false
+    }"#;
+    let params = load_state(v2).unwrap();
+    assert_eq!(
+        params.input_gain_db,
+        crate::clap::extensions::params::INPUT_GAIN_MAX_DB
+    );
+    assert_eq!(
+        params.output_gain_db,
+        crate::clap::extensions::params::OUTPUT_GAIN_MIN_DB
+    );
 }

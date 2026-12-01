@@ -8,6 +8,7 @@ export component RotaryKnob inherits Rectangle {
     in property <float> default-value: 0.0;
     in property <string> label: "GAIN";
     in property <string> unit: "dB";
+    in property <string> custom-display-text: "";
     in property <color> accent-color: #00D4AA;
     in property <bool> enabled: true;
 
@@ -170,9 +171,9 @@ export component RotaryKnob inherits Rectangle {
             horizontal-alignment: center;
         }
 
-        // Numeric Readout (Formatted dB value)
+        // Numeric Readout (custom text override or formatted value)
         Text {
-            text: root.display-text;
+            text: root.custom-display-text != "" ? root.custom-display-text : root.display-text;
             font-size: 9px;
             font-weight: 600;
             color: root.enabled ? root.accent-color : #7f8c8d;

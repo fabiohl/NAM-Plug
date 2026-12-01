@@ -39,13 +39,13 @@ export component MainWindow inherits Window {
 
     // ── Zone 2 Properties: Analog Gain & Gate Stages ──────────
     in-out property <float> input_gain_db: 0.0;
-    in-out property <float> output_gain_db: -3.0;
-    in-out property <float> gate_thresh_db: -90.0;
+    in-out property <float> output_gain_db: 0.0;
+    in-out property <float> gate_thresh_db: -70.0;
     in-out property <string> input_gain_text: "0.0 dB";
-    in-out property <string> output_gain_text: "-3.0 dB";
+    in-out property <string> output_gain_text: "0.0 dB";
     in-out property <string> gate_thresh_text: "OFF";
     in-out property <bool> gate_active: false;
-    in-out property <int> gate_mode: 0; // 0: Silence, 1: Musical
+    in-out property <int> gate_mode: 1; // 0: Silence, 1: Musical
     in-out property <int> oversample_mode: 0; // 0: Off, 1: 2x, 2: 4x
     in-out property <int> activation_mode: 1; // 1: Standard, 0: Fast
     in-out property <bool> calibrate_input: false;
@@ -55,6 +55,9 @@ export component MainWindow inherits Window {
     in-out property <bool> has_input_cal_meta: false;
     in-out property <bool> has_output_cal_meta: false;
     in-out property <bool> has_loudness_meta: false;
+    in-out property <string> app_version: "0.0.0";
+    in-out property <string> calibration_readout: "No metadata → 0.0 dB";
+    in-out property <bool> calibration_readout_warn: true;
 
     // ── Zone 3 Properties: Telemetry & VU Meters ──────────────
     in-out property <float> in_peak_l: 0.0;
@@ -87,7 +90,7 @@ export component MainWindow inherits Window {
     // a hard-coded "1.4% DSP" that never reflected the loaded model or block size.
     in-out property <string> dsp_load_text: "—";
     in-out property <bool> xrun_active: false;
-    in-out property <string> oversample_text: "1x (Off)";
+    in-out property <string> oversample_text: "Off";
     in-out property <string> simd_badge: "AVX2+FMA";
     in-out property <string> backend_text: "Wayland Native";
     in-out property <bool> alert_active: false;
@@ -135,104 +138,6 @@ export component MainWindow inherits Window {
             height: 269px;
             spacing: 6px;
 
-            // ── Zone 1: Identity, Model & IR Cards (145 px width) ───────────
-            Rectangle {
-                width: 145px;
-                background: #232830;
-                border-radius: 4px;
-                border-width: 1px;
-                border-color: #2E3440;
-
-                VerticalLayout {
-                    padding: 6px;
-                    spacing: 4px;
-                    alignment: space-between;
-
-                    // Brand Header
-                    VerticalLayout {
-                        spacing: 2px;
-                        HorizontalLayout {
-                            alignment: space-between;
-                            Text {
-                                text: "NAM-Plug⚡";
-                                font-size: 13px;
-                                font-weight: 800;
-                                color: #00D4AA;
-                            }
-                            Rectangle {
-                                background: #2E3440;
-                                border-radius: 3px;
-                                height: 16px;
-                                HorizontalLayout {
-                                    padding-left: 4px;
-                                    padding-right: 4px;
-                                    Text {
-                                        text: root.simd_badge;
-                                        font-size: 8.5px;
-                                        font-weight: 700;
-                                        color: #8fa1b3;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            alignment: space-between;
-                            Text {
-                                text: "Neural Amp Modeler";
-                                font-size: 8.5px;
-                                color: #8fa1b3;
-                            }
-                            Text {
-                                text: "v1.0.0 • CLAP";
-                                font-size: 8.5px;
-                                color: #636e7b;
-                            }
-                        }
-                    }
-
-                    // Model Card
-                    ModelCard {
-                        model-name: root.model_name;
-                        model-arch: root.model_arch;
-                        model-sample-rate: root.model_sample_rate;
-                        has-model: root.has_model;
-                        is-loading: root.model_loading;
-                        is-error: root.model_error;
-                        error-message: root.model_error_msg;
-                        accent-color: #00D4AA;
-                        load-clicked => { root.load_model_clicked(); }
-                        clear-clicked => { root.clear_model_clicked(); }
-                    }
-
-                    Rectangle {
-                        height: 1px;
-                        background: #2E3440;
-                    }
-
-                    // Single Cabinet Slot Card (WAV IR or 1x1 NAM/NAMB)
-                    IrCard {
-                        ir-name: root.ir_name;
-                        ir-status: root.ir_status;
-                        ir-policy-label: root.ir_policy_label;
-                        cab-kind-label: root.cab_kind_label;
-                        cab-detail: root.cab_detail;
-                        cab-is-neural: root.cab_is_neural;
-                        cab-bypassed: root.cab_bypassed;
-                        has-ir: root.has_ir;
-                        is-loading: root.ir_loading;
-                        is-error: root.ir_error;
-                        error-message: root.ir_error_msg;
-                        accent-color: #3498db;
-                        load-clicked => { root.load_ir_clicked(); }
-                        clear-clicked => { root.clear_ir_clicked(); }
-                        cycle-policy-clicked => { root.cycle_ir_policy_clicked(); }
-                        toggle-cab-bypass-clicked => { root.toggle_cab_bypass_clicked(); }
-                    }
-                }
-            }
-
             // ── Zone 2: Analog Gain & Gate Stages (255 px width) ────────────
             Rectangle {
                 width: 255px;
@@ -262,12 +167,12 @@ export component MainWindow inherits Window {
                         alignment: space-around;
                         spacing: 4px;
 
-                        // Input Gain Knob (-20 to +20 dB)
+                        // Input Gain Knob (-24 to +24 dB)
                         RotaryKnob {
                             label: "INPUT";
                             value <=> root.input_gain_db;
-                            minimum: -20.0;
-                            maximum: 20.0;
+                            minimum: -24.0;
+                            maximum: 24.0;
                             default-value: 0.0;
                             accent-color: #00D4AA;
                             editing-started(_) => {
@@ -282,13 +187,13 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // Output Gain Knob (-40 to +20 dB)
+                        // Output Gain Knob (-48 to +24 dB)
                         RotaryKnob {
                             label: "OUTPUT";
                             value <=> root.output_gain_db;
-                            minimum: -40.0;
-                            maximum: 20.0;
-                            default-value: -3.0;
+                            minimum: -48.0;
+                            maximum: 24.0;
+                            default-value: 0.0;
                             accent-color: #3498db;
                             editing-started(_) => {
                                 root.output_gain_gesture_begin();
@@ -416,7 +321,7 @@ export component MainWindow inherits Window {
                                 mouse-cursor: pointer;
                                 clicked => {
                                     root.oversample_mode = 0;
-                                    root.oversample_text = "1x (Off)";
+                                    root.oversample_text = "Off";
                                     root.oversample_changed(0);
                                 }
                                 Rectangle {
@@ -439,7 +344,7 @@ export component MainWindow inherits Window {
                                 mouse-cursor: pointer;
                                 clicked => {
                                     root.oversample_mode = 1;
-                                    root.oversample_text = "2x (HQ)";
+                                    root.oversample_text = "2x (Exp.)";
                                     root.oversample_changed(1);
                                 }
                                 Rectangle {
@@ -462,7 +367,7 @@ export component MainWindow inherits Window {
                                 mouse-cursor: pointer;
                                 clicked => {
                                     root.oversample_mode = 2;
-                                    root.oversample_text = "4x (Ultra)";
+                                    root.oversample_text = "4x (Exp.)";
                                     root.oversample_changed(2);
                                 }
                                 Rectangle {
@@ -588,7 +493,7 @@ export component MainWindow inherits Window {
                                 enabled: (!root.has_model || root.has_input_cal_meta) && root.calibrate_input;
                                 mouse-cursor: self.enabled ? pointer : default;
                                 clicked => {
-                                    root.input_calibration_level_changed(Math.max(-60.0, root.input_calibration_level_dbu - 1.0));
+                                    root.input_calibration_level_changed(Math.max(-60.0, root.input_calibration_level_dbu - 0.1));
                                 }
                                 Rectangle {
                                     border-radius: 2px;
@@ -625,7 +530,7 @@ export component MainWindow inherits Window {
                                 enabled: (!root.has_model || root.has_input_cal_meta) && root.calibrate_input;
                                 mouse-cursor: self.enabled ? pointer : default;
                                 clicked => {
-                                    root.input_calibration_level_changed(Math.min(60.0, root.input_calibration_level_dbu + 1.0));
+                                    root.input_calibration_level_changed(Math.min(60.0, root.input_calibration_level_dbu + 0.1));
                                 }
                                 Rectangle {
                                     border-radius: 2px;
@@ -727,6 +632,195 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                    }
+
+                    Text {
+                        text: root.calibration_readout;
+                        font-size: 7.5px;
+                        font-weight: 700;
+                        color: root.calibration_readout_warn ? #F5A623 : #8fa1b3;
+                        horizontal-alignment: center;
+                        wrap: no-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 2px;
+                        alignment: center;
+                        Text { text: "IF:"; font-size: 7px; color: #636e7b; vertical-alignment: center; }
+                        TouchArea {
+                            width: 30px;
+                            mouse-cursor: pointer;
+                            clicked => { root.input_calibration_level_changed(12.0); }
+                            Rectangle {
+                                border-radius: 2px;
+                                background: parent.has-hover ? #2e3440 : #1a1d23;
+                                border-width: 0.5px;
+                                border-color: #2E3440;
+                                Text {
+                                    text: "12.0";
+                                    font-size: 7px;
+                                    font-weight: 700;
+                                    color: #cdd6f4;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        TouchArea {
+                            width: 30px;
+                            mouse-cursor: pointer;
+                            clicked => { root.input_calibration_level_changed(12.2); }
+                            Rectangle {
+                                border-radius: 2px;
+                                background: parent.has-hover ? #2e3440 : #1a1d23;
+                                border-width: 0.5px;
+                                border-color: #2E3440;
+                                Text {
+                                    text: "12.2";
+                                    font-size: 7px;
+                                    font-weight: 700;
+                                    color: #cdd6f4;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        TouchArea {
+                            width: 30px;
+                            mouse-cursor: pointer;
+                            clicked => { root.input_calibration_level_changed(13.5); }
+                            Rectangle {
+                                border-radius: 2px;
+                                background: parent.has-hover ? #2e3440 : #1a1d23;
+                                border-width: 0.5px;
+                                border-color: #2E3440;
+                                Text {
+                                    text: "13.5";
+                                    font-size: 7px;
+                                    font-weight: 700;
+                                    color: #cdd6f4;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        TouchArea {
+                            width: 30px;
+                            mouse-cursor: pointer;
+                            clicked => { root.input_calibration_level_changed(18.0); }
+                            Rectangle {
+                                border-radius: 2px;
+                                background: parent.has-hover ? #2e3440 : #1a1d23;
+                                border-width: 0.5px;
+                                border-color: #2E3440;
+                                Text {
+                                    text: "18.0";
+                                    font-size: 7px;
+                                    font-weight: 700;
+                                    color: #cdd6f4;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Zone 1: Identity, Model & IR Cards (145 px width) ───────────
+            Rectangle {
+                width: 145px;
+                background: #232830;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: #2E3440;
+
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    alignment: space-between;
+
+                    // Brand Header
+                    VerticalLayout {
+                        spacing: 2px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "NAM-Plug⚡";
+                                font-size: 13px;
+                                font-weight: 800;
+                                color: #00D4AA;
+                            }
+                            Rectangle {
+                                background: #2E3440;
+                                border-radius: 3px;
+                                height: 16px;
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 4px;
+                                    Text {
+                                        text: root.simd_badge;
+                                        font-size: 8.5px;
+                                        font-weight: 700;
+                                        color: #8fa1b3;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Neural Amp Modeler";
+                                font-size: 8.5px;
+                                color: #8fa1b3;
+                            }
+                            Text {
+                                text: "v" + root.app_version + " • CLAP";
+                                font-size: 8.5px;
+                                color: #636e7b;
+                            }
+                        }
+                    }
+
+                    // Model Card
+                    ModelCard {
+                        model-name: root.model_name;
+                        model-arch: root.model_arch;
+                        model-sample-rate: root.model_sample_rate;
+                        has-model: root.has_model;
+                        is-loading: root.model_loading;
+                        is-error: root.model_error;
+                        error-message: root.model_error_msg;
+                        accent-color: #00D4AA;
+                        load-clicked => { root.load_model_clicked(); }
+                        clear-clicked => { root.clear_model_clicked(); }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #2E3440;
+                    }
+
+                    // Single Cabinet Slot Card (WAV IR or 1x1 NAM/NAMB)
+                    IrCard {
+                        ir-name: root.ir_name;
+                        ir-status: root.ir_status;
+                        ir-policy-label: root.ir_policy_label;
+                        cab-kind-label: root.cab_kind_label;
+                        cab-detail: root.cab_detail;
+                        cab-is-neural: root.cab_is_neural;
+                        cab-bypassed: root.cab_bypassed;
+                        has-ir: root.has_ir;
+                        is-loading: root.ir_loading;
+                        is-error: root.ir_error;
+                        error-message: root.ir_error_msg;
+                        accent-color: #3498db;
+                        load-clicked => { root.load_ir_clicked(); }
+                        clear-clicked => { root.clear_ir_clicked(); }
+                        cycle-policy-clicked => { root.cycle_ir_policy_clicked(); }
+                        toggle-cab-bypass-clicked => { root.toggle_cab_bypass_clicked(); }
                     }
                 }
             }
@@ -915,7 +1009,7 @@ export component MainWindow inherits Window {
                                     padding-right: 6px;
                                     alignment: center;
                                     Text {
-                                        text: "Reduza oversampling ou habilite computação adaptativa";
+                                        text: "Reduce oversampling or enable adaptive compute";
                                         font-size: 8px;
                                         color: #d8dee9;
                                         vertical-alignment: center;

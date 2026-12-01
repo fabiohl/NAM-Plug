@@ -132,13 +132,13 @@ Core DSP neural inference is mono by definition. Buffer extraction and VU meteri
 
 ### 3.2 Parameter Surface Catalog
 
-Exposed via `src/clap/extensions/params/` and synchronized via `src/clap/processor/params.rs` (using engine parameters from `RtProcessingParams`). Parameter IDs are `u32` constants (`PARAM_*`, 0–13):
+Exposed via `src/clap/extensions/params/` and synchronized via `src/clap/processor/params.rs` (using engine parameters from `RtProcessingParams`). Parameter IDs are `u32` constants (`PARAM_*`, 0–17):
 
 | Parameter                | ID                             | Type    | Range / Options                                                 | Description                                                                                                          |
 |:------------------------ |:------------------------------ |:------- |:--------------------------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------- |
-| **Input Gain**           | `input_gain_db` (0)            | dB      | `-96.0` to `+30.0` (default `0.0`)                              | Pre-inference gain, sample-accurate smoothed.                                                                        |
-| **Output Gain**          | `output_gain_db` (1)           | dB      | `-96.0` to `+30.0` (default `0.0`)                              | Post-inference gain, sample-accurate smoothed.                                                                       |
-| **Gate Threshold**       | `gate_threshold_db` (2)        | dB      | `-90.0` to `0.0` (default `-90.0`, off by default)              | Noise-gate opening threshold.                                                                                        |
+| **Input Gain**           | `input_gain_db` (0)            | dB      | `-24.0` to `+24.0` (default `0.0`)                              | Pre-inference gain, sample-accurate smoothed. Legacy out-of-range values are soft-clamped on load.                    |
+| **Output Gain**          | `output_gain_db` (1)           | dB      | `-48.0` to `+24.0` (default `0.0`)                              | Post-inference gain, sample-accurate smoothed. Legacy out-of-range values are soft-clamped on load.                   |
+| **Gate Threshold**       | `gate_threshold_db` (2)        | dB      | `-90.0` to `0.0` (default `-70.0`)                              | Noise-gate opening threshold, preserved while `Gate Active` is off.                                                  |
 | **Bypass**               | `bypass` (3)                   | Binary  | `0.0` (false / default) / `1.0` (true)                          | Disables full plugin processing (64-sample click-free linear crossfade passthrough).                                 |
 | **Active Model**         | `active_model` (4)             | String  | `0.0` to `1000.0` (Read-only, default `0.0`)                    | Filename / identification of currently loaded model.                                                                 |
 | **Adaptive Compute**     | `adaptive_compute` (5)         | Stepped | `0` (`Off`), `1` (`Conservative` / default), `2` (`Aggressive`) | CPU-based dynamic degradation FSM.                                                                                   |
@@ -148,10 +148,14 @@ Exposed via `src/clap/extensions/params/` and synchronized via `src/clap/process
 | **Calibrate Input**      | `calibrate_input` (9)          | Binary  | `0` (`Off` / default) / `1` (`On`)                              | Enables pre-nonlinearity input calibration from model `input_level` dBu (`Calibration` module).                      |
 | **Input Cal Level**      | `input_calibration_level` (10) | dBu     | `-60.0` to `+60.0` dBu (default `12.0`)                         | Reference 0 dBFS input level in dBu used for calibrated gain equations (`Calibration` module).                       |
 | **Output Mode**          | `output_mode` (11)             | Stepped | `0` (`Raw`), `1` (`Normalized` / default), `2` (`Calibrated`)   | Output level normalization mode (`loudness`, `output_level`, or unity) (`Calibration` module).                       |
-| **Gate Mode**            | `gate_mode` (12)               | Stepped | `0` (`Silence` / default), `1` (`Musical`)                      | Gate topology (`Silence` post-IR Schmitt gate vs `Musical` pre-IR expander).                                         |
+| **Gate Mode**            | `gate_mode` (12)               | Stepped | `0` (`Silence`), `1` (`Musical` / default)                      | Gate topology (`Silence` post-IR Schmitt gate vs `Musical` pre-IR expander).                                         |
 | **Cabinet Bypass**       | `cab_bypass` (13)              | Binary  | `0.0` (false / default) / `1.0` (true)                          | Independently bypasses the cabinet slot with constant PDC latency and 64-sample cosine crossfade (`Cabinet` module). |
+| **IR Level Policy**      | `ir_level_policy` (14)         | Stepped | `0` `LoudnessNormalized` (default), `1` `RmsNormalized`, `2` `Preserved`, `3` `PeakNormalized`, `4` `LegacyNamPlugin` | IR kernel level policy, shared with NAM-Audio-Pipe. |
+| **DC Blocker**           | `dc_blocker` (15)              | Binary  | `0.0` (Off) / `1.0` (On / v3 default)                           | Post-IR 5 Hz `f64` TDF-II DC blocker.                                                                                |
+| **Gate Active**          | `gate_active` (16)             | Binary  | `0.0` (Inactive / v3 default) / `1.0` (Active)                  | Dedicated gate enable; threshold is preserved while inactive.                                                        |
+| **Output Limit**         | `output_limit` (17)            | Stepped | `0` `Off` (default), `1` `Clamp`, `2` `SoftClip`                | Zero-latency playback protection (true-peak is standalone-only to avoid hidden PDC).                                 |
 
-The table lists the host-facing (authoritative) ranges and defaults (`Output Gain` host default is `0.0` dB). The GUI knobs expose a narrower, ergonomic subset (`INPUT` −20 to +20 dB, `OUTPUT` −40 to +20 dB with visual default `-3.0` dB); values written by the GUI are clamped to the host range by the parameter layer (`src/clap/extensions/params/mod.rs`).
+The table lists the host-facing (authoritative) ranges and defaults. The GUI uses the same ranges (`INPUT` −24 to +24 dB, `OUTPUT` −48 to +24 dB); values written by the GUI are clamped by the parameter layer (`src/clap/extensions/params/mod.rs`). Legacy `v0`–`v2` states preserve their historical defaults and are soft-clamped only when outside the unified range.
 
 Model file paths (`.nam`/`.namb`) and Cabinet slot file paths (`.wav`, `.nam`, or `.namb`) are managed as **DAW State Properties** (`clap_plugin_state`), enabling project-level serialization and restoration.
 
@@ -467,6 +471,29 @@ NAM models may supply embedded metadata (`input_level_dbu`, `output_level_dbu`, 
 - `input_mult_adj`: when `calibrate_input` is enabled and `input_level_dbu` exists, `10^((input_calibration_level_dbu - input_level_dbu) / 20)` applied post-gate / pre-nonlinearity; otherwise `1.0` (the noise gate continues evaluating raw pre-calibration input).
 - `output_mult_adj`: `Raw` -> `1.0`; `Normalized` -> `10^((-18.0 - loudness) / 20)` if `loudness` exists else `1.0`; `Calibrated` -> `10^((output_level_dbu - input_calibration_level_dbu) / 20)` if `output_level_dbu` exists else `1.0`.
 - **State Migration (`StateEnvelope` v2):** Sessions persist `CalibrationState` (`calibrate_input`, `input_calibration_level_dbu`, `output_mode`), optional `gate_mode` (`Silence` / `Musical`), and optional `cab_bypass` (`bool`) alongside cabinet slot `.wav`/`.nam`/`.namb` identity (`ir_path` + `ir_hash`). Restoring `v0`/`v1` envelopes lacking `"calibration"` preserves upstream legacy playback semantics (`calibrate_input = true`, `12.0` dBu, `Normalized`), while missing `gate_mode` / `cab_bypass` default cleanly to `Silence` / `false`. In `Musical` mode, `MusicalNoiseGate` (re-exported from `NeuralAmpModeler-rs` via `src/clap/extensions/gate_mode.rs`) triggers post-user-trim / pre-calibration and applies gain post-model / pre-cabinet while keeping neural inference continuous without hard cutouts.
+
+### 6.3.1 Signal Conditioning Chain (v3)
+
+The wet chain is `input trim → input calibration → gate → model → cabinet/IR → DC blocker → output calibration → output trim → output limiter`:
+
+- **DC blocker:** a 5 Hz `f64` TDF-II engine `DcBlocker` sits after `process_cabinet_stage`, including the cabinet-bypass and NAM-cabinet paths, so offset never reaches the output limiter or host.
+- **Output limiter:** engine `OutputLimiter` is applied after the output gain in the steady, crossfade and tail-drain paths. The plugin exposes only the zero-latency policies (`Off`, `Clamp`, `SoftClip`); `TruePeak` is stored in v3 state for forward compatibility but maps to `SoftClip` to avoid unreported PDC.
+- **Gate enable:** when `Gate Active` is false the gate is parked open without mutating the user's threshold, so enabling it later restores the v3 musical calibration.
+- **IR policy:** `IrLevelPolicy` is re-exported from the engine; the default is `LoudnessNormalized` in v3. Policy changes rebuild the IR pair off-RT.
+
+#### Calibration quick guide (dBu)
+
+| Interface family | Typical 0 dBFS reference |
+| --- | --- |
+| Generic / onboard | `12.0 dBu` |
+| Focusrite Scarlett (3rd/4th gen) | `12.2 dBu` |
+| Audient iD / EVO | `13.5 dBu` |
+| RME / pro line-level | `18.0 dBu` |
+
+The GUI exposes `0.1 dBu` steps and quick presets; the generic parameter panel
+uses the same `Input Cal Level` parameter.
+
+`StateEnvelope` v3 persists `dc_blocker`, `gate_active` and `output_limit`; `v0`–`v2` restore with `dc_blocker = false`, `gate_active = true` (legacy threshold-driven gate), `output_limit = Off`, `PeakNormalized` and `Silence` as applicable.
 
 ### 6.4 Host Event Scheduling, In-Block Slicing & Anomaly Containment
 

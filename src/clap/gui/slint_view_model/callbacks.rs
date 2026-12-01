@@ -16,8 +16,8 @@ use crate::clap::extensions::calibration::{OutputMode, sanitize_calibration_leve
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::params::{
     PARAM_ACTIVATION, PARAM_BYPASS, PARAM_CAB_BYPASS, PARAM_CALIBRATE_INPUT, PARAM_GATE_MODE,
-    PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN,
-    PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE,
+    PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_IR_LEVEL_POLICY,
+    PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE,
 };
 use crate::clap::gui::GuiHostBridge;
 use crate::clap::gui::file_dialogs::{spawn_file_dialog, spawn_ir_file_dialog};
@@ -397,6 +397,11 @@ fn bind_model_and_ir_callbacks(
                 .cold
                 .ir_level_policy
                 .store(next.to_u8(), Ordering::Relaxed);
+            shared
+                .ui_to_rt
+                .param_ir_level_policy
+                .store(next.to_u8(), Ordering::Relaxed);
+            commit_gui_param(host.as_ref(), &shared, PARAM_IR_LEVEL_POLICY);
             shared
                 .cold
                 .ui_ir_policy_rebuild_pending

@@ -25,7 +25,8 @@ use nam_plug::clap::extensions::calibration::{
     CalibrationConfig, ModelCalibrationMeta, OutputMode, compute_calibration_multipliers,
 };
 use nam_plug::clap::extensions::params::{
-    PARAM_CALIBRATE_INPUT, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_OUTPUT_MODE,
+    PARAM_BYPASS, PARAM_CALIBRATE_INPUT, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL,
+    PARAM_OUTPUT_MODE,
 };
 use nam_plug::clap::test_util::{self, TestHost};
 use neural_amp_modeler_rs::common::params::ProcessingParams;
@@ -49,6 +50,15 @@ fn unique_tmp_path(tag: &str, ext: &str) -> PathBuf {
         "nam_plug_cal_{tag}_{}_{nanos}.{ext}",
         std::process::id()
     ))
+}
+
+/// Writes a unit-gain `Linear` model with `input_level_dbu = 0.0` so the
+/// calibration delta is exactly the user-selected `dBu` value.
+fn write_unit_linear_model(tag: &str) -> PathBuf {
+    let path = unique_tmp_path(tag, "nam");
+    let json = r#"{"version":"0.6.0","architecture":"Linear","sample_rate":48000,"metadata":{"input_level_dbu":0.0,"output_level_dbu":0.0,"loudness":-18.0},"config":{"receptive_field":1,"bias":true},"weights":[1.0,0.0]}"#;
+    std::fs::write(&path, json).expect("write linear fixture");
+    path
 }
 
 fn load_v2_instance_at_rate(
@@ -661,4 +671,94 @@ fn t05_state_migration_v0_v1_legacy_vs_v2_roundtrip() {
     .unwrap();
     load_state_bytes(&mut legacy_inst, &v1_bytes);
     assert_cal_param_values(&mut legacy_inst, 1.0, 12.0, 1.0);
+}
+
+#[test]
+fn t06_single_calibration_multiplier_across_live_ramp() {
+    // DEF-01 regression: enabling 12 dBu calibration on a 0 dBu model must apply
+    // exactly +12 dB (3.981x), never +24 dB (15.85x), even when enabled live
+    // through the smoothed path.
+    let model = write_unit_linear_model("def01_linear");
+    let cal = CalibrationConfig {
+        calibrate_input: false,
+        input_calibration_level_dbu: 12.0,
+        output_mode: OutputMode::Raw,
+    };
+    let (_entry, _host, _instance, mut processor) =
+        load_v2_instance_at_rate(&model, None, cal, -90.0, 48_000.0);
+
+    let input = vec![0.1f32; BLOCK * 220];
+    let output = process_signal_with_events(&mut processor, &input, |block_idx, events| {
+        if block_idx == 5 {
+            events.push(&ParamValueEvent::new(
+                0,
+                ClapId::new(PARAM_CALIBRATE_INPUT),
+                Pckn::match_all(),
+                1.0,
+            ));
+        }
+        // Exercise the bypass crossfade path while the calibration smoother is
+        // still active, then return to steady-state wet rendering.
+        if block_idx == 30 {
+            events.push(&ParamValueEvent::new(
+                0,
+                ClapId::new(PARAM_BYPASS),
+                Pckn::match_all(),
+                1.0,
+            ));
+        }
+        if block_idx == 80 {
+            events.push(&ParamValueEvent::new(
+                0,
+                ClapId::new(PARAM_BYPASS),
+                Pckn::match_all(),
+                0.0,
+            ));
+        }
+    });
+
+    let steady = &output[BLOCK * 200..];
+    let mean = steady.iter().sum::<f32>() / steady.len() as f32;
+    let expected = 0.1 * 10.0f32.powf(12.0 / 20.0);
+    // Measured: mean ≈ 0.3980947 (3.98095x, f32 exp rounding); the old cal_in²
+    // path produced 1.58489.
+    assert!(
+        (mean - expected).abs() < 5e-5,
+        "steady calibration gain must be +12 dB once: mean={mean}, expected={expected}"
+    );
+    assert!(
+        output.iter().all(|&sample| sample <= expected + 1e-5),
+        "calibration must never overshoot the +12 dB target (cal_in² would reach +24 dB)"
+    );
+
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
+fn t07_silence_gate_sentinel_minus_90_keeps_gate_open() {
+    // DEF-03 regression: -90 dB is the documented "OFF" sentinel for the
+    // Silence gate. A -100 dBFS signal must pass through instead of closing.
+    let model = write_unit_linear_model("def03_linear");
+    let cal = CalibrationConfig {
+        calibrate_input: false,
+        input_calibration_level_dbu: 12.0,
+        output_mode: OutputMode::Raw,
+    };
+    let (_entry, _host, _instance, mut processor) =
+        load_v2_instance_at_rate(&model, None, cal, -90.0, 48_000.0);
+
+    let amplitude = 1e-5f32; // -100 dBFS
+    let input = vec![amplitude; BLOCK * 160];
+    let output = process_signal_with_events(&mut processor, &input, |_, _| {});
+
+    let tail = &output[BLOCK * 140..];
+    let peak = tail.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+    // Measured: peak ≈ 1e-5 (gate open); before the fix the Silence gate
+    // closed at -90/-96 dB and the tail was exactly 0.
+    assert!(
+        peak > amplitude * 0.5,
+        "gate at -90 dB must stay open for -100 dBFS input, tail peak={peak:e}"
+    );
+
+    let _ = std::fs::remove_file(model);
 }

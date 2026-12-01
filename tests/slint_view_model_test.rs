@@ -16,7 +16,10 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use nam_plug::clap::gui::slint_view_model::{StatusBarCache, StatusTextSink, amp_to_meter_frac};
+use nam_plug::clap::gui::slint_view_model::{
+    METER_MAX_DB, METER_MIN_DB, METER_TICK_DBS, StatusBarCache, StatusTextSink, amp_to_meter_frac,
+    db_to_meter_frac,
+};
 use nam_plug::clap::gui::{MainWindow, SlintViewModel};
 use nam_plug::clap::plugin::shared::{
     GESTURE_BEGIN_SHIFT, GESTURE_BITS_PER_PARAM, GESTURE_CHANGED_SHIFT, GESTURE_END_SHIFT,
@@ -42,7 +45,7 @@ fn test_slint_view_model_full_lifecycle() {
         .param_gate_thresh
         .store((-35.0f32).to_bits(), Ordering::Relaxed);
     shared.ui_to_rt.param_bypass.store(1, Ordering::Relaxed);
-    shared.ui_to_rt.param_oversample.store(2, Ordering::Relaxed); // 4x (Ultra)
+    shared.ui_to_rt.param_oversample.store(2, Ordering::Relaxed); // 4x (Exp.)
     shared.ui_to_rt.param_activation.store(1, Ordering::Relaxed); // Standard
 
     let window = MainWindow::new().expect("Failed to create MainWindow");
@@ -56,7 +59,7 @@ fn test_slint_view_model_full_lifecycle() {
     assert_eq!(window.get_gate_thresh_text(), "-35 dB");
     assert!(window.get_bypass_active());
     assert_eq!(window.get_oversample_mode(), 2);
-    assert_eq!(window.get_oversample_text(), "4x (Ultra)");
+    assert_eq!(window.get_oversample_text(), "4x (Exp.)");
     assert_eq!(window.get_activation_mode(), 1);
 
     // Static-for-the-window badges (Finding F6): set once at construction,
@@ -134,12 +137,12 @@ fn test_slint_view_model_full_lifecycle() {
     window.invoke_cycle_oversample(); // 2 -> 0 (1x Off)
     assert_eq!(shared.ui_to_rt.param_oversample.load(Ordering::Relaxed), 0);
     assert_eq!(window.get_oversample_mode(), 0);
-    assert_eq!(window.get_oversample_text(), "1x (Off)");
+    assert_eq!(window.get_oversample_text(), "Off");
 
-    window.invoke_cycle_oversample(); // 0 -> 1 (2x HQ)
+    window.invoke_cycle_oversample(); // 0 -> 1 (2x Exp.)
     assert_eq!(shared.ui_to_rt.param_oversample.load(Ordering::Relaxed), 1);
     assert_eq!(window.get_oversample_mode(), 1);
-    assert_eq!(window.get_oversample_text(), "2x (HQ)");
+    assert_eq!(window.get_oversample_text(), "2x (Exp.)");
 
     // Activation precision
     window.invoke_activation_changed(0); // Fast
@@ -176,7 +179,7 @@ fn test_slint_view_model_full_lifecycle() {
     assert_eq!(window.get_gate_thresh_text(), "-60 dB");
     assert!(!window.get_bypass_active());
     assert_eq!(window.get_oversample_mode(), 2);
-    assert_eq!(window.get_oversample_text(), "4x (Ultra)");
+    assert_eq!(window.get_oversample_text(), "4x (Exp.)");
     assert_eq!(window.get_activation_mode(), 1);
 
     // Ensure NO gestures were triggered by external host sync (echo prevention)
@@ -510,4 +513,36 @@ fn test_status_bar_cache_publishes_only_on_change() {
             ("channels", "Stereo".to_string()),
         ]
     );
+}
+
+#[test]
+fn test_meter_tick_labels_use_exact_geometric_positions() {
+    // Measured: max fraction error 0.0 for every tick; the old
+    // `alignment: space-between` misplaced -18 dBFS at 63.6% (the -12 dB label).
+    for &tick_db in &METER_TICK_DBS {
+        let amp = 10.0_f32.powf(tick_db / 20.0);
+        let from_amp = amp_to_meter_frac(amp);
+        let expected = db_to_meter_frac(tick_db);
+        let explicit = (tick_db - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB);
+
+        assert!(
+            (from_amp - expected).abs() < 1e-5,
+            "amp_to_meter_frac mismatch at {tick_db} dB: {from_amp} vs {expected}"
+        );
+        assert!(
+            (expected - explicit).abs() < 1e-5,
+            "tick fraction mismatch at {tick_db} dB: {expected} vs {explicit}"
+        );
+    }
+
+    // The 8 labels are strictly ordered from top (0 dB) to bottom (-48 dB).
+    let mut previous = 1.0_f32;
+    for &tick_db in &METER_TICK_DBS {
+        let frac = db_to_meter_frac(tick_db);
+        assert!(
+            frac < previous,
+            "tick {tick_db} dB is not below the previous tick"
+        );
+        previous = frac;
+    }
 }

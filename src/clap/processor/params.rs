@@ -25,6 +25,7 @@ use crate::clap::plugin::PendingRestartOs;
 use crate::clap::processor::dsp::orchestrator::worker::ParamTarget;
 use crate::clap::processor::events::ClapCommandSwapHandler;
 use neural_amp_modeler_rs::common::params::RtProcessingParams;
+use neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast;
 use std::sync::atomic::Ordering;
 
 impl<'a> NamClapProcessor<'a> {
@@ -50,7 +51,6 @@ impl<'a> NamClapProcessor<'a> {
             adaptive_compute: &mut self.adaptive_compute,
             rt_status: &self.rt_status,
             ui_to_rt: &self.shared.ui_to_rt,
-            gain_lut: self.gain_lut,
             buffer_size: self.shared.cold.buffer_size.load(Ordering::Relaxed),
             pending_restart_os_factor: &self.shared.cold.pending_restart_os_factor,
             restart_wanted: &self.shared.cold.restart_wanted,
@@ -231,7 +231,7 @@ impl<'a> NamClapProcessor<'a> {
                 .load(Ordering::Relaxed),
         );
         let shared_db = sanitize_param_value(PARAM_INPUT_GAIN, raw_db);
-        let target = self.gain_lut.db_to_linear(shared_db + self.mod_input_gain);
+        let target = db_to_linear_fast(shared_db + self.mod_input_gain);
         if shared_db != self.params.input_gain_db
             || (self.smoother_in.target_value() - target).abs() > 1e-6
         {
@@ -254,7 +254,7 @@ impl<'a> NamClapProcessor<'a> {
                 .load(Ordering::Relaxed),
         );
         let shared_db = sanitize_param_value(PARAM_OUTPUT_GAIN, raw_db);
-        let target = self.gain_lut.db_to_linear(shared_db + self.mod_output_gain);
+        let target = db_to_linear_fast(shared_db + self.mod_output_gain);
         if shared_db != self.params.output_gain_db
             || (self.smoother_out.target_value() - target).abs() > 1e-6
         {
@@ -461,6 +461,45 @@ impl<'a> NamClapProcessor<'a> {
         self.sync_oversample_from_gui();
         self.sync_activation_from_gui();
         self.sync_calibration_from_gui();
+        self.sync_conditioning_from_gui();
+    }
+
+    /// Syncs the post-IR conditioning controls (`DC Blocker`, `Gate Active`,
+    /// `Output Limit`) written by CLAP parameters or the GUI.
+    fn sync_conditioning_from_gui(&mut self) {
+        // Production and test binaries read the exact same atomics; no
+        // compile-time divergence is permitted on the RT audio flow.
+        let dc_enabled = crate::clap::extensions::params::bypass_u32_to_bool(
+            self.shared
+                .ui_to_rt
+                .param_dc_blocker
+                .load(Ordering::Relaxed),
+        );
+        if dc_enabled != self.dc_blocker_enabled {
+            self.dc_blocker_enabled = dc_enabled;
+            self.dc_blocker.set_enabled(dc_enabled);
+        }
+
+        let gate_active = crate::clap::extensions::params::bypass_u32_to_bool(
+            self.shared
+                .ui_to_rt
+                .param_gate_active
+                .load(Ordering::Relaxed),
+        );
+        if gate_active != self.gate_active_enabled {
+            self.gate_active_enabled = gate_active;
+            self.gate_dirty = true;
+        }
+
+        let policy = crate::clap::extensions::params::output_limit_from_u8(
+            self.shared
+                .ui_to_rt
+                .param_output_limit
+                .load(Ordering::Relaxed),
+        );
+        if policy != self.output_limiter.policy() {
+            self.output_limiter.set_policy(policy);
+        }
     }
 
     /// Recomputes cached thresholds and musical gate state whenever gate settings change.
@@ -470,15 +509,36 @@ impl<'a> NamClapProcessor<'a> {
             return;
         }
         let modulated_gate_db = self.params.gate_threshold_db + self.mod_gate_thresh;
+        if !self.gate_active_enabled {
+            self.cached_threshold_open_sq = 0.0;
+            self.cached_threshold_close_sq = 0.0;
+            self.cached_gate_params.threshold_open_db = -90.0;
+            self.cached_gate_params.threshold_close_db = -96.0;
+            self.silence_hyst.reset();
+            self.musical_gate.set_threshold(-90.0, false);
+            self.gate_dirty = false;
+            return;
+        }
         match self.gate_mode {
             GateMode::Silence => {
-                let close_db = modulated_gate_db - 6.0;
-                let open_linear = self.gain_lut.db_to_linear(modulated_gate_db);
-                self.cached_threshold_open_sq = open_linear * open_linear;
-                let close_linear = self.gain_lut.db_to_linear(close_db);
-                self.cached_threshold_close_sq = close_linear * close_linear;
-                self.cached_gate_params.threshold_open_db = modulated_gate_db;
-                self.cached_gate_params.threshold_close_db = close_db;
+                if modulated_gate_db <= -90.0 {
+                    // Sentinel: -90 dB disables the Silence gate. Keep the FSM
+                    // permanently open (zero thresholds) instead of letting a
+                    // -90 dB open / -96 dB close hysteresis close on clean tails.
+                    self.cached_threshold_open_sq = 0.0;
+                    self.cached_threshold_close_sq = 0.0;
+                    self.cached_gate_params.threshold_open_db = -90.0;
+                    self.cached_gate_params.threshold_close_db = -96.0;
+                    self.silence_hyst.reset();
+                } else {
+                    let close_db = modulated_gate_db - 6.0;
+                    let open_linear = db_to_linear_fast(modulated_gate_db);
+                    self.cached_threshold_open_sq = open_linear * open_linear;
+                    let close_linear = db_to_linear_fast(close_db);
+                    self.cached_threshold_close_sq = close_linear * close_linear;
+                    self.cached_gate_params.threshold_open_db = modulated_gate_db;
+                    self.cached_gate_params.threshold_close_db = close_db;
+                }
             }
             GateMode::Musical => {
                 // Keep Silence gate FSM permanently open so neural inference runs continuously
@@ -551,14 +611,12 @@ impl ClapCommandSwapHandler<'_, '_> {
             *self.realtime_activation,
         );
         self.params.activation_precision = effective_activation;
-        self.smoother_in.set_target(
-            self.gain_lut
-                .db_to_linear(self.params.input_gain_db + *self.mod_input_gain),
-        );
-        self.smoother_out.set_target(
-            self.gain_lut
-                .db_to_linear(self.params.output_gain_db + *self.mod_output_gain),
-        );
+        self.smoother_in.set_target(db_to_linear_fast(
+            self.params.input_gain_db + *self.mod_input_gain,
+        ));
+        self.smoother_out.set_target(db_to_linear_fast(
+            self.params.output_gain_db + *self.mod_output_gain,
+        ));
         if adaptive_changed {
             self.adaptive_compute
                 .set_mode(self.params.adaptive_compute, self.rt_status);

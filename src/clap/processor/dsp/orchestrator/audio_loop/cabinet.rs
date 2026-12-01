@@ -25,6 +25,32 @@ pub(crate) struct CabinetStage<'a> {
     pub buf_cab_nam_in_r: &'a mut [f32],
     pub buf_cab_zero_l: &'a [f32],
     pub buf_cab_zero_r: &'a [f32],
+    /// Post-IR DC blocker state (`f64` TDF-II, 5 Hz).
+    pub dc_blocker: &'a mut neural_amp_modeler_rs::dsp::dc_blocker::DcBlocker,
+    /// Whether the DC blocker is inserted.
+    pub dc_blocker_enabled: bool,
+    /// Transparent output safety limiter state.
+    pub output_limiter: &'a mut neural_amp_modeler_rs::dsp::limiter::OutputLimiter,
+}
+
+/// Applies the post-cabinet DC blocker to the processed block.
+#[inline(always)]
+fn apply_dc_blocker(
+    cab: &mut CabinetStage<'_>,
+    buf_out_l: &mut [f32],
+    buf_out_r: &mut [f32],
+    n_out: usize,
+    process_mono: bool,
+) {
+    if !cab.dc_blocker_enabled || n_out == 0 {
+        return;
+    }
+    if process_mono {
+        cab.dc_blocker.process_mono(&mut buf_out_l[..n_out]);
+    } else {
+        cab.dc_blocker
+            .process_stereo(&mut buf_out_l[..n_out], &mut buf_out_r[..n_out]);
+    }
 }
 
 #[inline(never)]
@@ -41,6 +67,7 @@ pub(super) fn process_cabinet_stage(
     }
     let Some(ref mut slot) = *cab.cab_slot else {
         cab.cab_bypass_xfade.active = false;
+        apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, process_mono);
         return;
     };
     cab.cab_dry_delay.process_block(
@@ -59,6 +86,7 @@ pub(super) fn process_cabinet_stage(
         if !process_mono {
             buf_out_r[..n_out].copy_from_slice(&cab.buf_cab_dry_r[..n_out]);
         }
+        apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, process_mono);
         return;
     }
     if *cab.cab_needs_reset && (!cab.cab_bypass || !cab.cab_bypass_xfade.target) {
@@ -84,6 +112,7 @@ pub(super) fn process_cabinet_stage(
                 if !process_mono {
                     buf_out_r[..n_out].copy_from_slice(&cab.buf_cab_dry_r[..n_out]);
                 }
+                apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, process_mono);
                 return;
             }
         }
@@ -139,6 +168,7 @@ pub(super) fn process_cabinet_stage(
             *cab.cab_needs_reset = true;
         }
     }
+    apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, process_mono);
 }
 
 #[cold]

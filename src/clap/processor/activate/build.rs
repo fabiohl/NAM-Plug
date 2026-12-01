@@ -677,17 +677,16 @@ impl<'a> NamClapProcessor<'a> {
             // 4. Smoother initialization (Sample-Accurate)
             // Warm reset from shared atomics to avoid transient jump on reactivation
             // when gain differs from 0 dB (1.0).
-            let gain_lut = get_gain_lut();
             let input_db = f32::from_bits(shared.ui_to_rt.param_input_gain.load(Ordering::Relaxed));
             let output_db =
                 f32::from_bits(shared.ui_to_rt.param_output_gain.load(Ordering::Relaxed));
             let smoother_in = ParamSmoother::new(
-                gain_lut.db_to_linear(input_db),
+                db_to_linear_fast(input_db),
                 audio_config.sample_rate as f32,
                 20.0,
             );
             let smoother_out = ParamSmoother::new(
-                gain_lut.db_to_linear(output_db),
+                db_to_linear_fast(output_db),
                 audio_config.sample_rate as f32,
                 20.0,
             );
@@ -695,6 +694,23 @@ impl<'a> NamClapProcessor<'a> {
             let cab_bypass =
                 bypass_u32_to_bool(shared.ui_to_rt.param_cab_bypass.load(Ordering::Relaxed));
             let gate_mode = shared.gate_mode();
+            // Production and test binaries read the exact same parameters; no
+            // compile-time divergence is permitted on the RT audio flow.
+            let dc_blocker_enabled =
+                bypass_u32_to_bool(shared.ui_to_rt.param_dc_blocker.load(Ordering::Relaxed));
+            let gate_active_enabled =
+                bypass_u32_to_bool(shared.ui_to_rt.param_gate_active.load(Ordering::Relaxed));
+            let output_limit = crate::clap::extensions::params::output_limit_from_u8(
+                shared.ui_to_rt.param_output_limit.load(Ordering::Relaxed),
+            );
+            let dc_blocker = neural_amp_modeler_rs::dsp::dc_blocker::DcBlocker::with_params(
+                audio_config.sample_rate.max(1.0),
+                neural_amp_modeler_rs::dsp::dc_blocker::DC_BLOCKER_DEFAULT_CUTOFF_HZ,
+            );
+            let output_limiter = neural_amp_modeler_rs::dsp::limiter::OutputLimiter::with_policy(
+                audio_config.sample_rate.round().clamp(1.0, u32::MAX as f64) as u32,
+                output_limit,
+            );
             let musical_gate = crate::clap::processor::dsp::musical_gate::MusicalNoiseGate::new(
                 audio_config.sample_rate.round().clamp(1.0, u32::MAX as f64) as u32,
             );
@@ -723,12 +739,12 @@ impl<'a> NamClapProcessor<'a> {
             let mut params = shared.processing_params_from_atomics();
             params.oversample = os_factor;
             debug_assert!(
-                (smoother_in.current_value() - gain_lut.db_to_linear(params.input_gain_db)).abs()
+                (smoother_in.current_value() - db_to_linear_fast(params.input_gain_db)).abs()
                     < f32::EPSILON * 10.0,
                 "Invariant: smoother_in must start from the same input_gain_db atomics"
             );
             debug_assert!(
-                (smoother_out.current_value() - gain_lut.db_to_linear(params.output_gain_db)).abs()
+                (smoother_out.current_value() - db_to_linear_fast(params.output_gain_db)).abs()
                     < f32::EPSILON * 10.0,
                 "Invariant: smoother_out must start from the same output_gain_db atomics"
             );
@@ -915,10 +931,10 @@ impl<'a> NamClapProcessor<'a> {
                 model_cal_meta,
                 model_input_mult_adj,
                 model_output_mult_adj,
-                in_rms_ewma_l: 0.0,
-                in_rms_ewma_r: 0.0,
-                out_rms_ewma_l: 0.0,
-                out_rms_ewma_r: 0.0,
+                in_mean_sq_ewma_l: 0.0,
+                in_mean_sq_ewma_r: 0.0,
+                out_mean_sq_ewma_l: 0.0,
+                out_mean_sq_ewma_r: 0.0,
                 cmd_drain,
                 gc_tx: channels.gc_tx,
                 box_gc_tx: channels.box_gc_tx,
@@ -937,6 +953,10 @@ impl<'a> NamClapProcessor<'a> {
                 gate_dirty: true,
                 gate_mode,
                 musical_gate,
+                dc_blocker,
+                dc_blocker_enabled,
+                gate_active_enabled,
+                output_limiter,
                 rt_thread_setup_done: false,
                 // Fresh models arrive converged from the off-RT loader and the
                 // eager drain above finishes any deactivate-interrupted pass,
@@ -951,7 +971,6 @@ impl<'a> NamClapProcessor<'a> {
                 sample_rate: audio_config.sample_rate,
                 last_render_mode: 0,
                 realtime_activation,
-                gain_lut: get_gain_lut(),
                 cached_effective_latency: initial_latency,
                 host,
                 host_tail,

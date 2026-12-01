@@ -11,7 +11,7 @@ use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, ParamRescanFlags
 use clack_extensions::state::PluginState;
 use clack_host::process::PluginAudioConfiguration;
 use clack_plugin::prelude::ClapId;
-use neural_amp_modeler_rs::math::constants::{GAIN_MAX_DB, GAIN_MIN_DB};
+
 use std::collections::HashSet;
 
 /// T-D.1 (a): Após carga de modelo via load_model, o rescan pedido
@@ -193,8 +193,8 @@ fn test_parameters_non_regression_snapshot() {
 
     assert_eq!(
         params_ext.count(&handle),
-        14,
-        "Total parameter count must be 14 (including calibration, gate mode, and cab bypass parameters)"
+        18,
+        "Total parameter count must be 18 (including calibration, gate mode, cab bypass and conditioning parameters)"
     );
 
     struct ParamExpectation {
@@ -212,8 +212,8 @@ fn test_parameters_non_regression_snapshot() {
         ParamExpectation {
             id: PARAM_INPUT_GAIN,
             name: b"Input Gain",
-            min: GAIN_MIN_DB as f64,
-            max: GAIN_MAX_DB as f64,
+            min: INPUT_GAIN_MIN_DB as f64,
+            max: INPUT_GAIN_MAX_DB as f64,
             default: 0.0,
             initial_value: 0.0,
             required_flags: ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::IS_MODULATABLE,
@@ -224,8 +224,8 @@ fn test_parameters_non_regression_snapshot() {
         ParamExpectation {
             id: PARAM_OUTPUT_GAIN,
             name: b"Output Gain",
-            min: GAIN_MIN_DB as f64,
-            max: GAIN_MAX_DB as f64,
+            min: OUTPUT_GAIN_MIN_DB as f64,
+            max: OUTPUT_GAIN_MAX_DB as f64,
             default: 0.0,
             initial_value: 0.0,
             required_flags: ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::IS_MODULATABLE,
@@ -238,7 +238,7 @@ fn test_parameters_non_regression_snapshot() {
             name: b"Gate Threshold",
             min: -90.0,
             max: 0.0,
-            default: -90.0,
+            default: -70.0,
             initial_value: -90.0,
             required_flags: ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::IS_MODULATABLE,
             forbidden_flags: ParamInfoFlags::IS_STEPPED
@@ -359,7 +359,7 @@ fn test_parameters_non_regression_snapshot() {
             name: b"Gate Mode",
             min: 0.0,
             max: 1.0,
-            default: 0.0,
+            default: 1.0,
             initial_value: 0.0,
             required_flags: ParamInfoFlags::IS_AUTOMATABLE
                 | ParamInfoFlags::IS_STEPPED
@@ -374,6 +374,56 @@ fn test_parameters_non_regression_snapshot() {
             default: 0.0,
             initial_value: 0.0,
             required_flags: ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::IS_STEPPED,
+            forbidden_flags: ParamInfoFlags::IS_READONLY | ParamInfoFlags::IS_BYPASS,
+        },
+        ParamExpectation {
+            id: PARAM_IR_LEVEL_POLICY,
+            name: b"IR Level Policy",
+            min: 0.0,
+            max: 4.0,
+            default: 0.0,
+            initial_value: 3.0,
+            required_flags: ParamInfoFlags::IS_AUTOMATABLE
+                | ParamInfoFlags::IS_STEPPED
+                | ParamInfoFlags::IS_ENUM,
+            forbidden_flags: ParamInfoFlags::IS_READONLY | ParamInfoFlags::IS_BYPASS,
+        },
+        ParamExpectation {
+            id: PARAM_DC_BLOCKER,
+            name: b"DC Blocker",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            // Legacy DSP fixtures start with the blocker disabled under `cfg(test)`.
+            initial_value: 0.0,
+            required_flags: ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::IS_STEPPED,
+            forbidden_flags: ParamInfoFlags::IS_READONLY
+                | ParamInfoFlags::IS_BYPASS
+                | ParamInfoFlags::IS_ENUM,
+        },
+        ParamExpectation {
+            id: PARAM_GATE_ACTIVE,
+            name: b"Gate Active",
+            min: 0.0,
+            max: 1.0,
+            default: 0.0,
+            // Legacy DSP fixtures start with the gate listening under `cfg(test)`.
+            initial_value: 1.0,
+            required_flags: ParamInfoFlags::IS_AUTOMATABLE | ParamInfoFlags::IS_STEPPED,
+            forbidden_flags: ParamInfoFlags::IS_READONLY
+                | ParamInfoFlags::IS_BYPASS
+                | ParamInfoFlags::IS_ENUM,
+        },
+        ParamExpectation {
+            id: PARAM_OUTPUT_LIMIT,
+            name: b"Output Limit",
+            min: 0.0,
+            max: 2.0,
+            default: 0.0,
+            initial_value: 0.0,
+            required_flags: ParamInfoFlags::IS_AUTOMATABLE
+                | ParamInfoFlags::IS_STEPPED
+                | ParamInfoFlags::IS_ENUM,
             forbidden_flags: ParamInfoFlags::IS_READONLY | ParamInfoFlags::IS_BYPASS,
         },
     ];
@@ -438,22 +488,22 @@ fn test_gate_threshold_contract_alignment() {
     assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, -15.5), -15.5);
     assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, -6.0), -6.0);
 
-    // 4. Non-finites fall back to the safe default (-90.0 dB, gate parked/off)
-    assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, f32::NAN), -90.0);
+    // 4. Non-finites fall back to the v3 musical default (-70.0 dB)
+    assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, f32::NAN), -70.0);
     assert_eq!(
         sanitize_param_value(PARAM_GATE_THRESH, f32::INFINITY),
-        -90.0
+        -70.0
     );
     assert_eq!(
         sanitize_param_value(PARAM_GATE_THRESH, f32::NEG_INFINITY),
-        -90.0
+        -70.0
     );
 
     // 5. Double precision f64 variant parity
     assert_eq!(sanitize_param_value_f64(PARAM_GATE_THRESH, -90.0), -90.0);
     assert_eq!(sanitize_param_value_f64(PARAM_GATE_THRESH, 0.0), 0.0);
     assert_eq!(sanitize_param_value_f64(PARAM_GATE_THRESH, 10.0), 0.0);
-    assert_eq!(sanitize_param_value_f64(PARAM_GATE_THRESH, f64::NAN), -90.0);
+    assert_eq!(sanitize_param_value_f64(PARAM_GATE_THRESH, f64::NAN), -70.0);
 }
 
 #[test]

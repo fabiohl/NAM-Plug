@@ -15,7 +15,8 @@ mod formatting;
 mod telemetry;
 
 pub use formatting::{
-    METER_MAX_DB, METER_MIN_DB, StatusBarCache, StatusTextSink, amp_to_meter_frac,
+    METER_MAX_DB, METER_MIN_DB, METER_TICK_DBS, StatusBarCache, StatusTextSink, amp_to_meter_frac,
+    db_to_meter_frac,
 };
 pub use telemetry::{
     BALLISTICS_DECAY_RATE, PEAK_HOLD_FRAMES, TELEMETRY_LOW_CADENCE_IDLE, TELEMETRY_PERIOD_FULL,
@@ -32,9 +33,9 @@ use slint::ComponentHandle;
 
 use callbacks::bind_all_callbacks;
 use formatting::{
-    extract_cal_flags, format_buffer_size_text, format_cal_dbu_text, format_channels_text,
-    format_gain_text, format_gate_text, format_latency_text, format_model_arch,
-    format_oversample_text, format_sample_rate_text, simd_badge_text,
+    extract_cal_flags, format_buffer_size_text, format_cal_dbu_text, format_cal_readout,
+    format_channels_text, format_gain_text, format_gate_text, format_latency_text,
+    format_model_arch, format_oversample_text, format_sample_rate_text, simd_badge_text,
 };
 use telemetry::{SlintViewModelInner, apply_telemetry_active, arm_telemetry_timer};
 
@@ -223,6 +224,16 @@ impl SlintViewModel {
         window.set_calibrate_input(initial_cal_in);
         window.set_input_calibration_level_dbu(initial_cal_level);
         window.set_input_calibration_text(format_cal_dbu_text(initial_cal_level).into());
+        window.set_app_version(env!("CARGO_PKG_VERSION").into());
+        let (initial_readout, initial_readout_warn) = shared
+            .cold
+            .ui_model_metadata
+            .try_lock()
+            .ok()
+            .map(|guard| format_cal_readout(guard.as_ref(), initial_cal_level))
+            .unwrap_or_else(|| format_cal_readout(None, initial_cal_level));
+        window.set_calibration_readout(initial_readout.into());
+        window.set_calibration_readout_warn(initial_readout_warn);
         window.set_output_mode(initial_out_mode as i32);
 
         // 6. Wire UI callbacks and start the 60 Hz adaptive telemetry polling loop.

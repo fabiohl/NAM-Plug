@@ -18,7 +18,6 @@ use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor}
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
 use neural_amp_modeler_rs::math::common::AlignedVec;
-use neural_amp_modeler_rs::math::dsp::gain_lut::GainLUT;
 use neural_amp_modeler_rs::models::StaticModel;
 use rtrb::Producer;
 use std::sync::Arc;
@@ -306,12 +305,12 @@ pub struct NamClapProcessor<'a> {
     /// Applied as `output_gain_mult` in the DSP pipeline context, separate from
     /// user-configured output gain applied via `smoother_out`.
     pub(crate) model_output_mult_adj: f32,
-    /// Input RMS level exponential moving average (tau ≈ 300 ms).
-    pub(crate) in_rms_ewma_l: f32,
-    pub(crate) in_rms_ewma_r: f32,
-    /// Output RMS level exponential moving average (tau ≈ 300 ms).
-    pub(crate) out_rms_ewma_l: f32,
-    pub(crate) out_rms_ewma_r: f32,
+    /// Input mean-square power exponential moving average (tau ≈ 300 ms).
+    pub(crate) in_mean_sq_ewma_l: f32,
+    pub(crate) in_mean_sq_ewma_r: f32,
+    /// Output mean-square power exponential moving average (tau ≈ 300 ms).
+    pub(crate) out_mean_sq_ewma_l: f32,
+    pub(crate) out_mean_sq_ewma_r: f32,
     /// Parking lot for model/resampler disposal if the GC channel is full.
     /// `parking_lot_dirty` is stored with `Release` before each GC cascade so
     /// the audio-thread drain can skip the 16-slot sweep with a single `Acquire`
@@ -384,6 +383,14 @@ pub struct NamClapProcessor<'a> {
     pub(crate) gate_mode: crate::clap::extensions::gate_mode::GateMode,
     /// Reference-compatible downward expander state & pre-allocated scratch buffers.
     pub(crate) musical_gate: crate::clap::processor::dsp::musical_gate::MusicalNoiseGate,
+    /// Post-IR DC blocker (`f64` TDF-II, 5 Hz).
+    pub(crate) dc_blocker: neural_amp_modeler_rs::dsp::dc_blocker::DcBlocker,
+    /// Whether the DC blocker is inserted in the chain.
+    pub(crate) dc_blocker_enabled: bool,
+    /// Whether the noise gate is allowed to attenuate (dedicated `Gate Active`).
+    pub(crate) gate_active_enabled: bool,
+    /// Transparent output safety limiter (`Off`/`Clamp`/`SoftClip`).
+    pub(crate) output_limiter: neural_amp_modeler_rs::dsp::limiter::OutputLimiter,
     /// One-shot RT-thread setup latch for the current audio thread.
     ///
     /// Set by `start_processing()` (the CLAP audio-thread callback) after the
@@ -409,8 +416,6 @@ pub struct NamClapProcessor<'a> {
     /// Initialized to the same value as `params.activation_precision`
     /// during activate().
     pub(crate) realtime_activation: ActivationPrecision,
-    /// Pre-resolved gain LUT reference, hoisted from process_events hot-path.
-    pub(crate) gain_lut: &'static GainLUT,
     /// Effective latency (resampler + oversample + cab-sim) in host-rate
     /// samples, cached on the audio thread. Recomputed only in the cold
     /// handlers that swap latency-affecting resources (model/resampler,

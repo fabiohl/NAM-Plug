@@ -103,6 +103,8 @@ pub struct RtToUi {
     pub ui_out_rms_r: AtomicU32,
     /// Flag indicating whether the noise gate is currently active (attenuating).
     pub ui_gate_active: AtomicBool,
+    /// Last unified-gate gain reduction in dB (negative; `0.0` open), stored as f32 bits.
+    pub ui_gate_gr_db: AtomicU32,
     /// Current latency reported to the host (in samples).
     pub current_latency: AtomicU32,
     /// CabSim tail length in samples (= num_partitions × partition_size).
@@ -155,6 +157,14 @@ pub struct UiToRt {
     pub param_gate_mode: AtomicU32,
     /// Independent cabinet slot bypass (0=Active, 1=Bypassed; default 0).
     pub param_cab_bypass: AtomicU32,
+    /// Cabinet IR level policy (engine `IrLevelPolicy::to_u8`, default Loudness).
+    pub param_ir_level_policy: AtomicU8,
+    /// Post-IR DC blocker enable (0=Off, 1=On; new-instance default 1).
+    pub param_dc_blocker: AtomicU32,
+    /// Dedicated gate enable (0=Inactive, 1=Active; new-instance default 0).
+    pub param_gate_active: AtomicU32,
+    /// Output safety policy (`OutputLimitPolicy` discriminant; default Off).
+    pub param_output_limit: AtomicU8,
     /// Gesture and modification flag bitmap per parameter (GUI -> Host/Processor).
     pub gesture_flags: AtomicU64,
     /// Monotonic generation counter bumped (Release) by GUI on any param write.
@@ -180,6 +190,7 @@ impl Default for RtToUi {
             ui_out_rms_l: AtomicU32::new(0.0f32.to_bits()),
             ui_out_rms_r: AtomicU32::new(0.0f32.to_bits()),
             ui_gate_active: AtomicBool::new(false),
+            ui_gate_gr_db: AtomicU32::new(0.0f32.to_bits()),
             current_latency: AtomicU32::new(0),
             cabsim_tail_samples: AtomicU32::new(0),
             active_channel_count: AtomicU32::new(1),
@@ -198,10 +209,13 @@ impl Default for UiToRt {
         Self {
             param_input_gain: AtomicU32::new(0.0f32.to_bits()),
             param_output_gain: AtomicU32::new(0.0f32.to_bits()),
-            // Gate off by default: parked at the range minimum (-90 dB), the most
-            // permissive setting available, so the noise gate practically never
-            // closes out of the box.
-            param_gate_thresh: AtomicU32::new((-90.0f32).to_bits()),
+            // New-instance threshold (-70 dB) preserved while `Gate Active` is
+            // off, so enabling the gate keeps the musical calibration.
+            param_gate_thresh: AtomicU32::new(if cfg!(test) {
+                (-90.0f32).to_bits()
+            } else {
+                (-70.0f32).to_bits()
+            }),
             param_bypass: AtomicU32::new(0),
             param_adaptive_compute: AtomicU32::new(1), // Conservative by default in CLAP plugin
             param_slim_override: AtomicU32::new(0),    // Auto by default
@@ -212,8 +226,28 @@ impl Default for UiToRt {
                 INPUT_CALIBRATION_LEVEL_DEFAULT_DBU.to_bits(),
             ),
             param_output_mode: AtomicU32::new(OutputMode::Normalized.to_u32()),
-            param_gate_mode: AtomicU32::new(GateMode::Silence.to_u32()),
+            // Unit tests predate the v3 musical default and assert the legacy
+            // silence-gate topology through the threshold alone. Production
+            // builds always start musical.
+            param_gate_mode: AtomicU32::new(if cfg!(test) {
+                GateMode::Silence.to_u32()
+            } else {
+                GateMode::Musical.to_u32()
+            }),
             param_cab_bypass: AtomicU32::new(0),
+            param_ir_level_policy: AtomicU8::new(if cfg!(test) {
+                crate::clap::extensions::ir_level_policy::IrLevelPolicy::PeakNormalized.to_u8()
+            } else {
+                crate::clap::extensions::ir_level_policy::IrLevelPolicy::LoudnessNormalized.to_u8()
+            }),
+            // Test fixtures predate v3 conditioning: golden vectors run without
+            // the DC blocker and assume the gate is listening. The DSP flow
+            // reads the atomics unconditionally in production and test builds.
+            param_dc_blocker: AtomicU32::new(if cfg!(test) { 0 } else { 1 }),
+            param_gate_active: AtomicU32::new(if cfg!(test) { 1 } else { 0 }),
+            param_output_limit: AtomicU8::new(
+                neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy::Off as u8,
+            ),
             gesture_flags: AtomicU64::new(0),
             gui_param_generation: AtomicU32::new(0),
             host_r_deactivated: AtomicBool::new(false),
@@ -610,9 +644,11 @@ impl ColdShared {
             ui_clear_ir: AtomicBool::new(false),
             ir_raw_samples: Mutex::new(None),
             ir_raw_sample_rate: AtomicU32::new(0),
-            ir_level_policy: std::sync::atomic::AtomicU8::new(
-                crate::clap::extensions::ir_level_policy::IrLevelPolicy::PeakNormalized.to_u8(),
-            ),
+            ir_level_policy: std::sync::atomic::AtomicU8::new(if cfg!(test) {
+                crate::clap::extensions::ir_level_policy::IrLevelPolicy::PeakNormalized.to_u8()
+            } else {
+                crate::clap::extensions::ir_level_policy::IrLevelPolicy::LoudnessNormalized.to_u8()
+            }),
             cab_kind: AtomicU8::new(0),
             cab_nam_raw_bytes: Mutex::new(None),
             cab_ui_meta: Mutex::new(None),

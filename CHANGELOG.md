@@ -15,6 +15,27 @@ Control begins formally with version 1.0.0.
 
 ## [Unreleased]
 
+## [1.3.0] - Unreleased
+
+### Added [1.3.0]
+
+- **Signal conditioning parameters & state v3:** Exposed `IR Level Policy`, `DC Blocker`, `Gate Active` and `Output Limit` (18 CLAP parameters total) and upgraded `StateEnvelope` to v3 with explicit `dc_blocker`, `gate_active` and `output_limit`. New instances default to `LoudnessNormalized`, DC blocker on (5 Hz), musical gate, `-70 dB` threshold, gate inactive and output limit `Off`; v0–v2 sessions keep their historical sound (peak normalization, silence gate, no DC blocker, no limiting), with out-of-range legacy trims soft-clamped.
+- **Three thematic remote-control pages:** *Gain & Gate*, *Calibration & Cabinet* and *Quality & Protection*, eight controls per page for hosts without the GUI.
+- **Transparent calibration readout and 0.1 dBu workflow:** GUI shows `Model: … dBu | ADC: … dBu → Δ … dB` (amber when metadata is absent) and offers `12.0/12.2/13.5/18.0` quick presets with 0.1 dB steppers.
+- **Post-IR DC blocker and zero-latency output limiter:** Engine `DcBlocker` (5 Hz, `f64`) and `OutputLimiter` (`Off`/`Clamp`/`SoftClip`) wired into the audio loop. IR level policy now uses the engine implementation, including loudness and RMS modes.
+- **Unified gain ranges:** Input `[-24, +24] dB`, Output `[-48, +24] dB`, with matching CLAP, GUI and state sanitizers.
+
+### Changed [1.3.0]
+
+- **DSP-first GUI ordering:** Input/Calibration → Gate → Amp → Cab/IR → Output/VU, card-based layout.
+- **Version badge derives from `CARGO_PKG_VERSION`** instead of a hard-coded string.
+- **Removed deprecated `GainLUT` usage** in favor of `db_to_linear_fast`.
+
+### Fixed [1.3.0]
+
+- **Portuguese tooltip translated:** `Reduza oversampling ou habilite computação adaptativa` → `Reduce oversampling or enable adaptive compute`.
+
+
 ## [1.2.0] - 2026-11-24
 
 ### Added [1.2.0]

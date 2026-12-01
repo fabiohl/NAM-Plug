@@ -4,17 +4,20 @@
 //! `PluginMainThreadParams` implementation for the Main Thread.
 
 use super::{
-    PARAM_ACTIVATION, PARAM_ACTIVE_MODEL, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
-    PARAM_CALIBRATE_INPUT, PARAM_COUNT, PARAM_GATE_MODE, PARAM_GATE_THRESH,
-    PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE,
-    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE, bypass_bool_to_u32, bypass_f32_to_bool,
-    sanitize_param_value, sanitize_param_value_f64,
+    INPUT_GAIN_MAX_DB, INPUT_GAIN_MIN_DB, OUTPUT_GAIN_MAX_DB, OUTPUT_GAIN_MIN_DB, PARAM_ACTIVATION,
+    PARAM_ACTIVE_MODEL, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
+    PARAM_CALIBRATE_INPUT, PARAM_COUNT, PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE, PARAM_GATE_MODE,
+    PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_IR_LEVEL_POLICY,
+    PARAM_OUTPUT_GAIN, PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE,
+    PARAM_SLIM_OVERRIDE, bypass_bool_to_u32, bypass_f32_to_bool, output_limit_from_u8,
+    output_limit_label, output_limit_to_u8, sanitize_param_value, sanitize_param_value_f64,
 };
 use crate::clap::extensions::calibration::{
     CalibrationConfig, INPUT_CALIBRATION_LEVEL_DEFAULT_DBU, INPUT_CALIBRATION_LEVEL_MAX_DBU,
     INPUT_CALIBRATION_LEVEL_MIN_DBU, OutputMode,
 };
 use crate::clap::extensions::gate_mode::GateMode;
+use crate::clap::extensions::ir_level_policy::IrLevelPolicy;
 use crate::clap::plugin::NamClapMainThread;
 use crate::clap::plugin::lock::lock_cold;
 use clack_extensions::params::{
@@ -23,7 +26,6 @@ use clack_extensions::params::{
 use clack_plugin::events::event_types::ParamValueEvent;
 use clack_plugin::prelude::{ClapId, InputEvents, OutputEvents};
 use neural_amp_modeler_rs::common::params::RtProcessingParams;
-use neural_amp_modeler_rs::math::constants::{GAIN_MAX_DB, GAIN_MIN_DB};
 use std::ffi::CStr;
 
 struct ParamDesc {
@@ -49,8 +51,8 @@ const PARAMS: [ParamDesc; PARAM_COUNT] = [
         flags: A | M,
         name: b"Input Gain",
         module: b"",
-        min_value: GAIN_MIN_DB as f64,
-        max_value: GAIN_MAX_DB as f64,
+        min_value: INPUT_GAIN_MIN_DB as f64,
+        max_value: INPUT_GAIN_MAX_DB as f64,
         default_value: 0.0,
     },
     ParamDesc {
@@ -58,8 +60,8 @@ const PARAMS: [ParamDesc; PARAM_COUNT] = [
         flags: A | M,
         name: b"Output Gain",
         module: b"",
-        min_value: GAIN_MIN_DB as f64,
-        max_value: GAIN_MAX_DB as f64,
+        min_value: OUTPUT_GAIN_MIN_DB as f64,
+        max_value: OUTPUT_GAIN_MAX_DB as f64,
         default_value: 0.0,
     },
     ParamDesc {
@@ -69,7 +71,7 @@ const PARAMS: [ParamDesc; PARAM_COUNT] = [
         module: b"",
         min_value: -90.0,
         max_value: 0.0,
-        default_value: -90.0,
+        default_value: -70.0,
     },
     ParamDesc {
         id: PARAM_BYPASS,
@@ -159,7 +161,7 @@ const PARAMS: [ParamDesc; PARAM_COUNT] = [
         module: b"",
         min_value: 0.0,
         max_value: 1.0,
-        default_value: 0.0,
+        default_value: 1.0,
     },
     ParamDesc {
         id: PARAM_CAB_BYPASS,
@@ -168,6 +170,42 @@ const PARAMS: [ParamDesc; PARAM_COUNT] = [
         module: b"Cabinet",
         min_value: 0.0,
         max_value: 1.0,
+        default_value: 0.0,
+    },
+    ParamDesc {
+        id: PARAM_IR_LEVEL_POLICY,
+        flags: A | S | E,
+        name: b"IR Level Policy",
+        module: b"Cabinet",
+        min_value: 0.0,
+        max_value: 4.0,
+        default_value: IrLevelPolicy::LoudnessNormalized.to_u8() as f64,
+    },
+    ParamDesc {
+        id: PARAM_DC_BLOCKER,
+        flags: A | S,
+        name: b"DC Blocker",
+        module: b"Protection",
+        min_value: 0.0,
+        max_value: 1.0,
+        default_value: 1.0,
+    },
+    ParamDesc {
+        id: PARAM_GATE_ACTIVE,
+        flags: A | S,
+        name: b"Gate Active",
+        module: b"",
+        min_value: 0.0,
+        max_value: 1.0,
+        default_value: 0.0,
+    },
+    ParamDesc {
+        id: PARAM_OUTPUT_LIMIT,
+        flags: A | S | E,
+        name: b"Output Limit",
+        module: b"Protection",
+        min_value: 0.0,
+        max_value: 2.0,
         default_value: 0.0,
     },
 ];
@@ -286,6 +324,30 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                     .param_cab_bypass
                     .load(std::sync::atomic::Ordering::Relaxed) as f64,
             ),
+            PARAM_IR_LEVEL_POLICY => Some(
+                self.shared
+                    .ui_to_rt
+                    .param_ir_level_policy
+                    .load(std::sync::atomic::Ordering::Relaxed) as f64,
+            ),
+            PARAM_DC_BLOCKER => Some(
+                self.shared
+                    .ui_to_rt
+                    .param_dc_blocker
+                    .load(std::sync::atomic::Ordering::Relaxed) as f64,
+            ),
+            PARAM_GATE_ACTIVE => Some(
+                self.shared
+                    .ui_to_rt
+                    .param_gate_active
+                    .load(std::sync::atomic::Ordering::Relaxed) as f64,
+            ),
+            PARAM_OUTPUT_LIMIT => Some(
+                self.shared
+                    .ui_to_rt
+                    .param_output_limit
+                    .load(std::sync::atomic::Ordering::Relaxed) as f64,
+            ),
             _ => None,
         }
     }
@@ -329,8 +391,8 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                 _ => writer.write_str("Auto"),
             },
             PARAM_OVERSAMPLE => match value.round() as i32 {
-                1 => writer.write_str("2x"),
-                2 => writer.write_str("4x"),
+                1 => writer.write_str("2x (Exp.)"),
+                2 => writer.write_str("4x (Exp.)"),
                 _ => writer.write_str("Off"),
             },
             PARAM_ACTIVATION => match value.round() as i32 {
@@ -353,6 +415,25 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                 } else {
                     writer.write_str("Active")
                 }
+            }
+            PARAM_IR_LEVEL_POLICY => writer
+                .write_str(IrLevelPolicy::from_u8(value.round().clamp(0.0, 4.0) as u8).as_str()),
+            PARAM_DC_BLOCKER => {
+                if bypass_f32_to_bool(value as f32) {
+                    writer.write_str("On (5 Hz)")
+                } else {
+                    writer.write_str("Off")
+                }
+            }
+            PARAM_GATE_ACTIVE => {
+                if bypass_f32_to_bool(value as f32) {
+                    writer.write_str("Active")
+                } else {
+                    writer.write_str("Off")
+                }
+            }
+            PARAM_OUTPUT_LIMIT => {
+                writer.write_str(output_limit_label(value.round().clamp(0.0, 2.0) as u8))
             }
             _ => Ok(()),
         }
@@ -423,10 +504,10 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                     if val.is_finite() { Some(val) } else { None }
                 }
             },
-            PARAM_OVERSAMPLE => match text_str.to_lowercase().as_str() {
+            PARAM_OVERSAMPLE => match text_str.trim().to_lowercase().as_str() {
                 "off" | "0" => Some(0.0),
-                "2x" | "2" => Some(1.0),
-                "4x" | "4" => Some(2.0),
+                "2x" | "2x (exp.)" | "2" => Some(1.0),
+                "4x" | "4x (exp.)" | "4" => Some(2.0),
                 _ => {
                     let val = text_str.parse::<f64>().ok()?;
                     if val.is_finite() { Some(val) } else { None }
@@ -467,6 +548,26 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                 "bypassed" | "1" | "true" | "on" => Some(1.0),
                 _ => None,
             },
+            PARAM_IR_LEVEL_POLICY => {
+                let lower = text_str.trim().to_ascii_lowercase();
+                (0..=4u8)
+                    .find(|idx| IrLevelPolicy::from_u8(*idx).as_str() == lower)
+                    .map(|idx| idx as f64)
+                    .or_else(|| lower.parse::<f64>().ok().filter(|v| v.is_finite()))
+            }
+            PARAM_DC_BLOCKER | PARAM_GATE_ACTIVE => {
+                match text_str.trim().to_ascii_lowercase().as_str() {
+                    "off" | "0" | "false" | "inactive" => Some(0.0),
+                    "on" | "on (5 hz)" | "1" | "true" | "active" => Some(1.0),
+                    _ => None,
+                }
+            }
+            PARAM_OUTPUT_LIMIT => match text_str.trim().to_ascii_lowercase().as_str() {
+                "off" | "none" | "0" => Some(0.0),
+                "clamp" | "hard-clamp" | "1" => Some(1.0),
+                "soft clip" | "soft-clip" | "softclip" | "2" => Some(2.0),
+                _ => None,
+            },
             _ => None,
         };
 
@@ -480,6 +581,7 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
         let mut cal_changed = false;
         let mut gate_mode_changed = false;
         let mut cab_bypass_changed = false;
+        let mut conditioning_changed = false;
 
         for event in input {
             let Some(param_event) = event.as_event::<ParamValueEvent>() else {
@@ -601,6 +703,50 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                     cab_bypass_changed = true;
                     continue;
                 }
+                PARAM_IR_LEVEL_POLICY => {
+                    let policy = IrLevelPolicy::from_u8(val.round().clamp(0.0, 4.0) as u8);
+                    self.shared
+                        .ui_to_rt
+                        .param_ir_level_policy
+                        .store(policy.to_u8(), std::sync::atomic::Ordering::Relaxed);
+                    self.shared
+                        .cold
+                        .ir_level_policy
+                        .store(policy.to_u8(), std::sync::atomic::Ordering::Relaxed);
+                    self.shared
+                        .cold
+                        .ui_ir_policy_rebuild_pending
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    conditioning_changed = true;
+                    continue;
+                }
+                PARAM_DC_BLOCKER => {
+                    let on = bypass_f32_to_bool(val);
+                    self.shared
+                        .ui_to_rt
+                        .param_dc_blocker
+                        .store(u32::from(on), std::sync::atomic::Ordering::Relaxed);
+                    conditioning_changed = true;
+                    continue;
+                }
+                PARAM_GATE_ACTIVE => {
+                    let on = bypass_f32_to_bool(val);
+                    self.shared
+                        .ui_to_rt
+                        .param_gate_active
+                        .store(u32::from(on), std::sync::atomic::Ordering::Relaxed);
+                    conditioning_changed = true;
+                    continue;
+                }
+                PARAM_OUTPUT_LIMIT => {
+                    let idx = val.round().clamp(0.0, 2.0) as u8;
+                    self.shared.ui_to_rt.param_output_limit.store(
+                        output_limit_to_u8(output_limit_from_u8(idx)),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    conditioning_changed = true;
+                    continue;
+                }
                 _ => continue,
             }
             param_changed = true;
@@ -662,6 +808,11 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                 self.shared.bump_generation();
                 self.host.request_callback();
             }
+        }
+
+        if conditioning_changed {
+            self.shared.bump_generation();
+            self.host.request_callback();
         }
     }
 }

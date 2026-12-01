@@ -220,6 +220,10 @@ mod tests {
             .ui_to_rt
             .param_gate_mode
             .store(GateMode::Musical.to_u32(), Ordering::Relaxed);
+        shared
+            .ui_to_rt
+            .param_gate_thresh
+            .store((-30.0f32).to_bits(), Ordering::Relaxed);
         shared.bump_generation();
         let mut started = stopped.start_processing().expect("start_processing");
         let mut bufs = StereoTestBuffers::new(FRAMES, 0.0, 0.0);

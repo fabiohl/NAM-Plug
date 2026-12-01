@@ -5,10 +5,13 @@ use crate::clap::extensions::calibration::{
     CalibrationConfig, ModelCalibrationMeta, OutputMode, compute_calibration_multipliers,
 };
 use crate::clap::extensions::gate_mode::GateMode;
+use crate::clap::extensions::ir_level_policy::IrLevelPolicy;
 use crate::clap::extensions::params::{
     PARAM_ACTIVATION, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
-    PARAM_CALIBRATE_INPUT, PARAM_GATE_MODE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL,
-    PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
+    PARAM_CALIBRATE_INPUT, PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE, PARAM_GATE_MODE, PARAM_GATE_THRESH,
+    PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN,
+    PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
+    output_limit_from_u8, output_limit_to_u8,
 };
 use crate::clap::plugin::{PendingRestartOs, UiToRt};
 use crate::clap::processor::dsp::musical_gate::MusicalNoiseGate;
@@ -16,7 +19,7 @@ use neural_amp_modeler_rs::common::params::RtProcessingParams;
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 use neural_amp_modeler_rs::dsp::adaptive::AdaptiveCompute;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
-use neural_amp_modeler_rs::math::dsp::gain_lut::GainLUT;
+use neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
 #[derive(Clone, Copy)]
@@ -83,7 +86,6 @@ pub(crate) struct ParamTarget<'p> {
     pub(crate) adaptive_compute: &'p mut AdaptiveCompute,
     pub(crate) rt_status: &'p RtStatusFlags,
     pub(crate) ui_to_rt: &'p UiToRt,
-    pub(crate) gain_lut: &'p GainLUT,
     pub(crate) buffer_size: u32,
     pub(crate) pending_restart_os_factor: &'p AtomicU32,
     pub(crate) restart_wanted: &'p AtomicBool,
@@ -173,9 +175,7 @@ impl<'p> ParamTarget<'p> {
             match param_id {
                 PARAM_INPUT_GAIN => {
                     *self.mod_input_gain = amount;
-                    let target = self
-                        .gain_lut
-                        .db_to_linear(self.params.input_gain_db + amount);
+                    let target = db_to_linear_fast(self.params.input_gain_db + amount);
                     if smooth {
                         self.smoother_in.set_target(target);
                     }
@@ -186,9 +186,7 @@ impl<'p> ParamTarget<'p> {
                 }
                 PARAM_OUTPUT_GAIN => {
                     *self.mod_output_gain = amount;
-                    let target = self
-                        .gain_lut
-                        .db_to_linear(self.params.output_gain_db + amount);
+                    let target = db_to_linear_fast(self.params.output_gain_db + amount);
                     if smooth {
                         self.smoother_out.set_target(target);
                     }
@@ -215,7 +213,7 @@ impl<'p> ParamTarget<'p> {
                         .param_input_gain
                         .store(val.to_bits(), Ordering::Relaxed);
                 }
-                let target = self.gain_lut.db_to_linear(val + *self.mod_input_gain);
+                let target = db_to_linear_fast(val + *self.mod_input_gain);
                 if smooth {
                     self.smoother_in.set_target(target);
                 }
@@ -231,7 +229,7 @@ impl<'p> ParamTarget<'p> {
                         .param_output_gain
                         .store(val.to_bits(), Ordering::Relaxed);
                 }
-                let target = self.gain_lut.db_to_linear(val + *self.mod_output_gain);
+                let target = db_to_linear_fast(val + *self.mod_output_gain);
                 if smooth {
                     self.smoother_out.set_target(target);
                 }
@@ -411,6 +409,43 @@ impl<'p> ParamTarget<'p> {
                         self.smoother_cal_in,
                         self.smoother_cal_out,
                         smooth,
+                    );
+                }
+                None
+            }
+            PARAM_IR_LEVEL_POLICY => {
+                let policy = IrLevelPolicy::from_u8(val.round().clamp(0.0, 4.0) as u8);
+                if publish {
+                    self.ui_to_rt
+                        .param_ir_level_policy
+                        .store(policy.to_u8(), Ordering::Relaxed);
+                }
+                None
+            }
+            PARAM_DC_BLOCKER => {
+                let on = bypass_f32_to_bool(val);
+                if publish {
+                    self.ui_to_rt
+                        .param_dc_blocker
+                        .store(u32::from(on), Ordering::Relaxed);
+                }
+                None
+            }
+            PARAM_GATE_ACTIVE => {
+                let on = bypass_f32_to_bool(val);
+                if publish {
+                    self.ui_to_rt
+                        .param_gate_active
+                        .store(u32::from(on), Ordering::Relaxed);
+                }
+                None
+            }
+            PARAM_OUTPUT_LIMIT => {
+                let idx = val.round().clamp(0.0, 2.0) as u8;
+                if publish {
+                    self.ui_to_rt.param_output_limit.store(
+                        output_limit_to_u8(output_limit_from_u8(idx)),
+                        Ordering::Relaxed,
                     );
                 }
                 None

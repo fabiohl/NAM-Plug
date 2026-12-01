@@ -5,7 +5,7 @@ Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights 
 
 # NAM-Plug
 
-![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg) ![Rust](https://img.shields.io/badge/Rust-1.99%2B-orange.svg) ![Format](https://img.shields.io/badge/Format-CLAP%201.2%2B-brightgreen.svg) ![Version](https://img.shields.io/badge/Version-1.2.0-informational.svg) ![GUI](https://img.shields.io/badge/GUI-Slint%201.19%20%7C%20FemtoVG%20%7C%20X11%20Embedded%20%2F%20Floating-blueviolet.svg) ![Latency](https://img.shields.io/badge/Latency-Zero--Added%20%2F%20Sub--ms-red.svg) ![RT-Safe](https://img.shields.io/badge/RT--Safe-Zero--Alloc%20%7C%20Zero--Locks-brightgreen.svg) ![SIMD](https://img.shields.io/badge/SIMD-AVX2%20x86--64--v3-blueviolet.svg) ![Models](https://img.shields.io/badge/Models-WaveNet%20A1%20A2%20%7C%20LSTM%20%7C%20ConvNet-success.svg) ![Parity](https://img.shields.io/badge/Parity-Dual--Oracle%20%3E136dB%20SNR-success.svg)
+![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg) ![Rust](https://img.shields.io/badge/Rust-1.99%2B-orange.svg) ![Format](https://img.shields.io/badge/Format-CLAP%201.2%2B-brightgreen.svg) ![Version](https://img.shields.io/badge/Version-1.3.0-informational.svg) ![GUI](https://img.shields.io/badge/GUI-Slint%201.19%20%7C%20FemtoVG%20%7C%20X11%20Embedded%20%2F%20Floating-blueviolet.svg) ![Latency](https://img.shields.io/badge/Latency-Zero--Added%20%2F%20Sub--ms-red.svg) ![RT-Safe](https://img.shields.io/badge/RT--Safe-Zero--Alloc%20%7C%20Zero--Locks-brightgreen.svg) ![SIMD](https://img.shields.io/badge/SIMD-AVX2%20x86--64--v3-blueviolet.svg) ![Models](https://img.shields.io/badge/Models-WaveNet%20A1%20A2%20%7C%20LSTM%20%7C%20ConvNet-success.svg) ![Parity](https://img.shields.io/badge/Parity-Dual--Oracle%20%3E136dB%20SNR-success.svg)
 
 **NAM-Plug** is a high-performance, ultra-low latency CLAP (CLever Audio Plug-in) audio plugin for real-time [Neural Amp Modeler (NAM)](https://www.neuralampmodeler.com/) simulation on Linux DAWs (Bitwig Studio, REAPER, Fender Studio Pro, etc.).
 
@@ -40,9 +40,9 @@ Whether tracking live guitar with sub-millisecond roundtrip latency or producing
 * **Pure Rust & Strict Real-Time Determinism:** Inherits the hard real-time safety guarantees of `NeuralAmpModeler-rs`. The audio processing callback performs zero heap allocations, zero heap deallocations, and zero mutex locks (audited via `CountingAllocator`). Dropped models, IRs, and oversampling buffers retire asynchronously through a 3-tier lock-free SPSC garbage-collection cascade (*SPSC queue → 16-slot parking lot → overflow ring buffer*) with rollback guards.
 * **SIMD AVX2 Vectorization & Zero-Vtable Dispatch:** Enforces the `x86-64-v3` (AVX2/FMA/BMI2) instruction set baseline. Compute kernels employ tap-major memory layouts and `sum0..sum3` instruction-level parallelism unrolling. Static monomorphization via `dispatch_simd!` eliminates virtual function tables (vtables) and indirect function pointers from the audio path.
 * **Dual-Oracle Numerical Parity:** Formally certified against canonical C++ NAMCore ($f32$) and double-precision ($f64$) mathematical oracles across 52 baseline envelopes (defined in the core engine's [`docs/quality-contract.json`](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/quality-contract.json)). Typical WaveNet models achieve ESR $< 2.31 \times 10^{-14}$ (SNR $> 136.4\text{ dB}$, MR-STFT $< 6.5 \times 10^{-6}$), while ConvNet achieves ESR $< 9.33 \times 10^{-16}$ (SNR $> 150.3\text{ dB}$).
-* **Native CLAP 1.2+ Standard Integration:** Built directly upon the `clack` framework, exposing a clean, translation-free CLAP implementation. Fully supports sample-accurate parameter automation across 14 host parameters, project state persistence (`StateEnvelope` v2 JSON serialization with SHA-256 asset verification), host latency reporting with dynamic PDC (`clap_plugin_latency`), 16 host extensions (`audio-ports`, `audio-ports-config`, `audio-ports-config-info`, `audio-ports-activation`, `params`, `state`, `state-context`, `latency`, `track-info`, `remote-controls`, `param-indication`, `preset-load`, `render`, `tail`, `timer-support`, `gui`), and a CLAP Preset Discovery factory supporting both `Location::File` and `Location::Plugin`.
+* **Native CLAP 1.2+ Standard Integration:** Built directly upon the `clack` framework, exposing a clean, translation-free CLAP implementation. Fully supports sample-accurate parameter automation across 18 host parameters, project state persistence (`StateEnvelope` v3 JSON serialization with SHA-256 asset verification), host latency reporting with dynamic PDC (`clap_plugin_latency`), 16 host extensions (`audio-ports`, `audio-ports-config`, `audio-ports-config-info`, `audio-ports-activation`, `params`, `state`, `state-context`, `latency`, `track-info`, `remote-controls`, `param-indication`, `preset-load`, `render`, `tail`, `timer-support`, `gui`), and a CLAP Preset Discovery factory supporting both `Location::File` and `Location::Plugin`.
 * **Hardware-Accelerated Slint GUI with Native X11 Embedding:** Declarative user interface rendered via FemtoVG / OpenGL with **native X11 XEmbed host panel embedding** into Bitwig Studio and REAPER, plus X11 floating and experimental Wayland floating window support. A dedicated event-loop thread polls lock-free atomic view models at 60 Hz (relaxing to 30 Hz in silence) with 0% audio thread overhead.
-* **Complete Integrated Tone Pipeline:** Includes a native 256-phase minimum-phase Kaiser sinc resampler ($0.7\text{–}1.3\text{ µs}$ execution, $>105\text{ dB}$ stopband, 0 pre-ringing) adapting any model sample rate to host rates (44.1, 48, 96, 192 kHz), an exclusive cabinet slot supporting Uniform-Partitioned Overlap-Save (UPOLS) FFT `.wav` IR convolution ($1.3\text{ µs}$ for 512-sample IRs) or 1-in/1-out `.nam`/`.namb` neural cabinet models with independent latency-aligned bypass, selectable `Silence`/`Musical` noise gate, input calibration/output normalization modes, polyphase half-band oversampling (2×/4×), and branchless crossfaded master bypass (64-sample ramp, about 1.3 ms at 48 kHz).
+* **Complete Integrated Tone Pipeline:** Includes a native 256-phase minimum-phase Kaiser sinc resampler ($0.7\text{–}1.3\text{ µs}$ execution, $>105\text{ dB}$ stopband, 0 pre-ringing) adapting any model sample rate to host rates (44.1, 48, 96, 192 kHz), an exclusive cabinet slot supporting Uniform-Partitioned Overlap-Save (UPOLS) FFT `.wav` IR convolution ($1.3\text{ µs}$ for 512-sample IRs) or 1-in/1-out `.nam`/`.namb` neural cabinet models with independent latency-aligned bypass, selectable `Silence`/`Musical` noise gate, input calibration/output normalization modes, a 5 Hz post-IR DC blocker, a zero-latency output safety limiter (`Off`/`Clamp`/`SoftClip`), polyphase half-band oversampling (2×/4×), and branchless crossfaded master bypass (64-sample ramp, about 1.3 ms at 48 kHz).
 * **Binary `.namb` v2 Container Support:** Loads pre-transposed binary models (Gate-Major LSTM, Interleaved-4 WaveNet) with IEEE 802.3 CRC32 integrity validation, slashing model loading and hot-swap times from $\sim 50\text{ ms}$ to $< 1\text{ ms}$.
 * **Sandbox-Ready Dual-Stack Flatpak Extension:** Distributed as an official Flatpak extension (`org.freedesktop.LinuxAudio.Plugins.NAMPlug`) targeting both `26.08` (canonical) and `25.08` (compatibility) `org.freedesktop.LinuxAudio.BaseExtension` branches simultaneously, providing automatic discovery in sandboxed DAWs (Fender Studio Pro, Bitwig Studio, REAPER) without compromising filesystem security.
 
@@ -59,8 +59,9 @@ Whether tracking live guitar with sub-millisecond roundtrip latency or producing
 | **Dual-Oracle Parity**         | Validated against C++ NAMCore ($f32$) and double-precision $f64$                                              | Bit-exact fidelity ($>136.4\text{ dB}$ SNR WaveNet, $>150.3\text{ dB}$ SNR ConvNet)                                 |
 | **Native Polyphase Resampler** | 256 phases × 64 taps Kaiser sinc resampler (minimum-phase cepstrum)                                           | Pristine multi-rate conversion (>105 dB stopband, < 0.05 dB ripple) in 0.7–1.3 µs                                   |
 | **Exclusive Cabinet Slot**     | UPOLS FFT convolution (`.wav` IR) or 1×1 neural cabinet (`.nam`/`.namb`); `IrLevelPolicy`; `PARAM_CAB_BYPASS` | Ultra-low-overhead cabinet simulation ($1.3\text{ µs}$ for 512-sample IRs) with latency-aligned bypass              |
-| **Anti-Aliasing Oversampling** | Half-band polyphase FIR filters (`Off`, `2x`, `4x`, >100 dB stopband)                                         | Eliminates non-linear high-frequency foldover/aliasing in high-gain models                                          |
+| **Anti-Aliasing Oversampling** | Half-band polyphase FIR filters (`Off`, `2x` exp., `4x` exp., >100 dB stopband)                              | Attenuates non-linear foldover; fixed-rate models shift timbre until SRI oversampling lands                         |
 | **Activation Precision**       | `Standard` (exact Taylor minimax) vs `Fast` (Padé polynomial approximations)                                  | User-selectable balance between floating-point precision (+89.5 dB SNR) and CPU cycles                              |
+| **Signal Conditioning**        | Loudness-normalized IR policy; 5 Hz `f64` DC blocker; `Off`/`Clamp`/`SoftClip` output limiter; smoothed gains   | Musical, click-free chain with explicit DC removal and safe output headroom                                         |
 | **Graphical User Interface**   | Slint 1.19 declarative UI (FemtoVG/OpenGL via `winit`)                                                        | Native X11 XEmbed embedding, X11/Wayland floating fallback (Wayland experimental), 60/30 Hz dual IN/OUT VU metering |
 | **Denormal Armor**             | Symmetric −220 dBFS dither injection + hardware MXCSR FTZ/DAZ                                                 | Eliminates 10–100× CPU microcode penalties during digital silence with zero net DC drift                            |
 | **Bypass Crossfader**          | 64-sample crossfade ramp (about 1.3 ms at 48 kHz) with branchless FMA loop & phase compensation               | Smooth, pop-free transitions with zero phase cancellation                                                           |
@@ -183,7 +184,7 @@ In guitar production, an authentic recorded amp tone consists of two distinct co
 5. **Set the Noise Gate:** If your guitar pickups produce single-coil hum or high-gain hiss, turn the **`GATE`** knob up from `-90.0 dB` (`"OFF"` by default) until silence is reached between notes (`GATE ACTIVE` indicator). Use **`Sil`** (default) for CPU-skipping silence shutoff after the IR, or **`Mus`** for continuous C++-reference quadratic downward expansion applied post-model / pre-CabSim IR so cabinet impulse tails decay naturally.
 6. **Choose Oversampling:**
    * **`Off` (Live Mode):** Pure zero added latency, perfect for real-time tracking and monitoring.
-   * **`2×` / `4×` (HQ Mode):** Eliminates non-linear high-frequency aliasing foldover on heavy high-gain amps during mixdown and mastering.
+   * **`2×` / `4×` (Experimental):** Attenuates non-linear aliasing foldover, but fixed-rate models shift timbre until Sample-Rate-Independent (SRI) oversampling is delivered.
 7. **Select Activation Math Mode:**
    * **`Std` (Standard / Default):** Exact precision Taylor minimax math (+89.5 dB SNR).
    * **`Fast`:** Padé polynomial approximation, reducing CPU consumption on dense sessions.
@@ -223,8 +224,8 @@ To maintain uncompromising real-time determinism, pristine modularity, and zero-
 
 1. **Omission of Integrated Tone Stack (EQ):**
    Unlike all-in-one plugin suites, NAM-Plug deliberately omits an internal 3-band post-model tone stack (Bass/Mid/Treble). In professional digital audio workstation (DAW) workflows, tone shaping, parametric equalization, and dynamic notch filtering are best handled by dedicated, high-resolution EQ plugins (e.g., FabFilter Pro-Q, ReaEQ, or Bitwig EQ+) placed before or after NAM-Plug. Neural models captured from physical amplifiers already embody the exact tone stack settings dialed in during the capture session.
-2. **Omission of Post-Cabinet DC Blocker / Filter:**
-   NAM-Plug deliberately omits a built-in post-cab DC blocking high-pass filter. While symmetrical dither and floating-point denormal armoring prevent hardware microcode slowdowns, **there is no claim of absolute immunity to DC offset** (which may be produced by asymmetrical non-linear neural networks or exotic IRs). Musicians or engineers requiring brickwall sub-bass removal should place a standard high-pass filter plugin (e.g., 20–30 Hz 24 dB/oct) down-chain. This decision remains open and may be reevaluated in future revisions based on user feedback and latency considerations.
+2. **Post-Cabinet DC Blocker (now included):**
+   Starting with 1.3.0 (state v3) NAM-Plug inserts a transparent 5 Hz `f64` TDF-II DC blocker after the cabinet and before output calibration, enabled by default and exposed as the `DC Blocker` CLAP parameter. It removes speaker/room DC without audible bass loss and without consuming host PDC. `Output Limit` (default `Off`) additionally offers a zero-latency `SoftClip`/`Clamp` safety stage; true-peak look-ahead remains a NAM-Audio-Pipe-only option so the plug-in never introduces hidden latency.
 
 ---
 
@@ -262,10 +263,10 @@ NAM-Plug supports a **dual-stack** packaging architecture targeting both `26.08`
 
 ```bash
 # For modern DAWs on runtime 26.08 (e.g., Fender Studio Pro 8):
-flatpak install --user --reinstall target/dist/nam-plug-1.2.0-linux-x86_64.flatpak
+flatpak install --user --reinstall target/dist/nam-plug-1.3.0-linux-x86_64.flatpak
 
 # For stable DAWs on runtime 25.08 (e.g., Bitwig Studio, REAPER):
-flatpak install --user --reinstall target/dist/nam-plug-1.2.0-linux-x86_64-25.08.flatpak
+flatpak install --user --reinstall target/dist/nam-plug-1.3.0-linux-x86_64-25.08.flatpak
 ```
 
 Both branches can coexist side by side without conflicts:
@@ -296,7 +297,7 @@ flatpak uninstall --user org.freedesktop.LinuxAudio.Plugins.NAMPlug
 > On systems with constrained RAM, configure `CARGO_BUILD_JOBS` in your host shell profile (e.g. `~/.bashrc`) to prevent memory exhaustion during parallel codegen.
 >
 > [!NOTE]
-> **Engine Dependency & Optional C++ Parity Checkout:** NAM-Plug consumes `NeuralAmpModeler-rs` (`4.0.0`) directly from crates.io via `Cargo.toml`. No sibling checkout is needed to build or run `cargo test --features testing`. When running full C++ NAMCore parity tests (`utils/tests-long.sh`) without an external `NAM_CORE_RENDER_BIN`, clone the engine next to this repository at the commit pinned in `variables.env` (`ENGINE_COMMIT`):
+> **Engine Dependency & Optional C++ Parity Checkout:** NAM-Plug consumes `NeuralAmpModeler-rs` (`4.1.0`) directly from crates.io via `Cargo.toml`. No sibling checkout is needed to build or run `cargo test --features testing`. When running full C++ NAMCore parity tests (`utils/tests-long.sh`) without an external `NAM_CORE_RENDER_BIN`, clone the engine next to this repository at the commit pinned in `variables.env` (`ENGINE_COMMIT`):
 >
 > ```bash
 > git clone https://github.com/fabiohl/NeuralAmpModeler-rs ../NeuralAmpModeler-rs
@@ -354,16 +355,17 @@ The table below summarizes verified GUI presentation and host integration behavi
 
 When running in a host or display server environment where the custom graphical interface is not displayed (such as Fender Studio Pro under native Wayland), NAM-Plug remains fully operational via the host's generic parameter controls and CLAP preset discovery:
 
-* **DSP Parameter Control (14 Parameters):** All continuous, discrete, and bypass parameters are exposed to the host and can be automated, adjusted, or modulated directly from the generic parameter panel:
-  * **Core Gain, Gate & Routing:** `Input Gain`, `Output Gain`, `Gate Threshold`, `Gate Mode`, `Bypass`, and `Active Model` (read-only indicator).
-  * **Quality & Adaptive Compute:** `Adaptive Compute`, `Slim Override`, `Oversampling`, and `Activation Precision`.
-  * **Calibration & Cabinet Control:** `Calibrate Input`, `Input Cal Level`, `Output Mode`, and `Cabinet Bypass`.
+* **DSP Parameter Control (18 Parameters):** All continuous, discrete, and bypass parameters are exposed to the host and can be automated, adjusted, or modulated directly from the generic parameter panel:
+  * **Core Gain, Gate & Routing:** `Input Gain` (`-24…+24 dB`), `Output Gain` (`-48…+24 dB`), `Gate Active`, `Gate Threshold` (`-70 dB` default), `Gate Mode` (`Musical` default), `Bypass`, and `Active Model` (read-only indicator).
+  * **Quality & Adaptive Compute:** `Adaptive Compute`, `Slim Override`, `Oversampling`, `Activation Precision`, `DC Blocker` (default on) and `Output Limit` (default off).
+  * **Calibration & Cabinet Control:** `Calibrate Input`, `Input Cal Level` (0.1 dBu resolution), `Output Mode`, `IR Level Policy` (`LoudnessNormalized` default), and `Cabinet Bypass`.
+* **Remote-Control Pages:** Hosts without the GUI get three eight-slot pages — *Gain & Gate*, *Calibration & Cabinet* and *Quality & Protection*.
 * **Model Selection in Generic Hosts:**
   * Place `.nam` or `.namb` model files (or symlinks) inside `~/.nam/models`.
   * NAM-Plug's CLAP preset discovery provider automatically adapts to the host indexer: hosts identifying as PreSonus/Fender receive `CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN` entries with per-file `load_key` metadata, whereas Bitwig Studio and other standard hosts receive `CLAP_PRESET_DISCOVERY_LOCATION_FILE`. Both location kinds are supported identically by `clap_plugin_preset_load`.
   * In **Fender Studio Pro 8.2**, all models in `~/.nam/models` appear in the FX Browser (`Effects > Fabio Lima > NAM-Plug`) and in the generic editor's preset selector, and load asynchronously on selection. Adding new `.nam`/`.namb` files to `~/.nam/models` is picked up automatically when reopening the host (or immediately via **Plug-in Manager → Update Plug-in List**).
 * **Session Persistence & State Restores:**
-  * When a DAW project (`.song`), track template, or host preset (`.clappreset`) is saved, the host serializes the full plugin state (`StateEnvelope` v2, including the active amp model path, basename, and 64-character SHA-256 hash).
+  * When a DAW project (`.song`), track template, or host preset (`.clappreset`) is saved, the host serializes the full plugin state (`StateEnvelope` v3, including the active amp model path, basename, and 64-character SHA-256 hash).
   * Upon reloading the session or track, NAM-Plug restores the exact model instance and parameters: it first checks the recorded absolute path, and if relocated, automatically searches `~/.nam/models` for a matching filename and SHA-256 checksum.
   * Full model-bearing session persistence (`.song` save, close, reopen, and embedded `.clappreset` state with populated `model_path`, `model_basename`, and `model_hash`) is verified in both X11 hosts and Fender Studio Pro 8.2.
 * **Important Operational Boundaries:**

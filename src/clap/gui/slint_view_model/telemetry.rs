@@ -11,8 +11,8 @@ use std::sync::atomic::Ordering;
 
 use super::MainWindow;
 use super::formatting::{
-    StatusBarCache, amp_to_meter_frac, extract_cal_flags, format_cal_dbu_text, format_gain_text,
-    format_gate_text, format_model_arch, format_oversample_text,
+    StatusBarCache, amp_to_meter_frac, extract_cal_flags, format_cal_dbu_text, format_cal_readout,
+    format_gain_text, format_gate_text, format_model_arch, format_oversample_text,
 };
 use crate::clap::extensions::cabinet::{CabAssetKind, disambiguated_cab_label};
 use crate::clap::extensions::calibration::{OutputMode, sanitize_calibration_level_dbu};
@@ -431,6 +431,7 @@ impl SlintViewModelInner {
             self.window.set_input_calibration_level_dbu(cal_level);
             self.window
                 .set_input_calibration_text(format_cal_dbu_text(cal_level).into());
+            self.refresh_calibration_readout(cal_level);
         }
 
         let out_mode = OutputMode::from_u32(
@@ -444,6 +445,16 @@ impl SlintViewModelInner {
             self.last_output_mode = out_mode;
             self.window.set_output_mode(out_mode as i32);
         }
+    }
+
+    /// Refreshes the transparent calibration badge (`Model dBu | ADC dBu → Δ dB`).
+    fn refresh_calibration_readout(&self, adc_dbu: f32) {
+        let Ok(guard) = self.shared.cold.ui_model_metadata.try_lock() else {
+            return;
+        };
+        let (text, warn) = format_cal_readout(guard.as_ref(), adc_dbu);
+        self.window.set_calibration_readout(text.into());
+        self.window.set_calibration_readout_warn(warn);
     }
 
     fn sync_model_and_cab_status(&mut self) {
@@ -495,6 +506,8 @@ impl SlintViewModelInner {
                 self.window.set_has_input_cal_meta(cal_flags.0);
                 self.window.set_has_output_cal_meta(cal_flags.1);
                 self.window.set_has_loudness_meta(cal_flags.2);
+                let level = self.window.get_input_calibration_level_dbu();
+                self.refresh_calibration_readout(level);
             }
         }
 

@@ -314,7 +314,7 @@ mod tests {
             input_events_buffer.push(&val_event);
 
             let gate_event =
-                ParamValueEvent::new(0, ClapId::new(PARAM_GATE_THRESH), Pckn::match_all(), -90.0);
+                ParamValueEvent::new(0, ClapId::new(PARAM_GATE_THRESH), Pckn::match_all(), -70.0);
             input_events_buffer.push(&gate_event);
 
             let input_events = InputEvents::from_buffer(&input_events_buffer);
@@ -922,7 +922,7 @@ mod tests {
         // NaN sanitization
         assert_eq!(sanitize_param_value(PARAM_INPUT_GAIN, f32::NAN), 0.0);
         assert_eq!(sanitize_param_value(PARAM_OUTPUT_GAIN, f32::NAN), 0.0);
-        assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, f32::NAN), -90.0);
+        assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, f32::NAN), -70.0);
         assert_eq!(sanitize_param_value(PARAM_BYPASS, f32::NAN), 0.0);
         assert_eq!(sanitize_param_value(PARAM_ACTIVE_MODEL, f32::NAN), 0.0);
         assert_eq!(sanitize_param_value(PARAM_ADAPTIVE_COMPUTE, f32::NAN), 1.0);
@@ -938,18 +938,18 @@ mod tests {
         );
         assert_eq!(
             sanitize_param_value(PARAM_GATE_THRESH, f32::INFINITY),
-            -90.0
+            -70.0
         );
         assert_eq!(
             sanitize_param_value(PARAM_GATE_THRESH, f32::NEG_INFINITY),
-            -90.0
+            -70.0
         );
         assert_eq!(sanitize_param_value(PARAM_BYPASS, f32::INFINITY), 0.0);
         assert_eq!(sanitize_param_value(PARAM_BYPASS, f32::NEG_INFINITY), 0.0);
 
         // Finite out-of-bounds sanitization clamps to valid range
-        assert_eq!(sanitize_param_value(PARAM_INPUT_GAIN, 1000.0), 30.0);
-        assert_eq!(sanitize_param_value(PARAM_INPUT_GAIN, -1000.0), -96.0);
+        assert_eq!(sanitize_param_value(PARAM_INPUT_GAIN, 1000.0), 24.0);
+        assert_eq!(sanitize_param_value(PARAM_INPUT_GAIN, -1000.0), -24.0);
         assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, 10.0), 0.0);
         assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, -150.0), -90.0);
         assert_eq!(sanitize_param_value(PARAM_BYPASS, 10.0), 1.0);

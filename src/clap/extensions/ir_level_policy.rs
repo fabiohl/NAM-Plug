@@ -11,108 +11,23 @@ use neural_amp_modeler_rs::common::diagnostics::{NamDiagnostic, NamErrorCode, Sy
 use neural_amp_modeler_rs::dsp::cabsim::adapter::{CabSimAdapter, CabSimPair};
 use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
 use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
-use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 /// Level policy applied to a cabinet impulse response before convolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum IrLevelPolicy {
-    /// Normalize the IR kernel so its absolute peak is 1.0 (0 dBFS).
-    /// Default for backwards compatibility with existing sessions.
-    #[default]
-    PeakNormalized,
-    /// Preserve the original WAV amplitude (1:1 gain, no peak normalization).
-    Preserved,
-    /// Apply the legacy C++ NeuralAmpModelerPlugin level scaling:
-    /// `10^(-18/20) * (48000 / target_rate)` on the unnormalized IR.
-    /// Note: preserves Rust polyphase sinc resampling and full IR length.
-    LegacyNamPlugin,
-}
-
-impl IrLevelPolicy {
-    /// Stable kebab-case identifier used in state serialization and logs.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PeakNormalized => "peak-normalized",
-            Self::Preserved => "preserved",
-            Self::LegacyNamPlugin => "legacy-nam-plugin",
-        }
-    }
-
-    /// Compact label for the GUI badge/selector.
-    pub const fn display_label(self) -> &'static str {
-        match self {
-            Self::PeakNormalized => "Peak",
-            Self::Preserved => "Preserved",
-            Self::LegacyNamPlugin => "Legacy",
-        }
-    }
-
-    /// Cycles to the next policy in UI order.
-    pub const fn next(self) -> Self {
-        match self {
-            Self::PeakNormalized => Self::Preserved,
-            Self::Preserved => Self::LegacyNamPlugin,
-            Self::LegacyNamPlugin => Self::PeakNormalized,
-        }
-    }
-
-    /// Encodes the policy as `u8` for lock-free atomic storage.
-    pub const fn to_u8(self) -> u8 {
-        match self {
-            Self::PeakNormalized => 0,
-            Self::Preserved => 1,
-            Self::LegacyNamPlugin => 2,
-        }
-    }
-
-    /// Decodes an atomic `u8` back to [`IrLevelPolicy`], defaulting to `PeakNormalized`.
-    pub const fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::Preserved,
-            2 => Self::LegacyNamPlugin,
-            _ => Self::PeakNormalized,
-        }
-    }
-}
-
-/// Applies `policy` in-place to `samples` at `target_rate` Hz.
 ///
-/// Returns the scalar gain factor applied (1.0 when unchanged or silent).
+/// Re-exported from the engine so cabinet conditioning is identical in every
+/// host: continuous K-weighted loudness normalization (default), flat RMS,
+/// preserved amplitude, legacy peak normalization and legacy plugin scaling.
+pub use neural_amp_modeler_rs::dsp::cabsim::IrLevelPolicy;
+
+/// Applies `policy` in-place to `samples` at `target_rate` Hz using the engine
+/// implementation, returning the scalar gain factor applied.
 pub(crate) fn apply_ir_level_policy(
     samples: &mut [f32],
     policy: IrLevelPolicy,
     target_rate: u32,
 ) -> f32 {
-    match policy {
-        IrLevelPolicy::PeakNormalized => {
-            let peak =
-                samples.iter().fold(
-                    0.0f32,
-                    |acc, &s| {
-                        if s.is_finite() { acc.max(s.abs()) } else { acc }
-                    },
-                );
-            if peak <= 0.0 || (peak - 1.0).abs() < f32::EPSILON {
-                return 1.0;
-            }
-            let gain = 1.0 / peak;
-            for s in samples.iter_mut() {
-                *s *= gain;
-            }
-            gain
-        }
-        IrLevelPolicy::Preserved => 1.0,
-        IrLevelPolicy::LegacyNamPlugin => {
-            let rate = f64::from(target_rate.max(1));
-            let gain = (10.0_f64.powf(-18.0 / 20.0) * (48_000.0 / rate)) as f32;
-            for s in samples.iter_mut() {
-                *s *= gain;
-            }
-            gain
-        }
-    }
+    neural_amp_modeler_rs::dsp::cabsim::apply_ir_level_policy(samples, policy, target_rate)
 }
 
 /// Resamples (when `original_rate != host_rate`), applies `policy`, and builds
@@ -228,6 +143,6 @@ mod tests {
         assert_eq!(json, "\"legacy-nam-plugin\"");
         let parsed: IrLevelPolicy = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, IrLevelPolicy::LegacyNamPlugin);
-        assert_eq!(IrLevelPolicy::default(), IrLevelPolicy::PeakNormalized);
+        assert_eq!(IrLevelPolicy::default(), IrLevelPolicy::LoudnessNormalized);
     }
 }

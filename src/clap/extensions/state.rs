@@ -6,11 +6,15 @@
 //!
 //! Payload versioning:
 //! - v0 (legacy, CLAP v1.5.x): plain JSON `ProcessingParams`, without a `version` field
-//!   (restored with `calibrate_input = true`, `12.0 dBu`, `OutputMode::Normalized`).
+//!   (restored with `calibrate_input = true`, `12.0 dBu`, `OutputMode::Normalized`,
+//!   `PeakNormalized`, `Silence`, no DC blocker and no output limit).
 //! - v1: envelope `StateEnvelope { version: 1, params, ir_level_policy }` without calibration
 //!   fields (restored with `calibrate_input = true`, `12.0 dBu`, `OutputMode::Normalized`).
-//! - v2 (current): envelope `StateEnvelope { version: 2, params, ir_level_policy, calibration }`
-//!   with explicit opt-in calibration fields (new-project default `calibrate_input = false`).
+//! - v2: envelope `StateEnvelope { version: 2, params, ir_level_policy, calibration, gate_mode,
+//!   cab_bypass, cab_kind }` with explicit opt-in calibration fields.
+//! - v3 (current): adds the scientific defaults (`LoudnessNormalized`, DC blocker on at
+//!   `5 Hz`, `Musical` gate with `gate_active = false` and `-70 dB`) plus explicit
+//!   `gate_active` and `output_limit` fields. Loading v0–v2 never mutates their sound.
 
 use crate::clap::extensions::cabinet::CabAssetKind;
 use crate::clap::extensions::calibration::CalibrationConfig;
@@ -25,11 +29,12 @@ use clack_common::stream::{InputStream, OutputStream};
 use clack_extensions::state::PluginStateImpl;
 use clack_plugin::prelude::*;
 use neural_amp_modeler_rs::common::params::ProcessingParams;
+use neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::sync::atomic::Ordering;
 
-pub(crate) const CURRENT_STATE_VERSION: u32 = 2;
+pub(crate) const CURRENT_STATE_VERSION: u32 = 3;
 /// Maximum allowed size for a CLAP state stream (32 MiB).
 pub(crate) const MAX_STATE_STREAM_SIZE: usize = 32 * 1024 * 1024;
 
@@ -68,6 +73,33 @@ pub(crate) struct StateEnvelope {
     pub(crate) cab_bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cab_kind: Option<CabAssetKind>,
+    /// Post-IR DC blocker (`v3` new-instance default: on at `5 Hz`).
+    #[serde(default)]
+    pub(crate) dc_blocker: bool,
+    /// Dedicated gate enable (`v3` new-instance default: false, threshold preserved).
+    #[serde(default)]
+    pub(crate) gate_active: bool,
+    /// Output safety policy (`v3` new-instance default: Off).
+    #[serde(default)]
+    pub(crate) output_limit: OutputLimitPolicy,
+}
+
+/// Non-audio-thread conditioning flags restored alongside the DSP state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConditioningState {
+    pub(crate) dc_blocker: bool,
+    pub(crate) gate_active: bool,
+    pub(crate) output_limit: OutputLimitPolicy,
+}
+
+impl Default for ConditioningState {
+    fn default() -> Self {
+        Self {
+            dc_blocker: true,
+            gate_active: false,
+            output_limit: OutputLimitPolicy::Off,
+        }
+    }
 }
 
 /// Shared helper: serialises `ProcessingParams` wrapped in a v2 `StateEnvelope`
@@ -113,6 +145,27 @@ pub(crate) fn serialize_envelope_v2_with_cab(
     cab_bypass: bool,
     cab_kind: Option<CabAssetKind>,
 ) -> Result<Vec<u8>, PluginError> {
+    serialize_envelope_v3_with_cab(
+        params,
+        ir_level_policy,
+        calibration,
+        gate_mode,
+        cab_bypass,
+        cab_kind,
+        ConditioningState::default(),
+    )
+}
+
+/// Serialises the current v3 `StateEnvelope` with conditioning flags.
+pub(crate) fn serialize_envelope_v3_with_cab(
+    params: &ProcessingParams,
+    ir_level_policy: IrLevelPolicy,
+    calibration: CalibrationConfig,
+    gate_mode: GateMode,
+    cab_bypass: bool,
+    cab_kind: Option<CabAssetKind>,
+    conditioning: ConditioningState,
+) -> Result<Vec<u8>, PluginError> {
     let envelope = StateEnvelope {
         version: CURRENT_STATE_VERSION,
         params: params.clone(),
@@ -121,6 +174,9 @@ pub(crate) fn serialize_envelope_v2_with_cab(
         gate_mode: Some(gate_mode),
         cab_bypass,
         cab_kind,
+        dc_blocker: conditioning.dc_blocker,
+        gate_active: conditioning.gate_active,
+        output_limit: conditioning.output_limit,
     };
     serde_json::to_vec(&envelope)
         .map_err(|e| PluginError::Error(Box::new(StateError::Serialize(e))))
@@ -187,17 +243,19 @@ pub(crate) fn ensure_asset_hashes(
     Ok(())
 }
 
-#[expect(
-    clippy::single_match,
-    reason = "Match kept for exhaustiveness — future extensions expected at this dispatch site"
-)]
-fn migrate(version: u32, params: ProcessingParams) -> ProcessingParams {
-    match version {
-        0 => {
-            // v0 → v1: common fields copied, new fields use Default
-            // (ProcessingParams already has #[serde(default)] on all fields)
-        }
-        _ => {}
+fn migrate(version: u32, mut params: ProcessingParams) -> ProcessingParams {
+    if version <= 2 {
+        // v0–v2 preserved the wide legacy CLAP ranges. Soft-clamp only values
+        // outside the unified contract; in-range sessions keep their exact
+        // gain and therefore their exact sound.
+        params.input_gain_db = params.input_gain_db.clamp(
+            crate::clap::extensions::params::INPUT_GAIN_MIN_DB,
+            crate::clap::extensions::params::INPUT_GAIN_MAX_DB,
+        );
+        params.output_gain_db = params.output_gain_db.clamp(
+            crate::clap::extensions::params::OUTPUT_GAIN_MIN_DB,
+            crate::clap::extensions::params::OUTPUT_GAIN_MAX_DB,
+        );
     }
     params
 }
@@ -219,13 +277,34 @@ impl<'a> PluginStateImpl for NamClapMainThread<'a> {
                 .load(Ordering::Relaxed),
         );
         let cab_kind = CabAssetKind::from_u8(self.shared.cold.cab_kind.load(Ordering::Relaxed));
-        let serialized = serialize_envelope_v2_with_cab(
+        let conditioning = ConditioningState {
+            dc_blocker: bypass_u32_to_bool(
+                self.shared
+                    .ui_to_rt
+                    .param_dc_blocker
+                    .load(Ordering::Relaxed),
+            ),
+            gate_active: bypass_u32_to_bool(
+                self.shared
+                    .ui_to_rt
+                    .param_gate_active
+                    .load(Ordering::Relaxed),
+            ),
+            output_limit: crate::clap::extensions::params::output_limit_from_u8(
+                self.shared
+                    .ui_to_rt
+                    .param_output_limit
+                    .load(Ordering::Relaxed),
+            ),
+        };
+        let serialized = serialize_envelope_v3_with_cab(
             &self.params.borrow(),
             ir_policy,
             calibration,
             gate_mode,
             cab_bypass,
             cab_kind,
+            conditioning,
         )?;
         let blob_len = serialized.len();
 
@@ -281,7 +360,7 @@ pub(crate) fn load_state_with_policy_and_calibration(
 pub(crate) fn load_state_with_policy_calibration_and_gate_mode(
     buffer: &[u8],
 ) -> Result<(ProcessingParams, IrLevelPolicy, CalibrationConfig, GateMode), PluginError> {
-    let (params, policy, calibration, gate_mode, _cab_bypass, _cab_kind) =
+    let (params, policy, calibration, gate_mode, _cab_bypass, _cab_kind, _conditioning) =
         load_state_with_full_metadata(buffer)?;
     Ok((params, policy, calibration, gate_mode))
 }
@@ -294,12 +373,27 @@ pub(crate) type LoadedFullMetadata = (
     GateMode,
     bool,
     Option<CabAssetKind>,
+    ConditioningState,
 );
 
 pub(crate) fn load_state_with_full_metadata(
     buffer: &[u8],
 ) -> Result<LoadedFullMetadata, PluginError> {
     if let Ok(envelope) = serde_json::from_slice::<StateEnvelope>(buffer) {
+        // `serde(default)` cannot distinguish a missing v2 `ir_level_policy`
+        // from an explicit value; legacy envelopes without it must restore
+        // `PeakNormalized`, not the v3 loudness default.
+        let raw_value = serde_json::from_slice::<serde_json::Value>(buffer).ok();
+        let legacy_ir_missing = envelope.version < 3
+            && raw_value
+                .as_ref()
+                .and_then(|v| v.get("ir_level_policy"))
+                .is_none();
+        let restored_ir_policy = if legacy_ir_missing {
+            IrLevelPolicy::PeakNormalized
+        } else {
+            envelope.ir_level_policy
+        };
         let calibration = match envelope.calibration {
             Some(cal) => {
                 cal.validate()
@@ -309,14 +403,34 @@ pub(crate) fn load_state_with_full_metadata(
             None if envelope.version <= 1 => CalibrationConfig::legacy_restored_default(),
             None => CalibrationConfig::new_project_default(),
         };
-        let gate_mode = envelope.gate_mode.unwrap_or(GateMode::Silence);
+        let gate_mode = envelope.gate_mode.unwrap_or(if envelope.version < 3 {
+            GateMode::Silence
+        } else {
+            GateMode::Musical
+        });
+        let conditioning = if envelope.version < 3 {
+            // Legacy sessions drove the gate by threshold alone; map that to an
+            // active gate so their sound is preserved on restore.
+            ConditioningState {
+                dc_blocker: false,
+                gate_active: true,
+                output_limit: OutputLimitPolicy::Off,
+            }
+        } else {
+            ConditioningState {
+                dc_blocker: envelope.dc_blocker,
+                gate_active: envelope.gate_active,
+                output_limit: envelope.output_limit,
+            }
+        };
         return Ok((
             migrate(envelope.version, envelope.params),
-            envelope.ir_level_policy,
+            restored_ir_policy,
             calibration,
             gate_mode,
             envelope.cab_bypass,
             envelope.cab_kind,
+            conditioning,
         ));
     }
 
@@ -339,6 +453,11 @@ pub(crate) fn load_state_with_full_metadata(
         GateMode::Silence,
         false,
         None,
+        ConditioningState {
+            dc_blocker: false,
+            gate_active: true,
+            output_limit: OutputLimitPolicy::Off,
+        },
     ))
 }
 

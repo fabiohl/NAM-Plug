@@ -38,8 +38,68 @@ pub const PARAM_OUTPUT_MODE: u32 = 11;
 pub const PARAM_GATE_MODE: u32 = 12;
 /// Independent cabinet slot bypass parameter ID (`0.0 = Active`, `1.0 = Bypassed`).
 pub const PARAM_CAB_BYPASS: u32 = 13;
+/// Cabinet IR level policy parameter ID (engine `IrLevelPolicy` index).
+pub const PARAM_IR_LEVEL_POLICY: u32 = 14;
+/// Post-IR DC blocker toggle parameter ID (`0.0 = Off`, `1.0 = On`).
+pub const PARAM_DC_BLOCKER: u32 = 15;
+/// Dedicated noise gate enable parameter ID (`0.0 = Inactive`, `1.0 = Active`).
+pub const PARAM_GATE_ACTIVE: u32 = 16;
+/// Output safety policy parameter ID (`0 = Off`, `1 = Clamp`, `2 = SoftClip`).
+pub const PARAM_OUTPUT_LIMIT: u32 = 17;
 /// Total number of exposed CLAP parameters.
-pub const PARAM_COUNT: usize = 14;
+pub const PARAM_COUNT: usize = 18;
+
+/// Unified Input Gain range minimum in dB.
+pub const INPUT_GAIN_MIN_DB: f32 = -24.0;
+/// Unified Input Gain range maximum in dB.
+pub const INPUT_GAIN_MAX_DB: f32 = 24.0;
+/// Unified Output Gain range minimum in dB.
+pub const OUTPUT_GAIN_MIN_DB: f32 = -48.0;
+/// Unified Output Gain range maximum in dB.
+pub const OUTPUT_GAIN_MAX_DB: f32 = 24.0;
+
+/// Output-limit policies exposed by the plugin (zero-latency subset).
+pub const OUTPUT_LIMIT_OFF: u8 = 0;
+/// Hard clamp output policy index.
+pub const OUTPUT_LIMIT_CLAMP: u8 = 1;
+/// Residual ADAA soft-clip output policy index.
+pub const OUTPUT_LIMIT_SOFT_CLIP: u8 = 2;
+
+/// Decodes the output-limit parameter into the engine policy.
+#[inline]
+pub fn output_limit_from_u8(val: u8) -> neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy {
+    use neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy;
+    match val {
+        OUTPUT_LIMIT_CLAMP => OutputLimitPolicy::Clamp,
+        OUTPUT_LIMIT_SOFT_CLIP => OutputLimitPolicy::SoftClip,
+        _ => OutputLimitPolicy::Off,
+    }
+}
+
+/// Encodes an engine output-limit policy into the plugin's zero-latency index.
+#[inline]
+pub fn output_limit_to_u8(policy: neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy) -> u8 {
+    use neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy;
+    match policy {
+        OutputLimitPolicy::Clamp => OUTPUT_LIMIT_CLAMP,
+        OutputLimitPolicy::SoftClip => OUTPUT_LIMIT_SOFT_CLIP,
+        // True-peak look-ahead is not exposed in the plugin (would require PDC
+        // changes); it degrades to the transparent soft clip.
+        OutputLimitPolicy::TruePeak => OUTPUT_LIMIT_SOFT_CLIP,
+        OutputLimitPolicy::Off => OUTPUT_LIMIT_OFF,
+        _ => OUTPUT_LIMIT_OFF,
+    }
+}
+
+/// Display label for a plugin output-limit index.
+#[inline]
+pub fn output_limit_label(val: u8) -> &'static str {
+    match val {
+        OUTPUT_LIMIT_CLAMP => "Clamp",
+        OUTPUT_LIMIT_SOFT_CLIP => "Soft Clip",
+        _ => "Off",
+    }
+}
 
 /// Bypass atomic value: off.
 pub const BYPASS_OFF: u32 = 0;
@@ -98,21 +158,26 @@ pub fn activation_enum_to_u32(
 /// Otherwise clamps `val` to `[min, max]` and applies step rounding where appropriate.
 #[inline]
 pub fn sanitize_param_value(id: u32, val: f32) -> f32 {
-    use neural_amp_modeler_rs::math::constants::{GAIN_MAX_DB, GAIN_MIN_DB};
-
     match id {
-        PARAM_INPUT_GAIN | PARAM_OUTPUT_GAIN => {
+        PARAM_INPUT_GAIN => {
             if !val.is_finite() {
                 0.0
             } else {
-                val.clamp(GAIN_MIN_DB, GAIN_MAX_DB)
+                val.clamp(INPUT_GAIN_MIN_DB, INPUT_GAIN_MAX_DB)
+            }
+        }
+        PARAM_OUTPUT_GAIN => {
+            if !val.is_finite() {
+                0.0
+            } else {
+                val.clamp(OUTPUT_GAIN_MIN_DB, OUTPUT_GAIN_MAX_DB)
             }
         }
         PARAM_GATE_THRESH => {
             if !val.is_finite() {
-                // Gate off by default: fall back to the range minimum (-90 dB), the
-                // most permissive setting.
-                -90.0
+                // v3 new-instance threshold; `Gate Active = false` keeps the gate
+                // open without destroying this musical calibration point.
+                -70.0
             } else {
                 val.clamp(-90.0, 0.0)
             }
@@ -171,7 +236,8 @@ pub fn sanitize_param_value(id: u32, val: f32) -> f32 {
             }
         }
         PARAM_INPUT_CALIBRATION_LEVEL => {
-            crate::clap::extensions::calibration::sanitize_calibration_level_dbu(val)
+            let db = crate::clap::extensions::calibration::sanitize_calibration_level_dbu(val);
+            (db * 10.0).round() / 10.0
         }
         PARAM_OUTPUT_MODE => {
             if !val.is_finite() {
@@ -194,6 +260,29 @@ pub fn sanitize_param_value(id: u32, val: f32) -> f32 {
                 1.0
             } else {
                 0.0
+            }
+        }
+        PARAM_IR_LEVEL_POLICY => {
+            if !val.is_finite() {
+                0.0
+            } else {
+                val.round().clamp(0.0, 4.0)
+            }
+        }
+        PARAM_DC_BLOCKER | PARAM_GATE_ACTIVE => {
+            if !val.is_finite() {
+                0.0
+            } else if val >= 0.5 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        PARAM_OUTPUT_LIMIT => {
+            if !val.is_finite() {
+                0.0
+            } else {
+                val.round().clamp(0.0, 2.0)
             }
         }
         _ => {

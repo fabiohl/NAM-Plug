@@ -58,8 +58,8 @@ fn test_state_context_roundtrip() {
     let preset_json: serde_json::Value =
         serde_json::from_slice(&preset_buffer).expect("preset buffer should be valid JSON");
     assert_eq!(
-        preset_json["version"], 2,
-        "ForPreset save should produce v2 envelope"
+        preset_json["version"], 3,
+        "ForPreset save should produce v3 envelope"
     );
     assert!(
         preset_json["calibration"].is_object(),
@@ -92,8 +92,8 @@ fn test_state_context_roundtrip() {
     let project_json: serde_json::Value =
         serde_json::from_slice(&project_buffer).expect("project buffer should be valid JSON");
     assert_eq!(
-        project_json["version"], 2,
-        "ForProject save should produce v2 envelope"
+        project_json["version"], 3,
+        "ForProject save should produce v3 envelope"
     );
     assert!(
         project_json["calibration"].is_object(),

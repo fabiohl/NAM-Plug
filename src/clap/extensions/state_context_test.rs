@@ -20,15 +20,15 @@ fn deserialize_from_context(buf: &[u8]) -> ProcessingParams {
 }
 
 #[test]
-fn test_serialized_format_is_v1_envelope() {
+fn test_serialized_format_is_current_envelope() {
     let params = make_test_params();
     let buf = crate::clap::extensions::state::serialize_envelope(&params).unwrap();
 
     let parsed: serde_json::Value = serde_json::from_slice(&buf).expect("should be valid JSON");
-    assert_eq!(parsed["version"], 2, "envelope should have version: 2");
+    assert_eq!(parsed["version"], 3, "envelope should have version: 3");
     assert!(
         parsed["calibration"].is_object(),
-        "v2 envelope should contain calibration object"
+        "v3 envelope should contain calibration object"
     );
     assert!(
         parsed["params"].is_object(),

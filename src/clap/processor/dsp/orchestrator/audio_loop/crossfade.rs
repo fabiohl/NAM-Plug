@@ -65,6 +65,15 @@ pub(super) fn process_crossfade_sub_block(
         );
     }
 
+    ctx.input_gain_mult = resolve_input_calibration_before_stage(
+        smoother_cal_in,
+        scratch.buf_host_l,
+        scratch.buf_host_r,
+        offset,
+        n_samples,
+        process_mono,
+    );
+
     let gate_state = if process_mono {
         apply_input_stage_mono(
             &mut scratch.buf_host_l[offset..offset + n_samples],
@@ -81,7 +90,6 @@ pub(super) fn process_crossfade_sub_block(
     };
 
     let n_out = if gate_state == GateState::Closed {
-        advance_smoother_if_active(smoother_cal_in, n_samples);
         let _drained = drain_tail_into(
             n_samples,
             ctx,
@@ -95,14 +103,6 @@ pub(super) fn process_crossfade_sub_block(
         );
         n_samples
     } else {
-        ctx.input_gain_mult = resolve_input_cal_mult(
-            smoother_cal_in,
-            scratch.buf_host_l,
-            scratch.buf_host_r,
-            offset,
-            n_samples,
-            process_mono,
-        );
         let n_o = run_inference_streaming(
             &scratch.buf_host_l[offset..offset + n_samples],
             &scratch.buf_host_r[offset..offset + n_samples],
@@ -214,6 +214,11 @@ pub(super) fn process_crossfade_sub_block(
         crossfader.active = false;
         crossfader.mix = final_mix;
     }
+
+    cab.output_limiter.process_block_stereo(
+        &mut scratch.buf_out_l[..n_out],
+        &mut scratch.buf_out_r[..n_out],
+    );
 
     let (out_peak_l, out_peak_r, out_sum_sq_l, out_sum_sq_r) = copy_output_from_sub_block(
         out_l,

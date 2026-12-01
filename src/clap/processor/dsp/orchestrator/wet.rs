@@ -14,7 +14,8 @@ impl<'a> NamClapProcessor<'a> {
         event_idx: &mut usize,
         metrics: &mut BlockMetricsAccumulator,
         last_gate_state: &mut GateState,
-        any_active: &mut bool,
+        any_sub_block_ran: &mut bool,
+        any_gate_attenuating: &mut bool,
         input_clipped: &mut bool,
         is_last_slice: bool,
     ) {
@@ -131,6 +132,7 @@ impl<'a> NamClapProcessor<'a> {
             }
 
             if sub_n > 0 {
+                *any_sub_block_ran = true;
                 let bypass = self.params.bypass;
                 let process_mono = self.process_mono;
                 let is_stereo_config = self
@@ -198,6 +200,9 @@ impl<'a> NamClapProcessor<'a> {
                         buf_cab_nam_in_r: &mut self.buf_cab_nam_in_r,
                         buf_cab_zero_l: &self.buf_cab_zero_l,
                         buf_cab_zero_r: &self.buf_cab_zero_r,
+                        dc_blocker: &mut self.dc_blocker,
+                        dc_blocker_enabled: self.dc_blocker_enabled,
+                        output_limiter: &mut self.output_limiter,
                     };
 
                     audio_loop::process_sub_block(
@@ -235,14 +240,6 @@ impl<'a> NamClapProcessor<'a> {
                         .rt_to_ui
                         .ui_in_clip_indicator
                         .store(true, Ordering::Relaxed);
-                    self.shared
-                        .rt_to_ui
-                        .ui_clipped
-                        .store(true, Ordering::Relaxed);
-                    self.shared
-                        .rt_to_ui
-                        .ui_clip_indicator
-                        .store(true, Ordering::Relaxed);
                 }
 
                 output_offset += sub_m.n_out;
@@ -257,9 +254,12 @@ impl<'a> NamClapProcessor<'a> {
                 metrics.out_sum_sq_r += sub_m.out_sum_sq_r;
                 metrics.total_samples += sub_m.n_out;
 
-                if sub_m.gate_state != GateState::Closed {
-                    *last_gate_state = sub_m.gate_state;
-                    *any_active = true;
+                *last_gate_state = sub_m.gate_state;
+                if matches!(
+                    sub_m.gate_state,
+                    GateState::Closed | GateState::FadingIn | GateState::FadingOut
+                ) {
+                    *any_gate_attenuating = true;
                 }
             }
 

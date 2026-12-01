@@ -25,7 +25,6 @@ use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor}
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::dsp::resampling::StreamingResampleBuffer;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
-use neural_amp_modeler_rs::math::dsp::gain_lut::GainLUT;
 use neural_amp_modeler_rs::models::StaticModel;
 use std::sync::atomic::Ordering;
 
@@ -75,7 +74,6 @@ pub(crate) struct ClapCommandSwapHandler<'p, 'a> {
     pub(in crate::clap::processor) prewarm_zero_budget_count: &'p mut u32,
     pub(in crate::clap::processor) shared: &'a NamClapShared,
     pub(in crate::clap::processor) rt_status: &'p RtStatusFlags,
-    pub(in crate::clap::processor) gain_lut: &'static GainLUT,
     pub(in crate::clap::processor) host: &'p mut HostAudioProcessorHandle<'a>,
     pub(in crate::clap::processor) host_tail: Option<HostTail>,
     pub(in crate::clap::processor) box_gc: RetiredBoxSink<'p>,

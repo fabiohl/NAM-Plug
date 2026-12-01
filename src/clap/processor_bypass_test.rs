@@ -542,7 +542,7 @@ mod tests {
         // SAFETY: the processor pointer comes from the active wrapper of this live plugin instance; the processor is stopped and driven exclusively by this test, so the mutable borrow is unique and cannot outlive the instance.
         let processor2 = unsafe { &mut *processor_ptr2 };
 
-        let expected_linear = processor2.gain_lut.db_to_linear(-12.0);
+        let expected_linear = neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(-12.0);
         let actual_initial = processor2.smoother_in.peek();
         assert!(
             (actual_initial - expected_linear).abs() < 1e-5,

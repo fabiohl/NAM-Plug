@@ -212,7 +212,6 @@ macro_rules! command_swap_parts {
                 prewarm_zero_budget_count: &mut $s.prewarm_zero_budget_count,
                 shared: $s.shared,
                 rt_status: &$s.rt_status,
-                gain_lut: $s.gain_lut,
                 host: &mut $s.host,
                 host_tail: $s.host_tail,
                 box_gc: $crate::clap::plugin::retired_box::RetiredBoxSink {

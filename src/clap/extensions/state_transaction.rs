@@ -53,8 +53,15 @@ pub(crate) fn restore_state_transactional(
     }
 
     // ══════ Phase 1: PREPARE — deserialise ══════
-    let (loaded_params, ir_level_policy, calibration, gate_mode, cab_bypass, _cab_kind) =
-        super::state::load_state_with_full_metadata(buffer)?;
+    let (
+        loaded_params,
+        ir_level_policy,
+        calibration,
+        gate_mode,
+        cab_bypass,
+        _cab_kind,
+        conditioning,
+    ) = super::state::load_state_with_full_metadata(buffer)?;
 
     let host_rate = {
         let rate = main_thread.shared.cold.sample_rate.load(Ordering::Relaxed);
@@ -89,6 +96,28 @@ pub(crate) fn restore_state_transactional(
 
     // ══════ Phase 3: COMMIT — publish atomically ══════
     commit::commit(validated, main_thread, &mode)?;
+
+    // Conditioning flags carry no resources, so they are published together with
+    // the successfully committed transaction (never on a failed validation).
+    main_thread
+        .shared
+        .ui_to_rt
+        .param_dc_blocker
+        .store(u32::from(conditioning.dc_blocker), Ordering::Relaxed);
+    main_thread
+        .shared
+        .ui_to_rt
+        .param_gate_active
+        .store(u32::from(conditioning.gate_active), Ordering::Relaxed);
+    main_thread.shared.ui_to_rt.param_output_limit.store(
+        crate::clap::extensions::params::output_limit_to_u8(conditioning.output_limit),
+        Ordering::Relaxed,
+    );
+    main_thread
+        .shared
+        .ui_to_rt
+        .param_ir_level_policy
+        .store(ir_level_policy.to_u8(), Ordering::Relaxed);
 
     Ok(())
 }

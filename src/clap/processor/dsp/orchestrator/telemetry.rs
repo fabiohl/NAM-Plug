@@ -59,40 +59,50 @@ impl<'a> NamClapProcessor<'a> {
                 self.update_rms_alpha_cold(n_u32, effective_sr);
             }
             let n_f = n as f32;
-            let block_in_rms_l = (metrics.in_sum_sq_l / n_f).sqrt();
-            let block_in_rms_r = (metrics.in_sum_sq_r / n_f).sqrt();
-            let block_out_rms_l = (metrics.out_sum_sq_l / n_f).sqrt();
-            let block_out_rms_r = (metrics.out_sum_sq_r / n_f).sqrt();
+            // Smooth mean-square power, not amplitude: E[sqrt(X)] <= sqrt(E[X])
+            // (Jensen), so smoothing the per-block RMS would bias the meter down
+            // as a function of block size. The square root is taken only once,
+            // immediately before publishing to the UI atomics.
+            let block_in_mean_sq_l = metrics.in_sum_sq_l / n_f;
+            let block_in_mean_sq_r = metrics.in_sum_sq_r / n_f;
+            let block_out_mean_sq_l = metrics.out_sum_sq_l / n_f;
+            let block_out_mean_sq_r = metrics.out_sum_sq_r / n_f;
 
             let alpha = self.cached_rms_ewma_alpha;
-            self.in_rms_ewma_l += alpha * (block_in_rms_l - self.in_rms_ewma_l);
-            self.in_rms_ewma_r += alpha * (block_in_rms_r - self.in_rms_ewma_r);
-            self.out_rms_ewma_l += alpha * (block_out_rms_l - self.out_rms_ewma_l);
-            self.out_rms_ewma_r += alpha * (block_out_rms_r - self.out_rms_ewma_r);
+            self.in_mean_sq_ewma_l += alpha * (block_in_mean_sq_l - self.in_mean_sq_ewma_l);
+            self.in_mean_sq_ewma_r += alpha * (block_in_mean_sq_r - self.in_mean_sq_ewma_r);
+            self.out_mean_sq_ewma_l += alpha * (block_out_mean_sq_l - self.out_mean_sq_ewma_l);
+            self.out_mean_sq_ewma_r += alpha * (block_out_mean_sq_r - self.out_mean_sq_ewma_r);
         }
 
         peaks::store_peaks(self.shared, metrics.out_peak_l, metrics.out_peak_r);
         peaks::store_input_peaks(self.shared, metrics.in_peak_l, metrics.in_peak_r);
         peaks::store_rms(
             self.shared,
-            self.in_rms_ewma_l,
-            self.in_rms_ewma_r,
-            self.out_rms_ewma_l,
-            self.out_rms_ewma_r,
+            self.in_mean_sq_ewma_l.max(0.0).sqrt(),
+            self.in_mean_sq_ewma_r.max(0.0).sqrt(),
+            self.out_mean_sq_ewma_l.max(0.0).sqrt(),
+            self.out_mean_sq_ewma_r.max(0.0).sqrt(),
         );
     }
 
     #[inline]
-    pub(super) fn report_gate_telemetry(&self, any_active: bool, last_gate_state: GateState) {
+    pub(super) fn report_gate_telemetry(
+        &self,
+        any_sub_block_ran: bool,
+        any_gate_attenuating: bool,
+        last_gate_state: GateState,
+    ) {
         match self.gate_mode {
             GateMode::Silence => {
-                let is_gate_active = any_active && last_gate_state == GateState::Closed;
+                let is_gate_active =
+                    !self.params.bypass && any_sub_block_ran && any_gate_attenuating;
                 self.shared
                     .rt_to_ui
                     .ui_gate_active
                     .store(is_gate_active, Ordering::Relaxed);
 
-                if any_active {
+                if any_sub_block_ran {
                     gate_flags::report_gate_flags(&self.rt_status, last_gate_state);
                 } else {
                     gate_flags::report_gate_flags(&self.rt_status, GateState::Closed);

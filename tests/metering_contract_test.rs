@@ -17,6 +17,7 @@
 use clack_host::prelude::*;
 use nam_plug::clap::plugin::NamClapShared;
 use nam_plug::clap::test_util::{self, TestHost};
+use neural_amp_modeler_rs::common::params::ProcessingParams;
 use std::f32::consts::PI;
 use std::sync::atomic::Ordering;
 
@@ -39,6 +40,34 @@ fn make_activated_plugin(
         max_frames_count: frames,
     };
 
+    let stopped = instance
+        .activate(|_, _| (), audio_config)
+        .expect("activate");
+    let started = stopped.start_processing().expect("start_processing");
+
+    (entry, host_info, started, shared)
+}
+
+fn make_activated_plugin_with_params(
+    sample_rate: f64,
+    frames: u32,
+    params: ProcessingParams,
+) -> (
+    PluginEntry,
+    HostInfo,
+    StartedPluginAudioProcessor<TestHost>,
+    &'static NamClapShared,
+) {
+    let (entry, host_info, mut instance) = test_util::make_test_plugin();
+    test_util::load_plugin_state(&mut instance, &params);
+    // SAFETY: `extract_shared` returns a pointer into the live plugin instance owned by this integration test; the instance is kept alive and unmoved for the borrow, access is through atomics/interior-mutable locks, and no `&mut` to the shared state is live.
+    let shared = unsafe { &*test_util::extract_shared(&mut instance) };
+
+    let audio_config = PluginAudioConfiguration {
+        sample_rate,
+        min_frames_count: frames,
+        max_frames_count: frames,
+    };
     let stopped = instance
         .activate(|_, _| (), audio_config)
         .expect("activate");
@@ -188,7 +217,9 @@ fn test_calibrated_sine_rms_convergence_and_silence_decay() {
         "Sine RMS must converge toward ~0.7071 after >5*tau, got {in_rms}"
     );
 
-    // 2. Feed 100 blocks of silence (~533 ms) and verify decay
+    // 2. Feed 100 blocks of silence (~533 ms) and verify decay.
+    // The EWMA now smooths mean-square power, so the displayed amplitude decays
+    // with a 2*tau (~600 ms) time constant: 0.707*exp(-0.533/0.6) ≈ 0.29.
     for _ in 0..100 {
         let mut in_l = vec![0.0f32; n];
         let mut in_r = vec![0.0f32; n];
@@ -197,7 +228,7 @@ fn test_calibrated_sine_rms_convergence_and_silence_decay() {
 
     let decayed_in_rms = f32::from_bits(shared.rt_to_ui.ui_in_rms_l.load(Ordering::Relaxed));
     assert!(
-        decayed_in_rms < 0.25,
+        decayed_in_rms < 0.35,
         "RMS must decay towards zero during silence, got {decayed_in_rms}"
     );
 
@@ -209,8 +240,9 @@ fn test_calibrated_sine_rms_convergence_and_silence_decay() {
     }
 
     let fully_decayed_rms = f32::from_bits(shared.rt_to_ui.ui_in_rms_l.load(Ordering::Relaxed));
+    // ~1.33 s of silence: 0.707*exp(-1.33/0.6) ≈ 0.077.
     assert!(
-        fully_decayed_rms < 0.02,
+        fully_decayed_rms < 0.10,
         "RMS must be near zero after prolonged silence, got {fully_decayed_rms}"
     );
 }
@@ -335,4 +367,135 @@ fn test_sample_rate_invariance_and_stability() {
             "RMS at {sr} Hz must be finite and positive, got {in_rms}"
         );
     }
+}
+
+#[test]
+fn test_rms_power_ewma_is_block_size_invariant_for_high_crest_signal() {
+    // A sparse impulse train has a high crest factor. Smoothing per-block RMS
+    // (amplitude) instead of mean-square power introduces a Jensen bias that
+    // depends on block size; power EWMA converges to the same true mean square.
+    let sample_rate = 48_000.0f64;
+    let total_samples = 480_000usize; // 10 s, > 30 * tau
+    let impulse_period = 100usize;
+    let mut measured = [0.0f32; 2];
+
+    for (idx, &frames) in [64u32, 512u32].iter().enumerate() {
+        let (_entry, _host_info, mut processor, shared) =
+            make_activated_plugin(sample_rate, frames);
+
+        let n = frames as usize;
+        let mut in_l = vec![0.0f32; n];
+        let mut in_r = vec![0.0f32; n];
+        let mut out_l = vec![0.0f32; n];
+        let mut out_r = vec![0.0f32; n];
+
+        let mut position = 0usize;
+        while position < total_samples {
+            for sample in 0..n {
+                let absolute = position + sample;
+                let value = if absolute.is_multiple_of(impulse_period) {
+                    1.0
+                } else {
+                    0.0
+                };
+                in_l[sample] = value;
+                in_r[sample] = value;
+            }
+            process_stereo(&mut processor, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+            position += n;
+        }
+
+        measured[idx] = f32::from_bits(shared.rt_to_ui.ui_in_rms_l.load(Ordering::Relaxed));
+    }
+
+    let diff_db = 20.0 * (measured[1] / measured[0]).log10();
+    // Measured: |diff_db| < 0.01 dB (true RMS = 0.1 for one full-scale impulse per 100 samples).
+    assert!(
+        diff_db.abs() < 0.2,
+        "RMS must be block-size invariant: 64={}, 512={}, diff={diff_db} dB",
+        measured[0],
+        measured[1]
+    );
+}
+
+#[test]
+fn test_silence_gate_led_reports_attenuation_when_closed() {
+    // DEF-04: `ui_gate_active` must be true while the Silence gate attenuates,
+    // and false again once it reopens. The old predicate was mathematically
+    // impossible (`any_active && last == Closed` with `any_active` implying != Closed).
+    let frames = 256u32;
+    let mut params = ProcessingParams::default();
+    params.gate_threshold_db = -30.0;
+    let (_entry, _host, mut processor, shared) =
+        make_activated_plugin_with_params(48_000.0, frames, params);
+
+    let n = frames as usize;
+    let mut in_l = vec![0.0f32; n];
+    let mut in_r = vec![0.0f32; n];
+    let mut out_l = vec![0.0f32; n];
+    let mut out_r = vec![0.0f32; n];
+
+    // -40 dBFS: below the -30 dB open / -36 dB close hysteresis.
+    in_l.fill(1e-2);
+    in_r.fill(1e-2);
+    for _ in 0..120 {
+        process_stereo(&mut processor, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+    }
+    assert!(
+        shared.rt_to_ui.ui_gate_active.load(Ordering::Relaxed),
+        "gate LED must report attenuation while the Silence gate is closed"
+    );
+
+    // -10 dBFS: above the open threshold, the gate must reopen and clear the LED.
+    in_l.fill(0.316_227_77);
+    in_r.fill(0.316_227_77);
+    for _ in 0..120 {
+        process_stereo(&mut processor, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+    }
+    assert!(
+        !shared.rt_to_ui.ui_gate_active.load(Ordering::Relaxed),
+        "gate LED must clear after the Silence gate reopens"
+    );
+}
+
+#[test]
+fn test_input_clip_does_not_latch_output_clip_led() {
+    // DEF-05: input clipping must only latch the input LED. The output LED is
+    // owned exclusively by post-gain output peaks (here -20 dB trims 1.5 to 0.15).
+    let frames = 256u32;
+    let mut params = ProcessingParams::default();
+    params.output_gain_db = -20.0;
+    params.gate_threshold_db = -90.0;
+    let (_entry, _host, mut processor, shared) =
+        make_activated_plugin_with_params(48_000.0, frames, params);
+
+    shared
+        .rt_to_ui
+        .ui_in_clipped
+        .store(false, Ordering::Relaxed);
+    shared.rt_to_ui.ui_clipped.store(false, Ordering::Relaxed);
+    shared
+        .rt_to_ui
+        .ui_clip_indicator
+        .store(false, Ordering::Relaxed);
+
+    let n = frames as usize;
+    let mut in_l = vec![1.5f32; n];
+    let mut in_r = vec![1.5f32; n];
+    let mut out_l = vec![0.0f32; n];
+    let mut out_r = vec![0.0f32; n];
+    process_stereo(&mut processor, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+
+    assert!(
+        shared.rt_to_ui.ui_in_clipped.load(Ordering::Relaxed),
+        "input clip LED must latch for 1.5 input"
+    );
+    assert!(
+        !shared.rt_to_ui.ui_clipped.load(Ordering::Relaxed),
+        "output clip LED must stay clear when output gain keeps peaks below 1.0"
+    );
+    assert!(
+        !shared.rt_to_ui.ui_clip_indicator.load(Ordering::Relaxed),
+        "output clip indicator must stay clear"
+    );
 }

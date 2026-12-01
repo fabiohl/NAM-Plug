@@ -26,7 +26,7 @@ pub(crate) use output::{
 use cabinet::process_cabinet_stage;
 use gain::{
     advance_smoother_if_active, apply_gain_ramp_with_steps, apply_output_stage_calibrated,
-    resolve_input_cal_mult,
+    resolve_input_calibration_before_stage,
 };
 
 pub(crate) use crate::clap::extensions::cabinet::CabSlotDsp;
@@ -275,7 +275,16 @@ pub(crate) fn process_sub_block(
         );
     }
 
-    // 6. Silence-gate evaluation & denormal dither injection.
+    // 6. Input calibration (applied exactly once, before the engine input
+    //    stage) followed by silence-gate evaluation & denormal dither injection.
+    ctx.input_gain_mult = resolve_input_calibration_before_stage(
+        smoother_cal_in,
+        buf_host_l,
+        buf_host_r,
+        offset,
+        n_samples,
+        process_mono,
+    );
     let gate_state = if process_mono {
         apply_input_stage_mono(&mut buf_host_l[offset..offset + n_samples], n_samples, ctx)
     } else {
@@ -293,7 +302,6 @@ pub(crate) fn process_sub_block(
     // Fast path when Silence gate is closed: skip neural inference and drain CabSim tail.
     if gate_state == GateState::Closed {
         core::hint::cold_path();
-        advance_smoother_if_active(smoother_cal_in, n_samples);
         let (out_peak_l, out_peak_r, out_sum_sq_l, out_sum_sq_r) = process_tail_drain(
             n_samples,
             out_l,
@@ -337,14 +345,6 @@ pub(crate) fn process_sub_block(
         buf_xfd_scratch_l,
         buf_xfd_scratch_r,
     } = scratch;
-    ctx.input_gain_mult = resolve_input_cal_mult(
-        smoother_cal_in,
-        buf_host_l,
-        buf_host_r,
-        offset,
-        n_samples,
-        process_mono,
-    );
     let n_out = run_inference_streaming(
         &buf_host_l[offset..offset + n_samples],
         &buf_host_r[offset..offset + n_samples],
@@ -405,6 +405,9 @@ pub(crate) fn process_sub_block(
         &mut false,
         process_mono,
     );
+
+    cab.output_limiter
+        .process_block_stereo(&mut buf_out_l[..n_out], &mut buf_out_r[..n_out]);
 
     let (out_peak_l, out_peak_r, out_sum_sq_l, out_sum_sq_r) = copy_output_from_sub_block(
         out_l,

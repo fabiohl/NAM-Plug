@@ -10,15 +10,23 @@ use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
 
 #[inline]
 pub(super) fn advance_smoother_if_active(smoother: &mut ParamSmoother, n_samples: usize) {
-    if (smoother.peek() - smoother.target_value()).abs() >= 1e-9 {
+    if !smoother.is_settled() {
         for _ in 0..n_samples {
             smoother.tick();
         }
+        smoother.snap_to_target();
     }
 }
 
+/// Resolves the input calibration multiplier *before* the engine input stage.
+///
+/// While the calibration smoother is ramping, the ramp is applied to the buffer
+/// exactly once here and the input stage receives a unity multiplier. Once the
+/// smoother has settled, the stage applies the constant target. This prevents
+/// the historical double calibration (`cal_in²`) across the normal, crossfade,
+/// and chunked paths.
 #[inline]
-pub(super) fn resolve_input_cal_mult(
+pub(super) fn resolve_input_calibration_before_stage(
     smoother_cal_in: &mut ParamSmoother,
     buf_l: &mut [f32],
     buf_r: &mut [f32],
@@ -26,7 +34,10 @@ pub(super) fn resolve_input_cal_mult(
     n_samples: usize,
     process_mono: bool,
 ) -> f32 {
-    if (smoother_cal_in.peek() - smoother_cal_in.target_value()).abs() >= 1e-9 {
+    if smoother_cal_in.is_settled() {
+        smoother_cal_in.snap_to_target();
+        smoother_cal_in.target_value()
+    } else {
         let mut dummy = false;
         apply_iir_gain_ramp_sub_block(
             smoother_cal_in,
@@ -39,8 +50,6 @@ pub(super) fn resolve_input_cal_mult(
             process_mono,
         );
         1.0
-    } else {
-        smoother_cal_in.target_value()
     }
 }
 
@@ -60,11 +69,11 @@ pub(super) fn apply_output_stage_calibrated(
     adaptive: &mut neural_amp_modeler_rs::dsp::adaptive::AdaptiveCompute,
     shared_sample_rate: u32,
 ) {
-    let cal_out_smoothing =
-        (smoother_cal_out.peek() - smoother_cal_out.target_value()).abs() >= 1e-9;
+    let cal_out_smoothing = !smoother_cal_out.is_settled();
     let scalar_cal_out = if cal_out_smoothing {
         1.0
     } else {
+        smoother_cal_out.snap_to_target();
         smoother_cal_out.target_value()
     };
     apply_output_stage(
@@ -208,17 +217,16 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
     input_clipped: &mut bool,
     process_mono: bool,
 ) {
-    let start = smoother.peek();
-    let target = smoother.target_value();
-
     #[cfg(feature = "dual-mono")]
     let stereo = !process_mono;
     #[cfg(not(feature = "dual-mono"))]
     let _stereo = false;
     #[cfg(not(feature = "dual-mono"))]
     let _ = (_stereo, process_mono);
-    // Fast path: gain is stable — single SIMD multiply.
-    if (start - target).abs() < 1e-9 {
+    // Fast path: gain is stable — single SIMD multiply with the exact target.
+    if smoother.is_settled() {
+        smoother.snap_to_target();
+        let gain = smoother.target_value();
         #[cfg(feature = "dual-mono")]
         {
             if stereo {
@@ -228,7 +236,7 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
                         neural_amp_modeler_rs::math::dsp::gain::apply_gain_and_detect_clipping_stereo(
                             &mut buf_l[offset..offset + n],
                             &mut buf_r[offset..offset + n],
-                            start,
+                            gain,
                         )
                     };
                     if clipped {
@@ -240,7 +248,7 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
                         neural_amp_modeler_rs::math::dsp::gain::apply_gain_stereo(
                             &mut buf_l[offset..offset + n],
                             &mut buf_r[offset..offset + n],
-                            start,
+                            gain,
                         );
                     }
                 }
@@ -249,7 +257,7 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
                 let clipped = unsafe {
                     neural_amp_modeler_rs::math::dsp::gain::apply_gain_and_detect_clipping_mono(
                         &mut buf_l[offset..offset + n],
-                        start,
+                        gain,
                     )
                 };
                 if clipped {
@@ -258,7 +266,7 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
             } else {
                 neural_amp_modeler_rs::math::dsp::gain::apply_gain_simd(
                     &mut buf_l[offset..offset + n],
-                    start,
+                    gain,
                 );
             }
         }
@@ -270,7 +278,7 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
                 let clipped = unsafe {
                     neural_amp_modeler_rs::math::dsp::gain::apply_gain_and_detect_clipping_mono(
                         &mut buf_l[offset..offset + n],
-                        start,
+                        gain,
                     )
                 };
                 if clipped {
@@ -279,7 +287,7 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
             } else {
                 neural_amp_modeler_rs::math::dsp::gain::apply_gain_simd(
                     &mut buf_l[offset..offset + n],
-                    start,
+                    gain,
                 );
             }
         }
@@ -292,8 +300,6 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
         buf_r,
         offset,
         n,
-        start,
-        target,
         detect_clip,
         input_clipped,
         process_mono,
@@ -312,8 +318,6 @@ fn apply_iir_gain_ramp_slow(
     buf_r: &mut [f32],
     offset: usize,
     n: usize,
-    start: f32,
-    target: f32,
     detect_clip: bool,
     input_clipped: &mut bool,
     process_mono: bool,
@@ -323,38 +327,29 @@ fn apply_iir_gain_ramp_slow(
     #[cfg(not(feature = "dual-mono"))]
     let _ = process_mono;
 
-    // IIR exponential ramp: y[i] = target + (1-α)^(i+1) * (start - target).
-    let alpha = smoother.alpha();
-    let beta = 1.0 - alpha;
-    let diff = start - target;
-    let mut bp = beta;
-
     let slice_l = &mut buf_l[offset..offset + n];
     #[cfg(feature = "dual-mono")]
     let slice_r = &mut buf_r[offset..offset + n];
     #[cfg(not(feature = "dual-mono"))]
     let _ = buf_r;
 
+    // `tick()` keeps the accumulator in f64 and snaps exactly on convergence,
+    // so the ramp can never stall at an f32 ULP fixed point.
     #[cfg(feature = "dual-mono")]
     if stereo {
         for (p_l, p_r) in slice_l.iter_mut().zip(slice_r.iter_mut()) {
-            let gain = target + bp * diff;
+            let gain = smoother.tick();
             *p_l *= gain;
             *p_r *= gain;
-            bp *= beta;
         }
     } else {
         for p_l in slice_l.iter_mut() {
-            let gain = target + bp * diff;
-            *p_l *= gain;
-            bp *= beta;
+            *p_l *= smoother.tick();
         }
     }
     #[cfg(not(feature = "dual-mono"))]
     for p_l in slice_l.iter_mut() {
-        let gain = target + bp * diff;
-        *p_l *= gain;
-        bp *= beta;
+        *p_l *= smoother.tick();
     }
 
     if detect_clip {
@@ -374,11 +369,5 @@ fn apply_iir_gain_ramp_slow(
         }
     }
 
-    // If beta <= 0.0 (instant jump / alpha >= 1.0), avoid 0/0 NaN division (F-NP-R3).
-    let final_val = if beta <= 0.0 {
-        target
-    } else {
-        target + (bp / beta) * diff
-    };
-    smoother.set(final_val);
+    // The smoother already holds the exact post-ramp state (snapped on settle).
 }

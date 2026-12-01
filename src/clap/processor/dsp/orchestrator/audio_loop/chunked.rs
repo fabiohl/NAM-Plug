@@ -289,6 +289,8 @@ pub(super) fn process_tail_drain(
         buf_xfd_scratch_l: _,
         buf_xfd_scratch_r: _,
     } = scratch;
+    cab.output_limiter
+        .process_block_stereo(&mut buf_out_l[..n_samples], &mut buf_out_r[..n_samples]);
     copy_output_from_sub_block(
         out_l,
         out_r,

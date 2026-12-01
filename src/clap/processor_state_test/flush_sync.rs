@@ -96,11 +96,11 @@ fn test_audio_processor_flush_gui_without_host_echo_syncs_smoothers_gate_and_con
     processor.flush(&in_ev, &mut out_ev);
 
     assert_eq!(processor.params.input_gain_db, 6.0);
-    let target_in = processor.gain_lut.db_to_linear(6.0);
+    let target_in = neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(6.0);
     assert!((processor.smoother_in.target_value() - target_in).abs() < 1e-5);
 
     assert_eq!(processor.params.output_gain_db, -4.0);
-    let target_out = processor.gain_lut.db_to_linear(-4.0);
+    let target_out = neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(-4.0);
     assert!((processor.smoother_out.target_value() - target_out).abs() < 1e-5);
 
     assert_eq!(processor.params.gate_threshold_db, -45.0);
@@ -166,9 +166,9 @@ fn test_audio_processor_flush_param_mod_event() {
     processor.flush(&in_events, &mut out_events);
 
     assert_eq!(processor.mod_input_gain, 4.5);
-    let expected_target = processor
-        .gain_lut
-        .db_to_linear(processor.params.input_gain_db + 4.5);
+    let expected_target = neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(
+        processor.params.input_gain_db + 4.5,
+    );
     assert!(
         (processor.smoother_in.target_value() - expected_target).abs() < 1e-5,
         "smoother_in target must include modulation amount from flush"
@@ -197,7 +197,7 @@ fn test_flush_then_process_and_process_then_flush_idempotent() {
     processor.flush(&in_ev, &mut out_ev);
 
     assert_eq!(processor.params.input_gain_db, 8.0);
-    let target = processor.gain_lut.db_to_linear(8.0);
+    let target = neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(8.0);
     assert!((processor.smoother_in.target_value() - target).abs() < 1e-5);
 
     // Call flush again without changes — strictly idempotent
@@ -228,6 +228,6 @@ fn test_flush_then_process_and_process_then_flush_idempotent() {
 
     proc_after_p.flush(&in_ev, &mut out_ev);
     assert_eq!(proc_after_p.params.input_gain_db, 2.0);
-    let target_2 = proc_after_p.gain_lut.db_to_linear(2.0);
+    let target_2 = neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(2.0);
     assert!((proc_after_p.smoother_in.target_value() - target_2).abs() < 1e-5);
 }

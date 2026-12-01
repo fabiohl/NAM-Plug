@@ -313,7 +313,7 @@ mod tests {
         );
         assert_eq!(
             processor.smoother_in.target_value(),
-            processor.gain_lut.db_to_linear(0.0),
+            neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(0.0),
             "Smoother target should reflect last event value (0dB)"
         );
     }

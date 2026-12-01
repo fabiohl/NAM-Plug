@@ -6,24 +6,19 @@
 use super::*;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
 
-/// Reference implementation matching the original gain ramp loop arithmetic exactly,
-/// used to enforce 0 ULP bit-identity invariant across refactored safe iterators.
+/// Reference implementation: advances an identical smoother one `tick()` per
+/// sample and multiplies both channels by the same gain. The ramp kernel must be
+/// bit-identical to this sequence (f64 accumulator, exact snap, linked stereo).
 fn reference_ramp_apply(
-    start: f32,
-    target: f32,
-    alpha: f32,
+    smoother: &mut ParamSmoother,
     buf_l: &mut [f32],
     buf_r: &mut [f32],
     stereo: bool,
     detect_clip: bool,
 ) -> (bool, f32) {
-    let beta = 1.0 - alpha;
-    let diff = start - target;
-    let mut bp = beta;
     let mut input_clipped = false;
-    let n = buf_l.len();
-    for i in 0..n {
-        let gain = target + bp * diff;
+    for i in 0..buf_l.len() {
+        let gain = smoother.tick();
         buf_l[i] *= gain;
         if stereo {
             buf_r[i] *= gain;
@@ -33,14 +28,8 @@ fn reference_ramp_apply(
         } else if detect_clip && buf_l[i].abs() > 1.0 {
             input_clipped = true;
         }
-        bp *= beta;
     }
-    let final_val = if beta <= 0.0 {
-        target
-    } else {
-        target + (bp / beta) * diff
-    };
-    (input_clipped, final_val)
+    (input_clipped, smoother.current_value())
 }
 
 #[test]
@@ -172,7 +161,7 @@ fn test_apply_iir_gain_ramp_bit_identity_equivalence() {
 
                 let mut smoother = ParamSmoother::new(start_gain, sr, 20.0);
                 smoother.set_target(target_gain);
-                let alpha = smoother.alpha();
+                let mut ref_smoother = smoother;
 
                 // Allocate test buffers and copy them for reference comparison
                 let mut test_l: Vec<f32> = (0..n).map(|_| next_f32(-1.5, 1.5)).collect();
@@ -201,9 +190,7 @@ fn test_apply_iir_gain_ramp_bit_identity_equivalence() {
 
                 // Run reference loop
                 let (ref_clipped, ref_final) = reference_ramp_apply(
-                    start_gain,
-                    target_gain,
-                    alpha,
+                    &mut ref_smoother,
                     &mut ref_l,
                     &mut ref_r,
                     stereo,

@@ -33,7 +33,7 @@ use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
 use neural_amp_modeler_rs::math::common::AlignedVec;
-use neural_amp_modeler_rs::math::dsp::gain_lut::get_gain_lut;
+use neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast;
 use neural_amp_modeler_rs::models::NamModel;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

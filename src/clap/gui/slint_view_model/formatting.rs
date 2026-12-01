@@ -14,6 +14,20 @@ pub const METER_MIN_DB: f32 = -60.0;
 /// Upper dB headroom ceiling for meter display.
 pub const METER_MAX_DB: f32 = 6.0;
 
+/// Tick labels rendered on the VU meter scale, in dBFS.
+pub const METER_TICK_DBS: [f32; 8] = [0.0, -3.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0];
+
+/// Maps a dBFS value to the normalized `[0.0, 1.0]` vertical fraction.
+///
+/// This is the single source of truth for both the bar height and the explicit
+/// `y` coordinate of every tick label in `VuMeter.slint`; using a non-linear
+/// label list under `alignment: space-between` placed labels up to +11 dB away
+/// from their true position.
+#[inline]
+pub fn db_to_meter_frac(db: f32) -> f32 {
+    ((db - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)).clamp(0.0, 1.0)
+}
+
 /// Maps a linear amplitude value to a normalized `[0.0, 1.0]` fraction using logarithmic dB scaling.
 #[inline]
 pub fn amp_to_meter_frac(amp: f32) -> f32 {
@@ -22,7 +36,7 @@ pub fn amp_to_meter_frac(amp: f32) -> f32 {
     } else {
         METER_MIN_DB
     };
-    ((db - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)).clamp(0.0, 1.0)
+    db_to_meter_frac(db)
 }
 
 #[inline]
@@ -67,6 +81,28 @@ pub(super) fn format_cal_dbu_text(val: f32) -> String {
     }
 }
 
+/// Formats the transparent calibration readout: model metadata, ADC reference
+/// and the resulting delta. Returns `(text, warn)`; `warn` is amber when the
+/// model has no `input_level_dbu` metadata and calibration resolves to unity.
+#[inline]
+pub(super) fn format_cal_readout(
+    meta: Option<&crate::clap::plugin::NamModelMetadata>,
+    adc_dbu: f32,
+) -> (String, bool) {
+    match meta.and_then(|m| m.input_level_dbu) {
+        Some(model_dbu) if model_dbu.is_finite() => {
+            let adc = sanitize_calibration_level_dbu(adc_dbu);
+            let delta = adc - model_dbu;
+            let sign = if delta >= 0.0 { "+" } else { "" };
+            (
+                format!("Model: {model_dbu:+.1} dBu | ADC: {adc:+.1} dBu → Δ {sign}{delta:.1} dB"),
+                false,
+            )
+        }
+        _ => ("No metadata → 0.0 dB".to_string(), true),
+    }
+}
+
 #[inline]
 pub(super) fn extract_cal_flags(
     meta: Option<&crate::clap::plugin::NamModelMetadata>,
@@ -84,9 +120,9 @@ pub(super) fn extract_cal_flags(
 #[inline]
 pub(super) fn format_oversample_text(os: u32) -> &'static str {
     match os {
-        1 => "2x (HQ)",
-        2 => "4x (Ultra)",
-        _ => "1x (Off)",
+        1 => "2x (Exp.)",
+        2 => "4x (Exp.)",
+        _ => "Off",
     }
 }
 
