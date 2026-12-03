@@ -30,13 +30,15 @@
 //! operates on the single source of truth for commands, and the sequence
 //! bookkeeping stays in one place.
 
+use super::retired_box::RetiredBoxOverflow;
 use super::shared::ClapParamPayload;
 use crate::clap::plugin::lock::lock_cold;
 use neural_amp_modeler_rs::common::params::RtProcessingParams;
-use neural_amp_modeler_rs::common::spsc::SwapRing;
+use neural_amp_modeler_rs::common::spsc::{GcOverflowBuffer, SwapRing, check_gc_backpressure};
 use rtrb::{Consumer, Producer};
+use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[inline]
 pub(crate) fn ack_processed(last_ack: &AtomicU64, processed_seq: u64) {
@@ -52,13 +54,16 @@ use crate::clap::extensions::calibration::CalibrationConfig;
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::params::PARAM_COUNT;
 
-/// Error returned when the SPSC ring buffer is full and the
-/// command cannot be enqueued. The caller should retry or fall
-/// back to atomic-based signalling.
+/// Error returned when the SPSC ring buffer or GC retirement pipeline is
+/// saturated and the command cannot be enqueued. The caller should retain the
+/// payload and retry on a subsequent housekeeping tick.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PushError {
     /// The destination SPSC ring buffer has no free slots.
     Full,
+    /// The GC or retired-box discard pipeline is saturated; rejected off-RT
+    /// before entering the audio thread (zero pointer loss).
+    GcSaturated,
 }
 
 #[derive(Debug)]
@@ -165,13 +170,25 @@ impl CoalesceBuffer {
 
 /// Main-thread side of the command scheduler.
 ///
-/// Wraps an SPSC producer with coalescing logic and acknowledgment
-/// tracking. Owned exclusively by [`NamClapMainThread`](super::main_thread::NamClapMainThread).
+/// Wraps an SPSC producer with coalescing logic, GC/retired-box backpressure,
+/// and acknowledgment tracking. Owned exclusively by [`NamClapMainThread`](super::main_thread::NamClapMainThread).
 pub struct CommandProducer<'a> {
     tx: Producer<Box<ClapParamPayload>>,
     next_seq: &'a AtomicU64,
     last_ack: &'a AtomicU64,
     coalescing: CoalesceBuffer,
+    gc_overflow: Option<&'a GcOverflowBuffer>,
+    box_overflow: Option<&'a RetiredBoxOverflow>,
+    cmd_in_flight_gc: Option<&'a AtomicUsize>,
+    slimmable_in_flight: Option<&'a AtomicUsize>,
+    in_flight_gc: VecDeque<(u64, u16)>,
+    in_flight_gc_sum: usize,
+    in_flight_box_cmds: VecDeque<u64>,
+    /// Sequence of the most recent un-acked `LoadCabIr { pair: None }` when no
+    /// subsequent command installs a new cabinet slot. Any consecutive
+    /// `LoadCabIr { pair: None }` behind it can retire at most `0` additional
+    /// items because only one active cabinet slot exists on RT.
+    last_cab_clear_seq: Option<u64>,
 }
 
 /// Audio-thread side of the command scheduler.
@@ -271,7 +288,7 @@ impl Default for CommandScheduler {
 
 impl<'a> CommandProducer<'a> {
     /// Creates a new producer wrapping the given SPSC endpoint and
-    /// ack atomics.
+    /// ack atomics without external GC backpressure tracking.
     pub fn new(
         tx: Producer<Box<ClapParamPayload>>,
         next_seq: &'a AtomicU64,
@@ -282,6 +299,146 @@ impl<'a> CommandProducer<'a> {
             next_seq,
             last_ack,
             coalescing: CoalesceBuffer::default(),
+            gc_overflow: None,
+            box_overflow: None,
+            cmd_in_flight_gc: None,
+            slimmable_in_flight: None,
+            in_flight_gc: VecDeque::new(),
+            in_flight_gc_sum: 0,
+            in_flight_box_cmds: VecDeque::new(),
+            last_cab_clear_seq: None,
+        }
+    }
+
+    /// Creates a new producer with GC and retired-box backpressure checks
+    /// against `gc_overflow`, `box_overflow`, and shared cross-ring counters.
+    pub(crate) fn with_backpressure(
+        tx: Producer<Box<ClapParamPayload>>,
+        next_seq: &'a AtomicU64,
+        last_ack: &'a AtomicU64,
+        gc_overflow: &'a GcOverflowBuffer,
+        box_overflow: &'a RetiredBoxOverflow,
+        cmd_in_flight_gc: &'a AtomicUsize,
+        slimmable_in_flight: &'a AtomicUsize,
+    ) -> Self {
+        Self {
+            tx,
+            next_seq,
+            last_ack,
+            coalescing: CoalesceBuffer::default(),
+            gc_overflow: Some(gc_overflow),
+            box_overflow: Some(box_overflow),
+            cmd_in_flight_gc: Some(cmd_in_flight_gc),
+            slimmable_in_flight: Some(slimmable_in_flight),
+            in_flight_gc: VecDeque::new(),
+            in_flight_gc_sum: 0,
+            in_flight_box_cmds: VecDeque::new(),
+            last_cab_clear_seq: None,
+        }
+    }
+
+    /// Returns `(minimum_gc_headroom, queued_payload_gc_cost)`:
+    /// - `minimum_gc_headroom` is the worst-case GC slots retired when this
+    ///   command replaces active RT state (up to `3` for `CabNamSlot`:
+    ///   `model_l`, `model_r`, `stream`).
+    /// - `queued_payload_gc_cost` is the worst-case GC slots reserved in flight
+    ///   until the audio thread resolves and retires the command (including
+    ///   the first un-acked `LoadCabIr { pair: None }`, which retires the active
+    ///   cab slot; consecutive redundant clears behind it retire `0`).
+    fn payload_gc_costs(&self, cmd: &ClapParamPayload) -> (usize, usize) {
+        match cmd {
+            ClapParamPayload::Params(_)
+            | ClapParamPayload::Calibration(_)
+            | ClapParamPayload::GateMode(_)
+            | ClapParamPayload::CabBypass(_) => (0, 0),
+            #[cfg(test)]
+            ClapParamPayload::TestDrop(_) => (0, 0),
+            ClapParamPayload::LoadModel { .. } => (4, 4),
+            ClapParamPayload::LoadCabIr { pair: None } => {
+                if self.last_cab_clear_seq.is_some() {
+                    (0, 0)
+                } else {
+                    (3, 3)
+                }
+            }
+            ClapParamPayload::LoadCabIr { pair: Some(_) }
+            | ClapParamPayload::RebuildCabNam { .. } => (3, 3),
+            ClapParamPayload::SetOversample { .. } => (2, 2),
+            ClapParamPayload::RestoreTxn(txn) => {
+                let cost = (if txn.model.is_some() { 4 } else { 0 })
+                    + (if txn.ir.is_some() { 3 } else { 0 });
+                (cost, cost)
+            }
+        }
+    }
+
+    fn prune_acked(&mut self) {
+        let acked = self.last_ack.load(Ordering::Acquire);
+        if self.last_cab_clear_seq.is_some_and(|seq| seq <= acked) {
+            self.last_cab_clear_seq = None;
+        }
+        let mut changed = false;
+        while let Some(&(seq, cost)) = self.in_flight_gc.front() {
+            if seq <= acked {
+                self.in_flight_gc.pop_front();
+                self.in_flight_gc_sum = self.in_flight_gc_sum.saturating_sub(cost as usize);
+                changed = true;
+            } else {
+                break;
+            }
+        }
+        if changed && let Some(counter) = self.cmd_in_flight_gc {
+            counter.store(self.in_flight_gc_sum, Ordering::Release);
+        }
+        while let Some(&seq) = self.in_flight_box_cmds.front() {
+            if seq <= acked {
+                self.in_flight_box_cmds.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn check_box_headroom(&self, extra_boxes: usize) -> Result<(), PushError> {
+        if self.tx.slots() == 0 {
+            return Err(PushError::Full);
+        }
+        if let Some(box_ov) = self.box_overflow {
+            let needed = extra_boxes.saturating_add(self.in_flight_box_cmds.len());
+            if box_ov.cmd_free_slots() < needed {
+                return Err(PushError::GcSaturated);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_gc_headroom(&self, min_headroom: usize) -> Result<(), PushError> {
+        if min_headroom > 0
+            && let Some(gc_ov) = self.gc_overflow
+        {
+            let slim_gc = self
+                .slimmable_in_flight
+                .map_or(0, |a| a.load(Ordering::Acquire).saturating_mul(2));
+            let needed = min_headroom
+                .saturating_add(self.in_flight_gc_sum)
+                .saturating_add(slim_gc);
+            if check_gc_backpressure(gc_ov, needed).is_err() {
+                return Err(PushError::GcSaturated);
+            }
+        }
+        Ok(())
+    }
+
+    fn record_pushed(&mut self, seq: u64, gc_cost: usize) {
+        if self.gc_overflow.is_some() && gc_cost > 0 {
+            self.in_flight_gc.push_back((seq, gc_cost as u16));
+            self.in_flight_gc_sum = self.in_flight_gc_sum.saturating_add(gc_cost);
+            if let Some(counter) = self.cmd_in_flight_gc {
+                counter.store(self.in_flight_gc_sum, Ordering::Release);
+            }
+        }
+        if self.box_overflow.is_some() {
+            self.in_flight_box_cmds.push_back(seq);
         }
     }
 
@@ -362,7 +519,26 @@ impl<'a> CommandProducer<'a> {
         &mut self,
         cmd: ClapParamPayload,
     ) -> Result<u64, Box<(PushError, ClapParamPayload)>> {
+        self.prune_acked();
+        let (min_gc_headroom, queued_gc_cost) = self.payload_gc_costs(&cmd);
+        let cab_clear_transition = match &cmd {
+            ClapParamPayload::LoadCabIr { pair: None } => Some(true),
+            ClapParamPayload::LoadCabIr { pair: Some(_) }
+            | ClapParamPayload::RebuildCabNam { .. } => Some(false),
+            ClapParamPayload::RestoreTxn(txn) if txn.ir.is_some() => Some(false),
+            _ => None,
+        };
+        if let Err(e) = self.check_gc_headroom(min_gc_headroom) {
+            return Err(Box::new((e, cmd)));
+        }
+        if let Err(e) = self.check_box_headroom(1) {
+            return Err(Box::new((e, cmd)));
+        }
         if let Err(e) = self.force_flush() {
+            return Err(Box::new((e, cmd)));
+        }
+        // Re-check box headroom after `force_flush` may have pushed scalar envelopes.
+        if let Err(e) = self.check_box_headroom(1) {
             return Err(Box::new((e, cmd)));
         }
         // The box is created here on the main thread (allocation is legal
@@ -371,6 +547,16 @@ impl<'a> CommandProducer<'a> {
         match self.tx.push(Box::new(cmd)) {
             Ok(()) => {
                 let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(is_clear) = cab_clear_transition {
+                    if is_clear {
+                        if self.last_cab_clear_seq.is_none() {
+                            self.last_cab_clear_seq = Some(seq);
+                        }
+                    } else {
+                        self.last_cab_clear_seq = None;
+                    }
+                }
+                self.record_pushed(seq, queued_gc_cost);
                 Ok(seq)
             }
             Err(rtrb::PushError::Full(value)) => Err(Box::new((PushError::Full, *value))),
@@ -385,16 +571,22 @@ impl<'a> CommandProducer<'a> {
     /// is consumed only after a successful push so the FIFO mapping
     /// stays gapless.
     ///
-    /// On `Full` the snapshot is **retained** in the coalescing buffer
-    /// so a subsequent `force_flush` retry delivers it —
+    /// On `Full` (or `GcSaturated`) the snapshot is **retained** in the coalescing
+    /// buffer so a subsequent `force_flush` retry delivers it —
     /// the caller must surface the `Err` and schedule a retry (e.g. via
     /// `host.request_callback()`), never discard it with `let _ =`.
     pub fn force_flush(&mut self) -> Result<u64, PushError> {
+        self.prune_acked();
         let mut last_seq = 0u64;
         if let Some(snapshot) = self.coalescing.take_snapshot() {
+            if let Err(e) = self.check_box_headroom(1) {
+                self.coalescing.restore_snapshot(snapshot);
+                return Err(e);
+            }
             match self.tx.push(Box::new(ClapParamPayload::Params(snapshot))) {
                 Ok(()) => {
                     last_seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    self.record_pushed(last_seq, 0);
                 }
                 Err(rtrb::PushError::Full(_)) => {
                     // Retain the snapshot so the retry does not lose the
@@ -405,9 +597,14 @@ impl<'a> CommandProducer<'a> {
             }
         }
         if let Some(cal) = self.coalescing.pending_calibration.take() {
+            if let Err(e) = self.check_box_headroom(1) {
+                self.coalescing.pending_calibration = Some(cal);
+                return Err(e);
+            }
             match self.tx.push(Box::new(ClapParamPayload::Calibration(cal))) {
                 Ok(()) => {
                     last_seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    self.record_pushed(last_seq, 0);
                 }
                 Err(rtrb::PushError::Full(_)) => {
                     self.coalescing.pending_calibration = Some(cal);
@@ -416,9 +613,14 @@ impl<'a> CommandProducer<'a> {
             }
         }
         if let Some(mode) = self.coalescing.pending_gate_mode.take() {
+            if let Err(e) = self.check_box_headroom(1) {
+                self.coalescing.pending_gate_mode = Some(mode);
+                return Err(e);
+            }
             match self.tx.push(Box::new(ClapParamPayload::GateMode(mode))) {
                 Ok(()) => {
                     last_seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    self.record_pushed(last_seq, 0);
                 }
                 Err(rtrb::PushError::Full(_)) => {
                     self.coalescing.pending_gate_mode = Some(mode);
@@ -427,9 +629,14 @@ impl<'a> CommandProducer<'a> {
             }
         }
         if let Some(bypass) = self.coalescing.pending_cab_bypass.take() {
+            if let Err(e) = self.check_box_headroom(1) {
+                self.coalescing.pending_cab_bypass = Some(bypass);
+                return Err(e);
+            }
             match self.tx.push(Box::new(ClapParamPayload::CabBypass(bypass))) {
                 Ok(()) => {
                     last_seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    self.record_pushed(last_seq, 0);
                 }
                 Err(rtrb::PushError::Full(_)) => {
                     self.coalescing.pending_cab_bypass = Some(bypass);

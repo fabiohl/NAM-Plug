@@ -210,10 +210,14 @@ impl DefaultPluginFactory for NamClapPlugin {
         let _scope =
             neural_amp_modeler_rs::common::diagnostics::scope_instance(shared.cold.instance_id);
 
-        let cmd_producer = CommandProducer::new(
+        let cmd_producer = CommandProducer::with_backpressure(
             param_tx,
             &shared.cold.cmd_next_seq,
             &shared.cold.cmd_last_ack,
+            &shared.cold.gc_overflow,
+            &shared.cold.box_overflow,
+            &shared.cold.cmd_in_flight_gc,
+            &shared.cold.slimmable_in_flight,
         );
 
         // Register the host identity once per process for diagnostic bundles,
@@ -253,6 +257,7 @@ impl DefaultPluginFactory for NamClapPlugin {
             last_reported_cabsim_tail: Cell::new(0),
             last_seen_slimmable_stale: Cell::new(0),
             last_seen_box_overwritten: Cell::new(0),
+            last_seen_box_discarded: Cell::new(0),
             last_seen_overloads: Cell::new(0),
             last_overload_log_instant: Cell::new(None),
             last_seen_non_finite_epoch: Cell::new(0),

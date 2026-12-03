@@ -6,7 +6,6 @@
 use super::RestoreMode;
 use super::validate::{IrResources, ModelResources, ValidatedRestore};
 use crate::clap::extensions::cabinet::{CabAssetKind, CabSlotDsp};
-use crate::clap::plugin::command_scheduler::PushError;
 use crate::clap::plugin::errors::{self, static_plugin_error};
 use crate::clap::plugin::lock::lock_cold;
 pub(crate) use crate::clap::plugin::shared::StagedSwap;
@@ -185,7 +184,7 @@ impl<'a> NamClapMainThread<'a> {
                     note_model_delivered(self, &pending.publish);
                 }
                 Err(err) => {
-                    let (PushError::Full, payload) = *err;
+                    let (_, payload) = *err;
                     if let ClapParamPayload::RestoreTxn(txn) = payload {
                         pending.txn = Some(txn);
                     }

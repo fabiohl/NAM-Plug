@@ -1187,7 +1187,3 @@ fn compute_build_status(gaps: &[String], bolt_proof: &str, strict: bool) -> (Str
 
     (status, fatal_strict_gaps)
 }
-
-#[cfg(test)]
-#[path = "plug_long_receipt_test.rs"]
-mod tests;

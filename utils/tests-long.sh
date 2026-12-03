@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # tests-long.sh — suíte longa de auditoria, certificação e provas de artefato. Classe B.
 # Uso: utils/tests-long.sh [--strict] [--only <fase>[,<fase>]] [--artifact] [-h|--help]
-# Orçamento: 505         # +15: casos proptest lidos do sublog (1/invocação + HEAP_PROPTEST_CASES)
+# Orçamento: 530         # +15: seleção de referência delegada a nam_perf_guard select-reference
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -o pipefail
 
@@ -17,7 +17,7 @@ RECEIPT_FINAL="$LOG_DIR/long-audit-receipt.jsonl"
 
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$DEFAULT_TARGET_DIR}"
 export CARGO_TARGET_DIR
-USE_ARTIFACT=0; ONLY_PHASES=""; STRICT=0
+USE_ARTIFACT=0; ONLY_PHASES=""; ONLY_RAW=""; HAS_ONLY=0; STRICT=0
 ARTIFACT_PATH=""
 ARTIFACT_SHA256=""
 LAST_SUBLOG=""
@@ -43,12 +43,21 @@ EOF
 while [ $# -gt 0 ]; do
     case "$1" in
         --strict) STRICT=1; export NAM_RT_STRICT=1; shift ;;
-        --only) [ $# -ge 2 ] || usage_fail "tests-long.sh: --only requer argumento"; ONLY_PHASES=",$2,"; shift 2 ;;
+        --only) [ $# -ge 2 ] || usage_fail "tests-long.sh: --only requer ao menos uma fase"; ONLY_RAW="$2"; HAS_ONLY=1; shift 2 ;;
+        --only=*) ONLY_RAW="${1#*=}"; HAS_ONLY=1; shift ;;
         --artifact) USE_ARTIFACT=1; shift ;;
-        -h|--help) usage; exit 0 ;;
+        -h|--help) usage; help_exit ;;
         *) usage_fail "tests-long.sh: flag não reconhecida '$1'" ;;
     esac
 done
+
+if [ "$HAS_ONLY" -eq 1 ]; then
+    [ -n "$ONLY_RAW" ] && [[ "$ONLY_RAW" != *, ]] || usage_fail "tests-long.sh: --only requer ao menos uma fase"
+    IFS=',' read -r -a _only_arr <<< "$ONLY_RAW"
+    [ "${#_only_arr[@]}" -ge 1 ] || usage_fail "tests-long.sh: --only requer ao menos uma fase"
+    for p in "${_only_arr[@]}"; do [ -n "$p" ] || usage_fail "tests-long.sh: --only requer ao menos uma fase"; done
+    ONLY_PHASES=",$ONLY_RAW,"
+fi
 
 PHASES=(catch-all gui artifact perf heap-audit rt-heap)
 if [ -n "$ONLY_PHASES" ]; then
@@ -65,7 +74,8 @@ if [ "$USE_ARTIFACT" = "1" ]; then
     if [ ! -f "$ARTIFACT_PATH" ]; then
         usage_fail "tests-long.sh: --artifact especificado mas $ARTIFACT_PATH não existe"
     fi
-    ARTIFACT_SHA256=$(sha256sum "$ARTIFACT_PATH" | cut -d' ' -f1)
+    _hash_line=$(sha256sum "$ARTIFACT_PATH") || usage_fail "tests-long.sh: sha256sum falhou em $ARTIFACT_PATH"
+    ARTIFACT_SHA256=${_hash_line%% *}
 fi
 
 PARANOID_ORIG=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo 2)
@@ -138,7 +148,9 @@ append_receipt() {
     local apath="${ARTIFACT_PATH:-}" asha="${ARTIFACT_SHA256:-}"
     if [ -z "$apath" ] && [ "$pexercised" = "true" ] && [ -n "${plugin_under_test:-}" ] && [ -f "$plugin_under_test" ]; then
         apath="$plugin_under_test"
-        asha=$(sha256sum "$plugin_under_test" | cut -d' ' -f1)
+        local _hash_line
+        _hash_line=$(sha256sum "$plugin_under_test") || { echo "ERROR: sha256sum falhou em $plugin_under_test" >&2; return 1; }
+        asha=${_hash_line%% *}
     fi
     [ -n "$apath" ] && [ -n "$asha" ] && cmd+=(
         --artifact-path "$apath" --artifact-sha256 "$asha" --artifact-exercised "$pexercised")
@@ -326,21 +338,38 @@ if should_run "perf"; then
         perf_rc=0
         PERF_GUARD_BIN="$CARGO_TARGET_DIR/release/nam_perf_guard"
         timeout --kill-after=30 600 cargo build --locked --release --features testing --bin nam_perf_guard >> "$plog" 2>&1 || perf_rc=1
-        # Certification requires a paired reference series for the same artifact SHA-256.
+        # Certification requires a paired reference series validated in Rust by nam_perf_guard.
         perf_reference="$LOG_DIR/perf-reference.json"
-        if [ "$perf_rc" -eq 0 ] && [ -x "$PERF_GUARD_BIN" ] && ! grep -q "\"$ARTIFACT_SHA256\"" "$perf_reference" 2>/dev/null; then
-            if grep -q "\"$ARTIFACT_SHA256\"" "$LOG_DIR/perf-certification-report.json" 2>/dev/null; then
-                cp -f "$LOG_DIR/perf-certification-report.json" "$perf_reference"
-                emit "PHASE: perf reference=previous_report"
-            else
-                emit "PHASE: perf reference=bootstrap"
-                timeout --kill-after=30 "${NAM_PHASE_TIMEOUT_S:-120}" "$PERF_GUARD_BIN" \
-                    certify --clap "$ARTIFACT_PATH" --out "$perf_reference" >> "$plog" 2>&1 || true
-            fi
+        perf_ref_ready=0
+        if [ "$perf_rc" -eq 0 ] && [ -x "$PERF_GUARD_BIN" ]; then
+            sel_rc=0
+            "$PERF_GUARD_BIN" select-reference --clap "$ARTIFACT_PATH" --reference "$perf_reference" \
+                --candidate "$LOG_DIR/perf-certification-report.json" >> "$plog" 2>&1 || sel_rc=$?
+            case "$sel_rc" in
+                0)
+                    perf_ref_ready=1
+                    emit "PHASE: perf reference=selected"
+                    ;;
+                3)
+                    emit "PHASE: perf reference=bootstrap"
+                    timeout --kill-after=30 "${NAM_PHASE_TIMEOUT_S:-120}" "$PERF_GUARD_BIN" \
+                        certify --clap "$ARTIFACT_PATH" --out "$perf_reference" >> "$plog" 2>&1 || true
+                    sel_rc=0
+                    "$PERF_GUARD_BIN" select-reference --clap "$ARTIFACT_PATH" --reference "$perf_reference" >> "$plog" 2>&1 || sel_rc=$?
+                    if [ "$sel_rc" -eq 0 ]; then
+                        perf_ref_ready=1
+                    elif [ "$sel_rc" -ne 3 ]; then
+                        perf_rc=1
+                    fi
+                    ;;
+                *)
+                    perf_rc=1
+                    ;;
+            esac
         fi
         if [ "$perf_rc" -ne 0 ] || [ ! -x "$PERF_GUARD_BIN" ]; then
             close_phase "phase4" "perf" 1 "$plog" $(( (SECONDS - t_start) * 1000 )) 0 true "" 0
-        elif ! grep -q "\"$ARTIFACT_SHA256\"" "$perf_reference" 2>/dev/null; then
+        elif [ "$perf_ref_ready" -ne 1 ]; then
             gap "perf:reference_missing"
             append_receipt "phase4" "perf" "SKIP_CAPABILITY" "$plog" 0 0 false "perf:reference_missing"
         else

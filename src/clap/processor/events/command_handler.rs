@@ -203,6 +203,8 @@ impl ClapCommandSwapHandler<'_, '_> {
             ClapParamPayload::RestoreTxn(txn) => {
                 self.cold_apply_restore_txn(txn, gc);
             }
+            #[cfg(test)]
+            ClapParamPayload::TestDrop(_) => {}
         }
     }
 

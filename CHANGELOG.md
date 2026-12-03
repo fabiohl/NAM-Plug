@@ -34,6 +34,7 @@ Control begins formally with version 1.0.0.
 ### Fixed [1.3.0]
 
 - **Portuguese tooltip translated:** `Reduza oversampling ou habilite computação adaptativa` → `Reduce oversampling or enable adaptive compute`.
+- **GC & retired-box saturation backpressure:** Updated `RetiredBoxOverflow::store_ptr` to claim free slots via `compare_exchange` without overwriting undrained pointers (`try_push` + `discarded_total` telemetry), and added off-RT GC/retired-box headroom checks in `CommandProducer` (`PushError::GcSaturated`) and slimmable rebuild dispatch so swaps are rejected and retained off-RT before saturating RT retirement queues.
 
 
 ## [1.2.0] - 2026-11-24

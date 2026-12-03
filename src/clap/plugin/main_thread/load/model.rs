@@ -143,7 +143,7 @@ impl<'a> NamClapMainThread<'a> {
                 match push_result {
                     Ok(_seq) => {}
                     Err(err) => {
-                        let (PushError::Full, payload) = *err;
+                        let (_, payload) = *err;
                         if let ClapParamPayload::LoadModel {
                             generation,
                             model_l,
@@ -165,6 +165,7 @@ impl<'a> NamClapMainThread<'a> {
                                     cal_meta,
                                 });
                         }
+                        self.host.request_callback();
                     }
                 }
             } else {

@@ -304,7 +304,7 @@ RT Thread (Replaced Asset)
 
 1. **Tier 1 (SPSC GC Queue):** Push to `gc_tx` (32 slots). The main thread drains and drops objects during periodic `housekeeping()`.
 2. **Tier 2 (Processor Parking Lot):** Fixed array `[Option<GcItem>; 16]` inside `PluginAudioProcessor`. Flushed back to SPSC whenever capacity frees. At plugin teardown, `deactivate()` passes `&mut parking_lot` to `drain_gc_final()` for single-owner disposal on the main thread.
-3. **Tier 3 (`GcOverflowBuffer`):** Atomic ring buffer. Overwrites the oldest slot if completely saturated, setting `RT_STATUS_GC_OVERFLOW` to preserve hard real-time deadlines.
+3. **Tier 3 (`GcOverflowBuffer`):** Atomic ring buffer probed via `compare_exchange` without overwriting undrained slots; off-RT control-thread backpressure rejects swaps before saturation (`PushError::GcSaturated`), while direct RT saturation raises `RT_STATUS_GC_OVERFLOW` without dropping heap memory on the audio thread.
 
 Consumed boxed command envelopes (`ClapParamPayload`, `SlimmableRebuild`) follow a parallel zero-allocation retirement channel (`box_gc_tx` / `box_gc_rx` with `RetiredBoxOverflow` in `src/clap/plugin/retired_box.rs`) so heap envelopes are freed strictly on the main thread.
 

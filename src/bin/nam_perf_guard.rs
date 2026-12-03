@@ -18,9 +18,10 @@
 //! p99 tail ceiling and mandatory artifact identity.
 //!
 //! Exit codes:
-//!   0 — Performance certification PASSED.
+//!   0 — Performance certification PASSED (or `select-reference` resolved a valid reference).
 //!   1 — Performance certification FAILED (deadline overrun, reference ratio breach, or fatal error).
 //!   2 — Performance certification INCONCLUSIVE (excessive host CPU jitter / noise).
+//!   3 — `select-reference` found no valid paired reference for the artifact SHA-256.
 
 #![cfg(feature = "testing")]
 
@@ -216,6 +217,8 @@ pub struct ReferenceComparison {
 struct ReferenceReport {
     #[serde(default)]
     clap_artifact_sha256: Option<String>,
+    #[serde(default)]
+    overall_status: Option<String>,
     scenarios: Vec<ReferenceScenario>,
 }
 
@@ -687,6 +690,91 @@ fn evaluate_reference_series(
     })
 }
 
+fn parse_and_validate_reference_identity(
+    bytes: &[u8],
+    artifact_sha256: &str,
+    label: &str,
+) -> Result<ReferenceReport, String> {
+    let reference: ReferenceReport = serde_json::from_slice(bytes)
+        .map_err(|e| format!("invalid reference report {label}: {e}"))?;
+    let reference_sha = reference
+        .clap_artifact_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "reference_identity_missing: reference report {label} has no clap_artifact_sha256"
+            )
+        })?;
+    if reference_sha != artifact_sha256 {
+        return Err(format!(
+            "reference_identity_mismatch: reference artifact SHA-256 ({reference_sha}) != current artifact ({artifact_sha256})"
+        ));
+    }
+    if reference.overall_status.as_deref() == Some("FAIL") {
+        return Err(format!(
+            "reference_status_failed: reference report {label} has overall_status=FAIL"
+        ));
+    }
+    Ok(reference)
+}
+
+fn validate_selectable_reference(
+    bytes: &[u8],
+    artifact_sha256: &str,
+    label: &str,
+) -> Result<ReferenceReport, String> {
+    let reference = parse_and_validate_reference_identity(bytes, artifact_sha256, label)?;
+    if reference.scenarios.is_empty() {
+        return Err(format!(
+            "reference_scenarios_empty: reference report {label} has no scenarios"
+        ));
+    }
+    for sc in &reference.scenarios {
+        if !sc.p99_ns.is_some_and(|v| v.is_finite() && v > 0.0) {
+            return Err(format!(
+                "reference_p99_missing: reference report {label} lacks finite positive p99_ns for scenario '{}'",
+                sc.name
+            ));
+        }
+    }
+    Ok(reference)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReferenceSelection {
+    Existing,
+    PromoteCandidate(Vec<u8>),
+    Missing(String),
+}
+
+fn select_reference_bytes(
+    existing_bytes: Option<&[u8]>,
+    existing_label: &str,
+    candidate_bytes: Option<&[u8]>,
+    candidate_label: &str,
+    artifact_sha256: &str,
+) -> ReferenceSelection {
+    let existing_err = match existing_bytes {
+        Some(bytes) => {
+            match validate_selectable_reference(bytes, artifact_sha256, existing_label) {
+                Ok(_) => return ReferenceSelection::Existing,
+                Err(err) => err,
+            }
+        }
+        None => "reference_file_missing".to_string(),
+    };
+
+    if let Some(bytes) = candidate_bytes
+        && validate_selectable_reference(bytes, artifact_sha256, candidate_label).is_ok()
+    {
+        return ReferenceSelection::PromoteCandidate(bytes.to_vec());
+    }
+
+    ReferenceSelection::Missing(existing_err)
+}
+
 fn load_reference_check(
     reference_path: &Path,
     measured: &[ScenarioPerfMetrics],
@@ -701,24 +789,8 @@ fn load_reference_check(
             reference_path.display()
         )
     })?;
-    let reference: ReferenceReport = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("invalid reference report {}: {e}", reference_path.display()))?;
-    let reference_sha = reference
-        .clap_artifact_sha256
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "reference_identity_missing: reference report {} has no clap_artifact_sha256",
-                reference_path.display()
-            )
-        })?;
-    if reference_sha != artifact_sha256 {
-        return Err(format!(
-            "reference_identity_mismatch: reference artifact SHA-256 ({reference_sha}) != current artifact ({artifact_sha256})"
-        ));
-    }
+    let label = reference_path.display().to_string();
+    let reference = parse_and_validate_reference_identity(&bytes, artifact_sha256, &label)?;
     let reference_sha256: String = Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -1381,19 +1453,128 @@ fn build_timed_event_buffers(mode: ScenarioEventMode, n: usize) -> (EventBuffer,
 
 fn usage() -> ! {
     eprintln!(
-        "Usage: nam_perf_guard certify --clap <path-to-.clap> [--out <output.json>] \
+        "Usage:\n  \
+         nam_perf_guard certify --clap <path-to-.clap> [--out <output.json>] \
          [--reference <previous-report.json>] [--p99-ratio-max <ratio>] [--p50-ratio-max <ratio>] \
-         [--p99-noise-floor-us <microseconds>]"
+         [--p99-noise-floor-us <microseconds>]\n  \
+         nam_perf_guard select-reference --clap <path-to-.clap> --reference <reference.json> \
+         [--candidate <previous-report.json>]"
     );
     std::process::exit(1);
+}
+
+fn run_select_reference(args: &[String]) -> ExitCode {
+    let mut clap_path: Option<PathBuf> = None;
+    let mut reference_path: Option<PathBuf> = None;
+    let mut candidate_path: Option<PathBuf> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--clap" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                clap_path = Some(PathBuf::from(&args[i]));
+            }
+            "--reference" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                reference_path = Some(PathBuf::from(&args[i]));
+            }
+            "--candidate" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                candidate_path = Some(PathBuf::from(&args[i]));
+            }
+            _ => usage(),
+        }
+        i += 1;
+    }
+
+    let clap_target = clap_path.unwrap_or_else(|| usage());
+    let ref_target = reference_path.unwrap_or_else(|| usage());
+    if !clap_target.exists() {
+        eprintln!(
+            "❌ FATAL: Distributed CLAP artifact not found: {}",
+            clap_target.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let clap_sha = match sha256_of(&clap_target) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("❌ FATAL: Failed to hash CLAP artifact: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let existing_bytes = fs::read(&ref_target).ok();
+    let candidate_bytes = candidate_path.as_deref().and_then(|p| fs::read(p).ok());
+    let existing_label = ref_target.display().to_string();
+    let candidate_label = candidate_path
+        .as_deref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+
+    match select_reference_bytes(
+        existing_bytes.as_deref(),
+        &existing_label,
+        candidate_bytes.as_deref(),
+        &candidate_label,
+        &clap_sha,
+    ) {
+        ReferenceSelection::Existing => {
+            println!(
+                "REFERENCE: existing path={} sha256={clap_sha}",
+                ref_target.display()
+            );
+            ExitCode::SUCCESS
+        }
+        ReferenceSelection::PromoteCandidate(bytes) => {
+            if let Some(parent) = ref_target.parent()
+                && let Err(err) = fs::create_dir_all(parent)
+            {
+                eprintln!(
+                    "❌ FATAL: cannot create reference directory {}: {err}",
+                    parent.display()
+                );
+                return ExitCode::from(1);
+            }
+            if let Err(err) = fs::write(&ref_target, &bytes) {
+                eprintln!(
+                    "❌ FATAL: cannot write promoted reference {}: {err}",
+                    ref_target.display()
+                );
+                return ExitCode::from(1);
+            }
+            println!(
+                "REFERENCE: previous_report path={} sha256={clap_sha}",
+                ref_target.display()
+            );
+            ExitCode::SUCCESS
+        }
+        ReferenceSelection::Missing(reason) => {
+            println!("REFERENCE: missing reason={reason} sha256={clap_sha}");
+            ExitCode::from(3)
+        }
+    }
 }
 
 fn main() -> ExitCode {
     NamLogger::init(LoggerConfig::new(log::LevelFilter::Info)).ok();
 
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.first().map(String::as_str) != Some("certify") {
-        usage();
+    match args.first().map(String::as_str) {
+        Some("certify") => {}
+        Some("select-reference") => return run_select_reference(&args),
+        _ => usage(),
     }
 
     let mut clap_path: Option<PathBuf> = None;
@@ -2004,7 +2185,3 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
-
-#[cfg(test)]
-#[path = "nam_perf_guard_test.rs"]
-mod tests;

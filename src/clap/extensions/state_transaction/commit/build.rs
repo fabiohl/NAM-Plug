@@ -231,7 +231,7 @@ pub(crate) fn deliver_pending_restore(
                 note_model_delivered(main_thread, &pending.publish);
             }
             Err(err) => {
-                let (PushError::Full, payload) = *err;
+                let (_, payload) = *err;
                 if let ClapParamPayload::RestoreTxn(txn) = payload {
                     pending.txn = Some(txn);
                 }

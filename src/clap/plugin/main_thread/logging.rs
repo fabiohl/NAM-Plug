@@ -330,6 +330,17 @@ impl<'a> NamClapMainThread<'a> {
             );
             self.emit_alert_log(LogSeverity::Error, &msg_str);
         }
+
+        let box_discarded = self.shared.cold.box_overflow.discarded_total();
+        let last_box_discarded = self.last_seen_box_discarded.get();
+        if box_discarded > last_box_discarded {
+            self.last_seen_box_discarded.set(box_discarded);
+            let delta = box_discarded - last_box_discarded;
+            let msg_str = format!(
+                "NAM-Plug: RetiredBoxOverflow rejected {delta} box shell(s) when full (total={box_discarded})."
+            );
+            self.emit_alert_log(LogSeverity::Error, &msg_str);
+        }
     }
 }
 

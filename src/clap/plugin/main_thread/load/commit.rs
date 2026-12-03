@@ -291,7 +291,7 @@ impl<'a> NamClapMainThread<'a> {
                         self.finish_commit_ui(&path, metadata, model_info);
                     }
                     Err(err) => {
-                        let (PushError::Full, payload) = *err;
+                        let (_, payload) = *err;
                         // Fail-closed — retain the model for retry instead of
                         // dropping it. The model is retained, so the UI
                         // commit advances together with it (F-RB-02);

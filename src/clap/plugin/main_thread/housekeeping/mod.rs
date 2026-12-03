@@ -299,7 +299,10 @@ impl<'a> NamClapMainThread<'a> {
                         "In-flight params/calibration/gate_mode/cab_bypass delivered on retry"
                     );
                 }
-                Err(crate::clap::plugin::command_scheduler::PushError::Full) => {
+                Err(
+                    crate::clap::plugin::command_scheduler::PushError::Full
+                    | crate::clap::plugin::command_scheduler::PushError::GcSaturated,
+                ) => {
                     if let Some(params) = snapshot {
                         *lock_cold(&self.shared.cold.in_flight_params, "in_flight_params") =
                             Some(params);

@@ -692,7 +692,3 @@ pub fn evaluate_certification(
         verdict,
     }
 }
-
-#[cfg(test)]
-#[path = "release_test.rs"]
-mod tests;

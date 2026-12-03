@@ -293,6 +293,8 @@ fn test_drain_scalar_saturation_within_deadline_budget() {
         }
     }
 
+    let mut empty_box_lot: [Option<crate::clap::plugin::retired_box::RetiredBox>; 16] =
+        [const { None }; 16];
     let mut samples: Vec<u64> = vec![0u64; SATURATION_ROUNDS];
     for slot in samples.iter_mut() {
         process_block(&mut started, &mut bufs);
@@ -300,6 +302,10 @@ fn test_drain_scalar_saturation_within_deadline_budget() {
 
         // SAFETY: the main-thread pointer is obtained from the live plugin instance's wrapper; the instance outlives this borrow, the main thread is accessed through `&self` with interior mutability, and no `&mut` to it is alive.
         let mt = unsafe { &*main_thread_ptr };
+        // Off-RT box reclamation models the real main-thread housekeeping tick
+        // outside the audio callback window, preventing `RetiredBoxOverflow`
+        // backpressure (`GcSaturated`) across 256×64 = 16 384 pushes.
+        mt.drain_retired_boxes_final(&mut empty_box_lot);
         for _ in 0..SATURATION_TOPUP {
             mt.cmd_producer
                 .borrow_mut()

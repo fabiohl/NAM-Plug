@@ -34,6 +34,36 @@ pub(crate) struct RetiredBoxOverflow {
     slim_cursor: AtomicUsize,
     /// Monotonic count of undrained pointers overwritten in the overflow slots.
     overwritten_total: AtomicUsize,
+    /// Monotonic count of boxes discarded or rejected when overflow is full.
+    discarded_total: AtomicUsize,
+}
+
+/// Test-only drop-counting probe verifying exact destruction counts and zero double frees.
+#[cfg(test)]
+#[derive(Debug)]
+pub struct TestDropProbe {
+    drops: std::sync::Arc<AtomicUsize>,
+    dropped: bool,
+}
+
+#[cfg(test)]
+impl TestDropProbe {
+    /// Creates a new probe incrementing `drops` when dropped.
+    pub fn new(drops: std::sync::Arc<AtomicUsize>) -> Self {
+        Self {
+            drops,
+            dropped: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDropProbe {
+    fn drop(&mut self) {
+        assert!(!self.dropped, "double free detected in TestDropProbe");
+        self.dropped = true;
+        self.drops.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl RetiredBoxOverflow {
@@ -45,24 +75,56 @@ impl RetiredBoxOverflow {
             slims: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
             slim_cursor: AtomicUsize::new(0),
             overwritten_total: AtomicUsize::new(0),
+            discarded_total: AtomicUsize::new(0),
         }
     }
 
-    /// Stashes `item` into the next atomic overflow slot in O(1) without deallocating
-    /// on the RT thread. If the slot already holds an undrained pointer, it is overwritten
-    /// (controlled leak) and [`Self::overwritten_total`] is incremented rather than freeing
-    /// on RT or scanning the table linearly.
-    pub(crate) fn push(&self, item: RetiredBox) {
-        let overwritten = match item {
+    /// Attempts to stash `item` into an empty atomic overflow slot without
+    /// overwriting any existing pointer.
+    ///
+    /// Returns `Ok(())` on success, or `Err(item)` when every slot in the
+    /// corresponding table is occupied (incrementing [`Self::discarded_total`]).
+    pub(crate) fn try_push(&self, item: RetiredBox) -> Result<(), RetiredBox> {
+        let res = match item {
             RetiredBox::Command(b) => {
-                Self::store_ptr(&self.cmds[..], &self.cmd_cursor, Box::into_raw(b))
+                let raw = Box::into_raw(b);
+                match Self::store_ptr(&self.cmds[..], &self.cmd_cursor, raw) {
+                    Ok(()) => Ok(()),
+                    Err(raw) => {
+                        // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
+                        // and was never published to `self.cmds`.
+                        Err(RetiredBox::Command(unsafe { Box::from_raw(raw) }))
+                    }
+                }
             }
             RetiredBox::Slimmable(b) => {
-                Self::store_ptr(&self.slims[..], &self.slim_cursor, Box::into_raw(b))
+                let raw = Box::into_raw(b);
+                match Self::store_ptr(&self.slims[..], &self.slim_cursor, raw) {
+                    Ok(()) => Ok(()),
+                    Err(raw) => {
+                        // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
+                        // and was never published to `self.slims`.
+                        Err(RetiredBox::Slimmable(unsafe { Box::from_raw(raw) }))
+                    }
+                }
             }
         };
-        if overwritten {
-            self.overwritten_total.fetch_add(1, Ordering::Relaxed);
+        if res.is_err() {
+            self.discarded_total.fetch_add(1, Ordering::Relaxed);
+        }
+        res
+    }
+
+    /// Stashes `item` into an empty atomic overflow slot in O(N) bounded CAS
+    /// without deallocating on the RT thread.
+    ///
+    /// Under control-thread backpressure, `try_push` always succeeds. If called
+    /// directly on RT when full, the rejected item is intentionally leaked via
+    /// `mem::forget` (`Zero-Heap-Drop`) rather than overwriting an existing slot
+    /// or dropping on the audio thread.
+    pub(crate) fn push(&self, item: RetiredBox) {
+        if let Err(rejected) = self.try_push(item) {
+            std::mem::forget(rejected);
         }
     }
 
@@ -72,15 +134,49 @@ impl RetiredBoxOverflow {
         self.overwritten_total.load(Ordering::Relaxed)
     }
 
-    fn store_ptr<T>(slots: &[AtomicPtr<T>], cursor: &AtomicUsize, raw: *mut T) -> bool {
+    /// Returns total retired boxes discarded or rejected when full.
+    #[inline]
+    pub(crate) fn discarded_total(&self) -> usize {
+        self.discarded_total.load(Ordering::Relaxed)
+    }
+
+    /// Returns the number of currently free slots in the command overflow table.
+    #[inline]
+    pub(crate) fn cmd_free_slots(&self) -> usize {
+        self.cmds
+            .iter()
+            .filter(|slot| slot.load(Ordering::Acquire).is_null())
+            .count()
+    }
+
+    /// Returns the number of currently free slots in the slimmable overflow table.
+    #[inline]
+    pub(crate) fn slim_free_slots(&self) -> usize {
+        self.slims
+            .iter()
+            .filter(|slot| slot.load(Ordering::Acquire).is_null())
+            .count()
+    }
+
+    fn store_ptr<T>(
+        slots: &[AtomicPtr<T>],
+        cursor: &AtomicUsize,
+        raw: *mut T,
+    ) -> Result<(), *mut T> {
         let len = slots.len();
-        // Relaxed safe: single RT producer updates cursor; happens-before with off-RT drain
-        // is established by the AcqRel swap on the slot itself.
-        let idx = cursor.fetch_add(1, Ordering::Relaxed) % len;
-        // O(1) bounded RT write: an undrained prior pointer is intentionally leaked rather
-        // than freeing on the audio thread or incurring an O(N) CAS scan.
-        let old = slots[idx].swap(raw, Ordering::AcqRel);
-        !old.is_null()
+        // Relaxed safe: cursor only distributes probe starts; happens-before with off-RT
+        // drain is established by the AcqRel compare_exchange on the slot itself.
+        let start = cursor.fetch_add(1, Ordering::Relaxed) % len;
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if slots[idx]
+                .compare_exchange(ptr::null_mut(), raw, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        Err(raw)
     }
 
     /// Reclaims and drops all queued boxes off-RT.
@@ -214,30 +310,78 @@ mod tests {
     }
 
     #[test]
-    fn overflow_counts_command_and_slimmable_overwrites_without_drain() {
+    fn overflow_rejects_excess_command_and_slimmable_without_overwrite() {
         let overflow = RetiredBoxOverflow::new();
         let cmd_pushes = 263usize;
+        let mut rejected_cmds = 0usize;
         for _ in 0..cmd_pushes {
-            overflow.push(RetiredBox::Command(Box::new(ClapParamPayload::CabBypass(
-                true,
-            ))));
+            if let Err(rejected) = overflow.try_push(RetiredBox::Command(Box::new(
+                ClapParamPayload::CabBypass(true),
+            ))) {
+                rejected_cmds += 1;
+                drop(rejected);
+            }
         }
-        assert_eq!(overflow.overwritten_total(), cmd_pushes - 256);
+        assert_eq!(rejected_cmds, cmd_pushes - 256);
+        assert_eq!(overflow.overwritten_total(), 0);
+        assert_eq!(overflow.discarded_total(), rejected_cmds);
 
         let slim_pushes = 37usize;
+        let mut rejected_slims = 0usize;
         for i in 0..slim_pushes {
-            overflow.push(RetiredBox::Slimmable(Box::new(SlimmableRebuild {
-                request_id: 0,
-                model_r: None,
-                generation: i as u64,
-                model: None,
-            })));
+            if let Err(rejected) =
+                overflow.try_push(RetiredBox::Slimmable(Box::new(SlimmableRebuild {
+                    request_id: 0,
+                    model_r: None,
+                    generation: i as u64,
+                    model: None,
+                })))
+            {
+                rejected_slims += 1;
+                drop(rejected);
+            }
         }
 
-        let expected_overwrites = (cmd_pushes - 256) + (slim_pushes - 32);
-        assert_eq!(overflow.overwritten_total(), expected_overwrites);
+        let expected_rejected = (cmd_pushes - 256) + (slim_pushes - 32);
+        assert_eq!(rejected_slims, slim_pushes - 32);
+        assert_eq!(overflow.overwritten_total(), 0);
+        assert_eq!(overflow.discarded_total(), expected_rejected);
         assert_eq!(overflow.drain(), 256 + 32);
         assert_eq!(overflow.drain(), 0);
-        assert_eq!(overflow.overwritten_total(), expected_overwrites);
+        assert_eq!(overflow.overwritten_total(), 0);
+        assert_eq!(overflow.discarded_total(), expected_rejected);
+    }
+
+    #[test]
+    fn t7_1_saturation_accounting_and_no_double_free() {
+        use std::sync::Arc;
+
+        let overflow = RetiredBoxOverflow::new();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let allocations = 266usize;
+        let mut rejected_count = 0usize;
+
+        for _ in 0..allocations {
+            if let Err(rejected) = overflow.try_push(RetiredBox::Command(Box::new(
+                ClapParamPayload::TestDrop(TestDropProbe::new(Arc::clone(&drops))),
+            ))) {
+                rejected_count += 1;
+                drop(rejected);
+            }
+        }
+
+        let overwritten = overflow.overwritten_total();
+        let discarded = overflow.discarded_total();
+        assert_eq!(overwritten, 0);
+        assert_eq!(rejected_count, 10);
+        assert_eq!(discarded, 10);
+        assert_eq!(drops.load(Ordering::Relaxed), 10);
+
+        let pending = 256usize;
+        assert_eq!(allocations, drops.load(Ordering::Relaxed) + pending);
+
+        let drained = overflow.drain();
+        assert_eq!(drained, 256);
+        assert_eq!(allocations, drops.load(Ordering::Relaxed));
     }
 }

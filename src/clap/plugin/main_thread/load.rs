@@ -7,7 +7,6 @@ use super::super::lock::lock_cold;
 use super::super::shared::StagedSwap;
 use super::super::shared::{ClapParamPayload, LoadModelPayload, NamModelMetadata, PendingModel};
 use super::NamClapMainThread;
-use crate::clap::plugin::command_scheduler::PushError;
 use neural_amp_modeler_rs::common::diagnostics::{
     ModelInfo, NamDiagnostic, NamErrorCode, SystemSnapshot,
 };

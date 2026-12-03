@@ -74,6 +74,7 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
             if let Some(model_r) = model_r {
                 gc.retire(GcItem::Model(model_r));
             }
+            self.shared.cold.decrement_slimmable_in_flight();
             return;
         }
         if self.model_l.is_none() {
@@ -87,6 +88,7 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
             if let Some(model_r) = model_r {
                 gc.retire(GcItem::Model(model_r));
             }
+            self.shared.cold.decrement_slimmable_in_flight();
             self.ack_if_still_pending(request_id);
             return;
         }
@@ -104,6 +106,7 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
                 gc.retire(GcItem::Model(model_r));
             }
         }
+        self.shared.cold.decrement_slimmable_in_flight();
         self.ack_if_still_pending(request_id);
     }
 
@@ -127,6 +130,7 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
         if let Some(model_r) = model_r {
             gc.retire(GcItem::Model(model_r));
         }
+        self.shared.cold.decrement_slimmable_in_flight();
         self.ack_if_still_pending(request_id);
     }
 }

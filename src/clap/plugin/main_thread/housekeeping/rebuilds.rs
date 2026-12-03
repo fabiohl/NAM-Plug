@@ -9,7 +9,6 @@ use super::super::model_loader::{
     self, CabNamRebuildOutcome, OversampleRebuildOutcome, SlimmableRebuildOutcome,
 };
 use crate::clap::plugin::ClapParamPayload;
-use crate::clap::plugin::command_scheduler::PushError;
 use neural_amp_modeler_rs::common::diagnostics::{NamDiagnostic, NamErrorCode};
 use neural_amp_modeler_rs::common::spsc;
 use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
@@ -62,14 +61,48 @@ impl<'a> NamClapMainThread<'a> {
         self.apply_slimmable_outcome(outcome, false);
     }
 
+    /// Pushes a slimmable rebuild onto `slimmable_tx` only when both the shared
+    /// GC overflow pipeline (accounting for in-flight command and slimmable
+    /// reservations) and the slimmable retired-box overflow table have headroom.
+    pub(crate) fn try_push_slimmable_with_backpressure(
+        &self,
+        boxed: Box<crate::clap::plugin::SlimmableRebuild>,
+    ) -> Result<(), Box<crate::clap::plugin::SlimmableRebuild>> {
+        let cmd_gc = self.shared.cold.cmd_in_flight_gc.load(Ordering::Acquire);
+        let slim_in_flight = self.shared.cold.slimmable_in_flight.load(Ordering::Acquire);
+        let needed_gc = 2usize
+            .saturating_add(cmd_gc)
+            .saturating_add(slim_in_flight.saturating_mul(2));
+        let gc_saturated = neural_amp_modeler_rs::common::spsc::check_gc_backpressure(
+            &self.shared.cold.gc_overflow,
+            needed_gc,
+        )
+        .is_err()
+            || self.shared.cold.box_overflow.slim_free_slots()
+                < 1usize.saturating_add(slim_in_flight);
+        if gc_saturated {
+            return Err(boxed);
+        }
+        match self.slimmable_tx.borrow_mut().push(boxed) {
+            Ok(()) => {
+                self.shared
+                    .cold
+                    .slimmable_in_flight
+                    .fetch_add(1, Ordering::Release);
+                Ok(())
+            }
+            Err(rtrb::PushError::Full(retained)) => Err(retained),
+        }
+    }
+
     fn apply_slimmable_outcome(&self, outcome: SlimmableRebuildOutcome, retain_in_slot: bool) {
         match outcome {
             SlimmableRebuildOutcome::Ready(request_id, boxed) => {
-                match self.slimmable_tx.borrow_mut().push(boxed) {
+                match self.try_push_slimmable_with_backpressure(boxed) {
                     Ok(()) => {
                         self.shared.cold.complete_slimmable_request(request_id);
                     }
-                    Err(rtrb::PushError::Full(retained)) => {
+                    Err(retained) => {
                         if retain_in_slot {
                             *self
                                 .rebuild_slots
@@ -78,7 +111,9 @@ impl<'a> NamClapMainThread<'a> {
                                 .unwrap_or_else(|e| e.into_inner()) =
                                 Some(SlimmableRebuildOutcome::Ready(request_id, retained));
                         }
-                        log::warn!("NAM-Plug: slimmable channel full — rebuild will retry");
+                        log::warn!(
+                            "NAM-Plug: GC/box pipeline or slimmable channel saturated — slimmable rebuild will retry"
+                        );
                         self.host.request_callback();
                     }
                 }
@@ -144,7 +179,7 @@ impl<'a> NamClapMainThread<'a> {
                         .rt_status
                         .clear_flag_release(spsc::RT_STATUS_NEEDS_OS_REBUILD),
                     Err(err) => {
-                        let (PushError::Full, payload) = *err;
+                        let (_, payload) = *err;
                         if let ClapParamPayload::SetOversample { os_l, os_r } = payload {
                             *self
                                 .rebuild_slots
@@ -200,7 +235,7 @@ impl<'a> NamClapMainThread<'a> {
                         .clear_flag_release(spsc::RT_STATUS_NEEDS_OS_REBUILD);
                 }
                 Err(err) => {
-                    let (PushError::Full, _payload) = *err;
+                    let (_, _payload) = *err;
                     log::warn!(
                         "NAM-Plug: Command ring full during SetOversample; retaining flag for retry"
                     );
@@ -274,7 +309,7 @@ impl<'a> NamClapMainThread<'a> {
                 ) {
                     Ok(_) => self.shared.cold.clear_cab_nam_rebuild_if_gen(built_gen),
                     Err(err) => {
-                        let (PushError::Full, payload) = *err;
+                        let (_, payload) = *err;
                         if retain_in_slot_on_full
                             && let ClapParamPayload::RebuildCabNam { generation, slot } = payload
                         {

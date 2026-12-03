@@ -14,7 +14,7 @@ mod logging;
 pub(crate) use logging::lossy_cstring;
 pub(crate) mod model_loader;
 
-use super::command_scheduler::{CommandProducer, PushError};
+use super::command_scheduler::CommandProducer;
 use super::errors::{self, static_plugin_error};
 use super::lock::lock_cold;
 use super::shared::{
@@ -92,6 +92,9 @@ pub struct NamClapMainThread<'a> {
     /// Last-seen value of `ColdShared::box_overflow.overwritten_total()`, used to
     /// emit diagnostic alerts on newly overwritten retired-box slots.
     pub(crate) last_seen_box_overwritten: Cell<usize>,
+    /// Last-seen value of `ColdShared::box_overflow.discarded_total()`, used to
+    /// emit diagnostic alerts when retired-box overflow rejects an item.
+    pub(crate) last_seen_box_discarded: Cell<usize>,
     /// Last-seen count of `rt_status.dsp_overloads` logged to host/warnings.
     pub last_seen_overloads: Cell<u32>,
     /// Instant of the last rate-limited overload warning log emission.
@@ -430,7 +433,7 @@ impl<'a> NamClapMainThread<'a> {
                 Ok(())
             }
             Err(err) => {
-                let (PushError::Full, payload) = *err;
+                let (_, payload) = *err;
                 // Fail-closed — retain the model for retry instead of
                 // dropping it. The resampler and streaming buffer are rebuilt on the next flush.
                 if let ClapParamPayload::LoadModel {

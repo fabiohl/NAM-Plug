@@ -655,4 +655,232 @@ mod tests {
             "an idle callback must leave cmd_last_ack unchanged"
         );
     }
+
+    #[test]
+    fn r1_swap_cascade_saturation_never_discards_under_backpressure() {
+        use crate::clap::extensions::cabinet::{
+            CabAssetKind, CabSlotDsp, build_cab_nam_slot_for_host,
+        };
+        use crate::clap::plugin::SlimmableRebuild;
+        use crate::clap::plugin::command_scheduler::PushError;
+        use crate::clap::plugin::retired_box::drain_retired_boxes;
+        use crate::clap::processor::events::slimmable_swap_parts;
+        use neural_amp_modeler_rs::common::spsc::{
+            RT_STATUS_GC_OVERFLOW, RT_STATUS_GC_TIER3, drain_gc_channels,
+        };
+        use neural_amp_modeler_rs::loader::nam_json::model::LinearImplementation;
+        use neural_amp_modeler_rs::models::StaticModel;
+        use neural_amp_modeler_rs::models::linear::LinearModel;
+
+        let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+        let (_started, shared, mt) = activate_plugin(&mut plugin_instance);
+        let proc_ptr = audio_processor_ptr(&mut plugin_instance);
+        // SAFETY: the processor pointer comes from the active wrapper of this live
+        // plugin instance; the processor is stopped and driven exclusively by this
+        // test, so the mutable borrow is unique and cannot outlive it.
+        let proc = unsafe { &mut *proc_ptr };
+
+        let make_linear = || {
+            let m = LinearModel::new(vec![0.1, 0.2, 0.05], 0.0, LinearImplementation::Direct)
+                .expect("linear model");
+            Box::new(StaticModel::Linear(Box::new(m)))
+        };
+        let cab_raw = br#"{"version":"0.6.0","architecture":"Linear","sample_rate":48000,"config":{"receptive_field":1,"bias":true},"weights":[1.0,0.0]}"#;
+        let make_cab_nam = || {
+            let (slot, _) = build_cab_nam_slot_for_host(
+                CabAssetKind::NamModel,
+                cab_raw,
+                std::path::Path::new("cab.nam"),
+                48_000,
+                N,
+            )
+            .expect("cab nam slot");
+            slot
+        };
+        let make_load_model = |generation: u64| ClapParamPayload::LoadModel {
+            generation,
+            model_l: Some(make_linear()),
+            model_r: Some(make_linear()),
+            new_resampler: Box::new(
+                NamResampler::new_simple_typed(48_000, 48_000).expect("resampler"),
+            ),
+            new_stream: Box::new(StreamingResampleBuffer::new(48_000, 48_000, N).expect("stream")),
+            model_rate: 48_000,
+            input_mult_adj: 1.0,
+            output_mult_adj: 1.0,
+            cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
+            prewarm_cost_ns: None,
+        };
+
+        let mut next_gen = 1u64;
+        // Saturate with off-RT GC drain suspended across bursts of dual-mono
+        // LoadModel (4 GC items), dual-mono CabNam (3 GC items each),
+        // LoadCabIr { pair: None } (retiring active CabNam = 3 GC items), and
+        // SlimmableRebuild under the production backpressure guards.
+        let mut saw_gc_backpressure = false;
+        for round in 0..80u64 {
+            if round % 3 == 0 {
+                if let Err(err) = mt
+                    .cmd_producer
+                    .borrow_mut()
+                    .try_push_command(ClapParamPayload::LoadCabIr { pair: None })
+                {
+                    saw_gc_backpressure |= err.0 == PushError::GcSaturated;
+                }
+                if let Err(err) = mt
+                    .cmd_producer
+                    .borrow_mut()
+                    .try_push_command(make_load_model(next_gen))
+                {
+                    saw_gc_backpressure |= err.0 == PushError::GcSaturated;
+                }
+                next_gen += 1;
+            } else if round % 3 == 1 {
+                if let Err(err) = mt
+                    .cmd_producer
+                    .borrow_mut()
+                    .try_push_command(make_load_model(next_gen))
+                {
+                    saw_gc_backpressure |= err.0 == PushError::GcSaturated;
+                }
+                next_gen += 1;
+                if let Err(err) =
+                    mt.cmd_producer
+                        .borrow_mut()
+                        .try_push_command(ClapParamPayload::LoadCabIr {
+                            pair: Some(make_cab_nam()),
+                        })
+                {
+                    saw_gc_backpressure |= err.0 == PushError::GcSaturated;
+                }
+                if let Err(err) =
+                    mt.cmd_producer
+                        .borrow_mut()
+                        .try_push_command(ClapParamPayload::LoadCabIr {
+                            pair: Some(CabSlotDsp::WavIr(make_pair(256))),
+                        })
+                {
+                    saw_gc_backpressure |= err.0 == PushError::GcSaturated;
+                }
+            } else {
+                let txn = RestoreTxn {
+                    generation: next_gen,
+                    model: Some(crate::clap::plugin::LoadModelPayload {
+                        generation: next_gen,
+                        model_l: Some(make_linear()),
+                        model_r: Some(make_linear()),
+                        new_resampler: Box::new(
+                            NamResampler::new_simple_typed(48_000, 48_000).expect("resampler"),
+                        ),
+                        new_stream: Box::new(
+                            StreamingResampleBuffer::new(48_000, 48_000, N).expect("stream"),
+                        ),
+                        model_rate: 48_000,
+                        input_mult_adj: 1.0,
+                        output_mult_adj: 1.0,
+                        cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(
+                        ),
+                        prewarm_cost_ns: None,
+                    }),
+                    ir: Some(Some(make_cab_nam())),
+                    params: RtProcessingParams::default(),
+                    calibration: Default::default(),
+                    gate_mode: Default::default(),
+                    cab_bypass: false,
+                };
+                next_gen += 1;
+                if let Err(err) = mt
+                    .cmd_producer
+                    .borrow_mut()
+                    .try_push_command(ClapParamPayload::RestoreTxn(txn))
+                {
+                    saw_gc_backpressure |= err.0 == PushError::GcSaturated;
+                }
+                if let Err(err) =
+                    mt.cmd_producer
+                        .borrow_mut()
+                        .try_push_command(ClapParamPayload::SetOversample {
+                            os_l: Box::new(
+                                OversampleEngine::new(OversampleFactor::Off, MAX_RESAMP_BUF)
+                                    .expect("os L"),
+                            ),
+                            os_r: Box::new(
+                                OversampleEngine::new(OversampleFactor::Off, MAX_RESAMP_BUF)
+                                    .expect("os R"),
+                            ),
+                        })
+                {
+                    saw_gc_backpressure |= err.0 == PushError::GcSaturated;
+                }
+            }
+
+            let _ = mt.try_push_slimmable_with_backpressure(Box::new(SlimmableRebuild {
+                request_id: round + 1,
+                generation: next_gen.saturating_sub(1),
+                model: Some(make_linear()),
+                model_r: Some(make_linear()),
+            }));
+
+            if round % 2 == 1 {
+                for _ in 0..8 {
+                    run_drain(proc);
+                    let (mut slim_handler, mut slim_gc) = slimmable_swap_parts!(proc);
+                    let mut slim_budget = SwapBudget::new(1);
+                    proc.slimmable_drain
+                        .drain(&mut slim_handler, &mut slim_budget, &mut slim_gc);
+                }
+            }
+        }
+
+        assert!(
+            saw_gc_backpressure,
+            "R1: saturation burst must genuinely reach GcSaturated backpressure"
+        );
+        assert!(
+            shared.cold.rt_status.check_flag(RT_STATUS_GC_TIER3),
+            "R1: saturation burst must exercise Tier-3 GcOverflowBuffer"
+        );
+        assert_eq!(
+            shared.cold.gc_overflow.discarded_total(),
+            0,
+            "R1: gc_cascade must never hit a full GcOverflowBuffer under control backpressure"
+        );
+        assert_eq!(
+            shared.cold.gc_overflow.overwritten_total(),
+            0,
+            "R1: GcOverflowBuffer must never overwrite undrained slots"
+        );
+        assert!(
+            !shared.cold.rt_status.check_flag(RT_STATUS_GC_OVERFLOW),
+            "R1: RT_STATUS_GC_OVERFLOW must remain clear under control backpressure"
+        );
+        assert_eq!(
+            shared.cold.box_overflow.discarded_total(),
+            0,
+            "R1: RetiredBoxOverflow must never discard shells under control backpressure"
+        );
+
+        let mut rt_lot: [Option<GcItem>; 16] = Default::default();
+        let drained_gc = drain_gc_channels(
+            &mut mt.gc_rx.borrow_mut(),
+            &shared.cold.gc_overflow,
+            &mut rt_lot,
+            &shared.cold.rt_status,
+        );
+        assert!(drained_gc > 48, "expected full Tier1+Tier2+Tier3 GC drain");
+        let mut box_lot = [const { None }; 16];
+        let _ = drain_retired_boxes(
+            &mut mt.box_gc_rx.borrow_mut(),
+            &shared.cold.box_overflow,
+            &mut box_lot,
+        );
+
+        // Recovery: after off-RT drain, swaps succeed again without discards.
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(make_load_model(next_gen))
+            .expect("R1: swap must recover after off-RT GC drain");
+        run_drain(proc);
+        assert_eq!(shared.cold.gc_overflow.discarded_total(), 0);
+    }
 }

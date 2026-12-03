@@ -1046,3 +1046,106 @@ fn test_concurrent_ack_writers_are_monotonic_and_lossless() {
         "an older absolute ack must never lower the monotonic watermark"
     );
 }
+
+#[test]
+fn t7_3_command_producer_with_backpressure_rejects_gc_saturation_and_recovers() {
+    use crate::clap::plugin::retired_box::RetiredBoxOverflow;
+    use neural_amp_modeler_rs::common::spsc::{
+        CabSimSwapPayload, GcItem, GcOverflowBuffer, RtStatusFlags, drain_gc_channels, gc_cascade,
+    };
+
+    let next_seq = Arc::new(AtomicU64::new(0));
+    let last_ack = Arc::new(AtomicU64::new(0));
+    let (tx, mut rx) = rtrb::RingBuffer::new(32);
+    let gc_overflow = GcOverflowBuffer::new(4);
+    let box_overflow = RetiredBoxOverflow::new();
+    let cmd_in_flight_gc = std::sync::atomic::AtomicUsize::new(0);
+    let slimmable_in_flight = std::sync::atomic::AtomicUsize::new(0);
+    let rt_status = RtStatusFlags::new();
+
+    let mut producer = CommandProducer::with_backpressure(
+        tx,
+        &next_seq,
+        &last_ack,
+        &gc_overflow,
+        &box_overflow,
+        &cmd_in_flight_gc,
+        &slimmable_in_flight,
+    );
+
+    let (mut gc_tx, mut gc_rx) = rtrb::RingBuffer::<GcItem>::new(2);
+    let mut parking_lot: [Option<GcItem>; 16] = Default::default();
+
+    // Fill GC cascade to 3 free overflow slots left (2 SPSC + 16 lot + 1 overflow = 19 items).
+    for generation in 0..19u64 {
+        gc_cascade(
+            Some(GcItem::CabSimSwap(Box::new(CabSimSwapPayload {
+                generation,
+                pair: None,
+            }))),
+            &mut gc_tx,
+            &mut parking_lot,
+            &gc_overflow,
+            &rt_status,
+        );
+    }
+    assert_eq!(gc_overflow.free_slots(), 3);
+
+    // One LoadCabIr (cost 3) fits in the remaining 3 overflow slots.
+    let seq_ok = producer
+        .push_command(ClapParamPayload::LoadCabIr { pair: None })
+        .expect("LoadCabIr within remaining GC capacity must succeed");
+    assert!(rx.pop().is_ok());
+    ack_processed(&last_ack, seq_ok);
+
+    // Simulate RT retiring those 3 CabSim items into the overflow buffer (0 free slots left).
+    for generation in 19..22u64 {
+        gc_cascade(
+            Some(GcItem::CabSimSwap(Box::new(CabSimSwapPayload {
+                generation,
+                pair: None,
+            }))),
+            &mut gc_tx,
+            &mut parking_lot,
+            &gc_overflow,
+            &rt_status,
+        );
+    }
+    assert_eq!(gc_overflow.free_slots(), 0);
+    assert_eq!(gc_overflow.overwritten_total(), 0);
+
+    // Next structural swap (LoadCabIr) MUST be rejected off-RT with PushError::GcSaturated
+    // without touching the command ring or overwriting any GC slot.
+    let err = match producer.try_push_command(ClapParamPayload::LoadCabIr { pair: None }) {
+        Ok(_) => panic!("structural swap when GC is saturated must reject"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            *err,
+            (PushError::GcSaturated, ClapParamPayload::LoadCabIr { .. })
+        ),
+        "expected PushError::GcSaturated with returned payload"
+    );
+    assert!(
+        rx.is_empty(),
+        "rejected command must not enter command ring"
+    );
+
+    // Light scalar updates remain unblocked by model/cab GC saturation.
+    producer
+        .push_command(ClapParamPayload::CabBypass(true))
+        .expect("scalar command must not be blocked by GC overflow saturation");
+    assert!(rx.pop().is_ok());
+    ack_processed(&last_ack, seq_ok + 1);
+
+    // Drain GC off-RT; then the structural swap succeeds cleanly.
+    let drained = drain_gc_channels(&mut gc_rx, &gc_overflow, &mut parking_lot, &rt_status);
+    assert_eq!(drained, 22);
+    assert_eq!(gc_overflow.free_slots(), 4);
+
+    let seq_retry = producer
+        .push_command(ClapParamPayload::LoadCabIr { pair: None })
+        .expect("structural swap must succeed after GC drain");
+    assert!(seq_retry > seq_ok);
+}

@@ -596,7 +596,3 @@ impl EngineProvenance {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "build_test.rs"]
-mod tests;

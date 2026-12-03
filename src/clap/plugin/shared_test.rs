@@ -628,20 +628,30 @@ fn test_diagnostic_bundle_exposes_retired_box_overwritten_total() {
     use neural_amp_modeler_rs::common::diagnostics::{AudioMetadata, DiagnosticBundle};
 
     let shared = make_test_shared();
+    let mut rejected_count = 0usize;
     for _ in 0..259 {
-        shared
+        if let Err(rejected) = shared
             .cold
             .box_overflow
-            .push(RetiredBox::Command(Box::new(ClapParamPayload::CabBypass(
+            .try_push(RetiredBox::Command(Box::new(ClapParamPayload::CabBypass(
                 false,
-            ))));
+            ))))
+        {
+            rejected_count += 1;
+            drop(rejected);
+        }
     }
+    assert_eq!(rejected_count, 3);
 
     let meta = AudioMetadata::new(2, "ClapTestHost");
     let rendered = DiagnosticBundle::capture_with_runtime(&shared, &meta).render();
     assert!(
-        rendered.contains("telemetry.retired_box_overwritten=3"),
-        "DiagnosticBundle must expose retired_box_overwritten:\n{rendered}"
+        rendered.contains("telemetry.retired_box_overwritten=0"),
+        "DiagnosticBundle must expose retired_box_overwritten=0:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("telemetry.retired_box_discarded=3"),
+        "DiagnosticBundle must expose retired_box_discarded=3:\n{rendered}"
     );
     assert_eq!(shared.cold.box_overflow.drain(), 256);
 }

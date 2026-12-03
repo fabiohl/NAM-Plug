@@ -396,6 +396,10 @@ pub struct ColdShared {
     pub cmd_next_seq: AtomicU64,
     /// Last sequence fully drained and processed by the audio thread.
     pub cmd_last_ack: AtomicU64,
+    /// Worst-case GC items reserved for un-acked commands in `param_tx`/`cmd_drain`.
+    pub cmd_in_flight_gc: AtomicUsize,
+    /// Number of `SlimmableRebuild` payloads currently in flight (`slimmable_tx` + deferred).
+    pub slimmable_in_flight: AtomicUsize,
     /// Non-model commands recovered from the command ring after failed `activate()`.
     pub recovered_commands: Mutex<RecoveredCommands>,
     /// Generation of the most recent restore transaction applied atomically by RT.
@@ -668,6 +672,8 @@ impl ColdShared {
             full_wavenet_model: Mutex::new(None),
             cmd_next_seq: AtomicU64::new(0),
             cmd_last_ack: AtomicU64::new(0),
+            cmd_in_flight_gc: AtomicUsize::new(0),
+            slimmable_in_flight: AtomicUsize::new(0),
             recovered_commands: Mutex::new(RecoveredCommands::new()),
             last_applied_generation: AtomicU64::new(0),
             pending_restart_os_factor: AtomicU32::new(0),
@@ -740,5 +746,23 @@ impl ColdShared {
             Ordering::AcqRel,
             Ordering::Acquire,
         );
+    }
+
+    /// Decrements `slimmable_in_flight` without underflowing if a test pushed
+    /// directly onto `slimmable_tx` bypassing the main-thread backpressure gate.
+    #[inline]
+    pub(crate) fn decrement_slimmable_in_flight(&self) {
+        let mut cur = self.slimmable_in_flight.load(Ordering::Acquire);
+        while let Some(next) = cur.checked_sub(1) {
+            match self.slimmable_in_flight.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => cur = observed,
+            }
+        }
     }
 }

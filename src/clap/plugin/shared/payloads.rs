@@ -156,6 +156,9 @@ pub enum ClapParamPayload {
     /// UI/paths/hashes are published by the main thread only after the audio
     /// thread acks this transaction's sequence number.
     RestoreTxn(RestoreTxn),
+    /// Test-only drop-counting payload for SPSC/GC saturation accounting.
+    #[cfg(test)]
+    TestDrop(crate::clap::plugin::retired_box::TestDropProbe),
 }
 
 /// Classification of a [`ClapParamPayload`] for Command Budgeting.
@@ -204,6 +207,8 @@ impl ClapParamPayload {
             | ClapParamPayload::Calibration(_)
             | ClapParamPayload::GateMode(_)
             | ClapParamPayload::CabBypass(_) => None,
+            #[cfg(test)]
+            ClapParamPayload::TestDrop(_) => None,
             ClapParamPayload::LoadModel { .. } => Some(StructuralKind::Model),
             ClapParamPayload::LoadCabIr { .. } => Some(StructuralKind::CabIr),
             ClapParamPayload::RebuildCabNam { .. } => Some(StructuralKind::CabNamRebuild),

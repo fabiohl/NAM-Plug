@@ -134,7 +134,11 @@ pub(crate) fn deactivate<'a>(
         let (slimmable_rx, parked_slimmable) = processor.slimmable_drain.into_parts();
         // A slimmable rebuild parked by the final callback drops here on
         // the main thread (safe — never on the audio thread). The plain
-        // ring carries no ack, so no sequence bookkeeping is needed.
+        // ring carries no ack, so only the cross-ring reservation counter
+        // needs to release the parked item.
+        if parked_slimmable.is_some() {
+            processor.shared.cold.decrement_slimmable_in_flight();
+        }
         drop(parked_slimmable);
 
         let mut slimmable_rx_guard = processor
