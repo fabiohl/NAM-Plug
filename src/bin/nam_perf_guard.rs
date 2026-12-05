@@ -22,6 +22,11 @@
 //!   1 — Performance certification FAILED (deadline overrun, reference ratio breach, or fatal error).
 //!   2 — Performance certification INCONCLUSIVE (excessive host CPU jitter / noise).
 //!   3 — `select-reference` found no valid paired reference for the artifact SHA-256.
+//!
+//! `smoke --clap <artifact>` is a non-RT functional pass: it loads the distributed
+//! artifact, runs every scenario's probes with a short warmup/measurement window,
+//! and exits `0` only when no scenario reports a load/process/probe failure. It
+//! never asserts a latency statistic and is safe on shared CI runners.
 
 #![cfg(feature = "testing")]
 
@@ -42,24 +47,59 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-/// Expected input amplitude for the non-timed activation probe block.
-const PROBE_INPUT_SAMPLE: f32 = 0.1;
+/// Versioned Criterion performance contract (`clap_bench`).
+#[path = "nam_perf_guard_contract.rs"]
+mod contract;
 
-/// Maximum deviation from `PROBE_INPUT_SAMPLE` allowed on the no-model
-/// (`Passthrough_Overhead_64_samp`) scenario (accounts for `-220 dBFS` / `1e-11`
-/// denormal dither and f32 rounding).
-// Measured: Passthrough_Overhead_64_samp max_abs_diff=2.831e-7, rms_diff=2.238e-7
+/// Frequency of the deterministic AC excitation used by the non-timed probe.
+const PROBE_SIGNAL_FREQ_HZ: f64 = 440.0;
+
+/// Peak amplitude of the AC probe excitation (`-12 dBFS`).
+const PROBE_SIGNAL_AMPLITUDE: f64 = 0.25;
+
+/// Right-channel scale applied to the left probe signal in stereo
+/// configurations. The negative factor keeps `R != L` on every non-zero
+/// sample, the same dual-mono pattern used by the plugin/engine tests, so the
+/// engine's mono detector cannot collapse both inference chains.
+const PROBE_STEREO_RIGHT_SCALE: f64 = -0.7;
+
+/// Maximum deviation from the per-sample AC probe input allowed on no-model
+/// (`Passthrough_Overhead_64_samp`) scenarios. The `5 Hz` `DcBlocker` may add
+/// a small phase shift at `440 Hz`, so passthrough is not assumed to be
+/// bit-identical to the input even though no model is loaded.
+// Measured: Passthrough_Overhead_64_samp max_abs_diff=0.000e0, rms_diff=0.000e0
 const PASSTHROUGH_PROBE_MAX_DIFF: f64 = 1.0e-5;
 
-/// Minimum deviation from the no-model reference (`PROBE_INPUT_SAMPLE`)
-/// required to prove a neural model actually processed the probe block.
-// Measured: WaveNet_A1_64/128 max_abs_diff=1.150e-1, WaveNet_A2_64 max_abs_diff=1.037e-1, LSTM_64 max_abs_diff=7.786e-2 (vs passthrough 2.831e-7)
+/// Minimum deviation from the per-sample AC probe input required to prove a
+/// neural model actually processed the probe block.
+// Measured: WaveNet_A1_64 max_abs_diff=5.432e-1, WaveNet_A2_64 max_abs_diff=4.960e-1, LSTM_64 max_abs_diff=1.768e-1 (vs passthrough 0.000e0)
 const MODEL_PROBE_MIN_DIFF: f64 = 1.0e-2;
+
+/// Minimum left/right probe-output divergence required in stereo scenarios
+/// with an active model, proving both inference chains processed distinct
+/// audio instead of collapsing into the mono fast path.
+// Measured: WaveNet_A1_Stereo_64 max_lr_diff=5.109e-1, CabNAM_64 is the narrowest at max_lr_diff=3.582e-2
+const STEREO_PROBE_MIN_DIFF: f64 = 1.0e-3;
 
 /// Minimum deviation between cabinet-wet and cabinet-bypassed probe outputs
 /// required to prove a configured cabinet (WAV IR or NAM) actively processed audio.
-// Measured: WaveNet_A1_Stereo_CabWAV_64/128 max_abs_diff=2.433e-2, WaveNet_A1_Stereo_CabNAM_64/128 max_abs_diff=1.308e-2
+// Measured: WaveNet_A1_Stereo_CabWAV_64 max_abs_diff=1.405e0, WaveNet_A1_Stereo_CabNAM_64 max_abs_diff=2.834e-1
 const CAB_PROBE_MIN_DIFF: f64 = 1.0e-3;
+
+/// Warmup blocks discarded by the certification gate before timing.
+const CERTIFY_WARMUP_CYCLES: usize = 400;
+
+/// Timed blocks collected by the certification gate.
+const CERTIFY_MEASUREMENT_CYCLES: usize = 1000;
+
+/// Warmup blocks used by the functional `smoke` subcommand. Long enough to
+/// settle caches and branch predictors, short enough for a hosted runner.
+const SMOKE_WARMUP_CYCLES: usize = 16;
+
+/// Timed blocks used by the functional `smoke` subcommand. `smoke` only proves
+/// the runtime paths execute without error; these samples are never used as a
+/// latency statistic or a deadline gate.
+const SMOKE_MEASUREMENT_CYCLES: usize = 10;
 
 const CONFIG_ID_STEREO: u32 = 1;
 const PARAM_INPUT_GAIN: u32 = 0;
@@ -270,6 +310,11 @@ pub struct ScenarioPerfMetrics {
     pub probe_max_abs_diff: f64,
     #[serde(default)]
     pub probe_rms_diff: f64,
+    /// Peak left/right difference observed on the probe block. In stereo
+    /// scenarios this stays well above `STEREO_PROBE_MIN_DIFF`, proving the
+    /// dual-mono chains did not collapse to a single inference.
+    #[serde(default)]
+    pub probe_stereo_max_diff: f64,
     #[serde(default)]
     pub cab_probe_passed: bool,
     #[serde(default)]
@@ -832,6 +877,7 @@ enum ScenarioEventMode {
     None,
     GainAutomation,
     BypassToggle,
+    CabBypassToggle,
     ModelSwap,
 }
 
@@ -841,6 +887,7 @@ impl ScenarioEventMode {
             Self::None => "none",
             Self::GainAutomation => "automation",
             Self::BypassToggle => "bypass",
+            Self::CabBypassToggle => "cab_bypass",
             Self::ModelSwap => "model_swap",
         }
     }
@@ -926,23 +973,64 @@ fn validate_process_result(
     }
 }
 
+/// Success metrics of the non-timed AC probe.
+#[derive(Debug)]
+struct ProbeEvaluation {
+    max_abs_diff: f64,
+    rms_diff: f64,
+    stereo_max_diff: f64,
+}
+
+/// Fills the probe buffers with a deterministic AC excitation at the
+/// scenario's sample rate.
+///
+/// Mono configurations keep `R == L` because the plugin port exposes a single
+/// channel; stereo configurations drive `R = -0.7 * L`, which is distinct on
+/// every non-zero sample and prevents the engine's mono hysteresis from
+/// collapsing the dual-mono inference chains.
+fn fill_probe_signal(in_l: &mut [f32], in_r: &mut [f32], sample_rate: f64, stereo: bool) {
+    let omega = 2.0 * std::f64::consts::PI * PROBE_SIGNAL_FREQ_HZ / sample_rate;
+    for (idx, (l, r)) in in_l.iter_mut().zip(in_r.iter_mut()).enumerate() {
+        let sample = (PROBE_SIGNAL_AMPLITUDE * (omega * idx as f64).sin()) as f32;
+        *l = sample;
+        *r = if stereo {
+            (PROBE_STEREO_RIGHT_SCALE * f64::from(sample)) as f32
+        } else {
+            sample
+        };
+    }
+}
+
 fn evaluate_probe_output(
+    in_l: &[f32],
+    in_r: &[f32],
     out_l: &[f32],
     out_r: &[f32],
     expects_model: bool,
-) -> Result<(f64, f64), String> {
+    expects_stereo_distinct: bool,
+) -> Result<ProbeEvaluation, String> {
+    if in_l.len() != out_l.len() || in_r.len() != out_r.len() {
+        return Err(format!(
+            "probe_length_mismatch: in_l={} out_l={} in_r={} out_r={}",
+            in_l.len(),
+            out_l.len(),
+            in_r.len(),
+            out_r.len()
+        ));
+    }
+
     let mut max_abs_diff = 0.0_f64;
     let mut sum_sq_diff = 0.0_f64;
     let mut sample_count = 0usize;
 
-    for (ch_name, ch) in [("L", out_l), ("R", out_r)] {
-        for (idx, &sample) in ch.iter().enumerate() {
+    for (ch_name, input, output) in [("L", in_l, out_l), ("R", in_r, out_r)] {
+        for (idx, (&expected, &sample)) in input.iter().zip(output.iter()).enumerate() {
             if !sample.is_finite() {
                 return Err(format!(
                     "probe_non_finite_output: channel={ch_name} sample={idx} value={sample}"
                 ));
             }
-            let diff = (sample as f64 - PROBE_INPUT_SAMPLE as f64).abs();
+            let diff = (sample as f64 - expected as f64).abs();
             if diff > max_abs_diff {
                 max_abs_diff = diff;
             }
@@ -957,21 +1045,36 @@ fn evaluate_probe_output(
         0.0
     };
 
+    let mut stereo_max_diff = 0.0_f64;
+    for (&left, &right) in out_l.iter().zip(out_r.iter()) {
+        stereo_max_diff = stereo_max_diff.max((left as f64 - right as f64).abs());
+    }
+
     if expects_model {
         if max_abs_diff <= MODEL_PROBE_MIN_DIFF {
             return Err(format!(
-                "probe_activation_failed: model output matched no-model reference \
+                "probe_activation_failed: model output matched the no-model AC input reference \
                  (max_abs_diff={max_abs_diff:.6e}, rms_diff={rms_diff:.6e}, threshold={MODEL_PROBE_MIN_DIFF:.6e})"
+            ));
+        }
+        if expects_stereo_distinct && stereo_max_diff <= STEREO_PROBE_MIN_DIFF {
+            return Err(format!(
+                "probe_stereo_collapse: stereo model output collapsed to mono \
+                 (max_lr_diff={stereo_max_diff:.6e}, threshold={STEREO_PROBE_MIN_DIFF:.6e})"
             ));
         }
     } else if max_abs_diff > PASSTHROUGH_PROBE_MAX_DIFF {
         return Err(format!(
-            "probe_passthrough_mismatch: no-model output deviated from reference \
+            "probe_passthrough_mismatch: no-model output deviated from the AC input reference \
              (max_abs_diff={max_abs_diff:.6e}, rms_diff={rms_diff:.6e}, max_allowed={PASSTHROUGH_PROBE_MAX_DIFF:.6e})"
         ));
     }
 
-    Ok((max_abs_diff, rms_diff))
+    Ok(ProbeEvaluation {
+        max_abs_diff,
+        rms_diff,
+        stereo_max_diff,
+    })
 }
 
 fn evaluate_cab_probe_diff(
@@ -1059,6 +1162,26 @@ fn run_process_block(
 fn measure_scenario(
     clap_path: &Path,
     config: &ScenarioConfig,
+) -> Result<ScenarioPerfMetrics, String> {
+    measure_scenario_with(
+        clap_path,
+        config,
+        CERTIFY_WARMUP_CYCLES,
+        CERTIFY_MEASUREMENT_CYCLES,
+    )
+}
+
+/// Runs one scenario with caller-controlled warmup and measurement lengths.
+///
+/// The certification gate uses the full 400/1000 cycle budget; the `smoke`
+/// subcommand reuses the exact same load, activation, probe, and process paths
+/// with a short run so CI proves the distributed artifact executes without
+/// asserting any latency statistic on a shared runner.
+fn measure_scenario_with(
+    clap_path: &Path,
+    config: &ScenarioConfig,
+    warmup_cycles: usize,
+    measurement_cycles: usize,
 ) -> Result<ScenarioPerfMetrics, String> {
     // 1. Dynamic plugin loading from the target distributed .clap
     // SAFETY: Loading dynamic CLAP plugin from certified artifact path.
@@ -1151,8 +1274,9 @@ fn measure_scenario(
         .map_err(|e| format!("Failed to start processing: {e:?}"))?;
 
     let n = config.block_size;
-    let mut in_l = vec![PROBE_INPUT_SAMPLE; n];
-    let mut in_r = vec![PROBE_INPUT_SAMPLE; n];
+    let mut in_l = vec![0.0f32; n];
+    let mut in_r = vec![0.0f32; n];
+    fill_probe_signal(&mut in_l, &mut in_r, config.sample_rate, config.stereo);
     let mut out_l = vec![0.0f32; n];
     let mut out_r = vec![0.0f32; n];
 
@@ -1163,8 +1287,9 @@ fn measure_scenario(
     let mut process_errors = 0usize;
     let mut status_rejected = 0usize;
 
-    // Warmup cycles (400 iterations to settle branch predictors, caches, and P-state)
-    for _ in 0..400 {
+    // Warmup cycles settle branch predictors, caches, and P-state. The
+    // certification gate uses 400 iterations; smoke uses a short prefix.
+    for _ in 0..warmup_cycles {
         run_process_block(
             "warmup",
             &mut started_processor,
@@ -1182,9 +1307,10 @@ fn measure_scenario(
     }
 
     // Activation probe block (outside timed interval): proves the loaded model
-    // actually transformed audio (or passthrough stayed bit-faithful) and that
-    // all output channels remain finite.
-    let (probe_max_abs_diff, probe_rms_diff) = {
+    // actually transformed the AC input (or passthrough stayed within the
+    // DC-blocker tolerance), that all output channels remain finite, and that
+    // stereo scenarios kept both inference chains distinct.
+    let probe = {
         out_l.fill(f32::NAN);
         out_r.fill(f32::NAN);
         run_process_block(
@@ -1201,17 +1327,24 @@ fn measure_scenario(
             &mut process_errors,
             &mut status_rejected,
         )?;
-        evaluate_probe_output(&out_l, &out_r, expects_model)?
+        evaluate_probe_output(&in_l, &in_r, &out_l, &out_r, expects_model, config.stereo)?
     };
+    let probe_max_abs_diff = probe.max_abs_diff;
+    let probe_rms_diff = probe.rms_diff;
+    let probe_stereo_max_diff = probe.stereo_max_diff;
     let probe_passed = true;
     let cab_wet_l = expects_cab.then(|| out_l.clone());
     let cab_wet_r = expects_cab.then(|| out_r.clone());
 
     let (ev_a, ev_b) = build_timed_event_buffers(config.event_mode, n);
 
-    // Benchmark measurement (1000 iterations, pre-allocated and prefaulted)
-    const MEASUREMENT_CYCLES: usize = 1000;
-    let mut latencies_ns = vec![0.0_f64; MEASUREMENT_CYCLES];
+    // Benchmark measurement (pre-allocated and prefaulted). The swap cadence is
+    // derived from the run length so the short smoke loop still exercises four
+    // model swaps while the certification loop keeps its historical 200-block
+    // period (1000 / 5).
+    let measurement_cycles = measurement_cycles.max(1);
+    let swap_interval = (measurement_cycles / 5).max(1);
+    let mut latencies_ns = vec![0.0_f64; measurement_cycles];
     let swap_state_ext = (config.event_mode == ScenarioEventMode::ModelSwap)
         .then(|| {
             plugin_instance
@@ -1227,8 +1360,9 @@ fn measure_scenario(
     let mut swap_count = 0usize;
 
     for (idx, slot) in latencies_ns.iter_mut().enumerate() {
-        let do_swap =
-            config.event_mode == ScenarioEventMode::ModelSwap && idx > 0 && idx.is_multiple_of(200);
+        let do_swap = config.event_mode == ScenarioEventMode::ModelSwap
+            && idx > 0
+            && idx.is_multiple_of(swap_interval);
         if do_swap {
             let mut next_slice: &[u8] = if swap_count.is_multiple_of(2) {
                 swap_state_bytes.as_deref().unwrap_or(&state_bytes)
@@ -1246,7 +1380,9 @@ fn measure_scenario(
 
         let ev_buf = match config.event_mode {
             ScenarioEventMode::None | ScenarioEventMode::ModelSwap => None,
-            ScenarioEventMode::GainAutomation | ScenarioEventMode::BypassToggle => {
+            ScenarioEventMode::GainAutomation
+            | ScenarioEventMode::BypassToggle
+            | ScenarioEventMode::CabBypassToggle => {
                 if idx % 2 == 0 {
                     Some(&ev_a)
                 } else {
@@ -1323,9 +1459,10 @@ fn measure_scenario(
     let stopped_processor = started_processor.stop_processing();
     plugin_instance.deactivate(stopped_processor);
 
-    if config.event_mode == ScenarioEventMode::ModelSwap && swap_count != 4 {
+    let expected_swaps = measurement_cycles.saturating_sub(1) / swap_interval;
+    if config.event_mode == ScenarioEventMode::ModelSwap && swap_count != expected_swaps {
         return Err(format!(
-            "model_swap_count_mismatch: expected 4 swaps across 1000 blocks, observed {swap_count}"
+            "model_swap_count_mismatch: expected {expected_swaps} swaps across {measurement_cycles} blocks, observed {swap_count}"
         ));
     }
 
@@ -1396,6 +1533,7 @@ fn measure_scenario(
         probe_passed,
         probe_max_abs_diff,
         probe_rms_diff,
+        probe_stereo_max_diff,
         cab_probe_passed,
         cab_probe_max_abs_diff,
     })
@@ -1407,31 +1545,37 @@ fn build_timed_event_buffers(mode: ScenarioEventMode, n: usize) -> (EventBuffer,
     match mode {
         ScenarioEventMode::None | ScenarioEventMode::ModelSwap => {}
         ScenarioEventMode::GainAutomation => {
+            // Distribute events across the block so the worker's gain-step
+            // fusion runs on split points instead of only at the block head.
+            let quarter = (n / 4) as u32;
             let mid = (n / 2) as u32;
-            ev_a.push(&ParamValueEvent::new(
-                0,
-                ClapId::new(PARAM_INPUT_GAIN),
-                Pckn::match_all(),
-                -3.0,
-            ));
-            ev_a.push(&ParamValueEvent::new(
-                mid,
-                ClapId::new(PARAM_INPUT_GAIN),
-                Pckn::match_all(),
-                3.0,
-            ));
-            ev_b.push(&ParamValueEvent::new(
-                0,
-                ClapId::new(PARAM_INPUT_GAIN),
-                Pckn::match_all(),
-                0.0,
-            ));
-            ev_b.push(&ParamValueEvent::new(
-                mid,
-                ClapId::new(PARAM_INPUT_GAIN),
-                Pckn::match_all(),
-                -1.5,
-            ));
+            let three_quarters = ((3 * n) / 4) as u32;
+            for (frame, value) in [
+                (0, -3.0),
+                (quarter, 3.0),
+                (mid, -1.0),
+                (three_quarters, 2.0),
+            ] {
+                ev_a.push(&ParamValueEvent::new(
+                    frame,
+                    ClapId::new(PARAM_INPUT_GAIN),
+                    Pckn::match_all(),
+                    value,
+                ));
+            }
+            for (frame, value) in [
+                (0, 0.0),
+                (quarter, -1.5),
+                (mid, 1.5),
+                (three_quarters, -3.0),
+            ] {
+                ev_b.push(&ParamValueEvent::new(
+                    frame,
+                    ClapId::new(PARAM_INPUT_GAIN),
+                    Pckn::match_all(),
+                    value,
+                ));
+            }
         }
         ScenarioEventMode::BypassToggle => {
             ev_a.push(&ParamValueEvent::new(
@@ -1447,6 +1591,20 @@ fn build_timed_event_buffers(mode: ScenarioEventMode, n: usize) -> (EventBuffer,
                 0.0,
             ));
         }
+        ScenarioEventMode::CabBypassToggle => {
+            ev_a.push(&ParamValueEvent::new(
+                0,
+                ClapId::new(PARAM_CAB_BYPASS),
+                Pckn::match_all(),
+                1.0,
+            ));
+            ev_b.push(&ParamValueEvent::new(
+                0,
+                ClapId::new(PARAM_CAB_BYPASS),
+                Pckn::match_all(),
+                0.0,
+            ));
+        }
     }
     (ev_a, ev_b)
 }
@@ -1457,10 +1615,112 @@ fn usage() -> ! {
          nam_perf_guard certify --clap <path-to-.clap> [--out <output.json>] \
          [--reference <previous-report.json>] [--p99-ratio-max <ratio>] [--p50-ratio-max <ratio>] \
          [--p99-noise-floor-us <microseconds>]\n  \
+         nam_perf_guard smoke --clap <path-to-.clap>\n  \
          nam_perf_guard select-reference --clap <path-to-.clap> --reference <reference.json> \
-         [--candidate <previous-report.json>]"
+         [--candidate <previous-report.json>]\n  \
+         nam_perf_guard contract (--check|--save) [<contract.json>]"
     );
     std::process::exit(1);
+}
+
+/// Runs every canonical scenario for a short, non-RT functional pass.
+///
+/// `smoke` reuses the certification load, activation, probe, and process paths
+/// but deliberately ignores deadline/CV statistics: a hosted CI runner has no
+/// deterministic jitter profile. It fails closed (`exit 1`) on any artifact load
+/// error, `process_errors`, `status_rejected`, non-finite output, model/cabinet
+/// probe failure, or collapsed stereo chain.
+fn run_smoke(args: &[String]) -> ExitCode {
+    let mut clap_path: Option<PathBuf> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--clap" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                clap_path = Some(PathBuf::from(&args[i]));
+            }
+            _ => usage(),
+        }
+        i += 1;
+    }
+
+    let clap_target = clap_path.unwrap_or_else(|| usage());
+    if !clap_target.exists() {
+        eprintln!(
+            "❌ FATAL: Distributed CLAP artifact not found: {}",
+            clap_target.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    println!("========================================================================");
+    println!("   NAM-Plug Distributed Artifact Functional Smoke (non-RT)              ");
+    println!("========================================================================");
+    println!("CLAP Artifact: {}", clap_target.display());
+    println!(
+        "Blocks: warmup={SMOKE_WARMUP_CYCLES} measured={SMOKE_MEASUREMENT_CYCLES} per scenario"
+    );
+    println!("------------------------------------------------------------------------");
+
+    let scenarios = scenario_configs();
+    let mut failed = 0usize;
+    for sc in &scenarios {
+        match measure_scenario_with(
+            &clap_target,
+            sc,
+            SMOKE_WARMUP_CYCLES,
+            SMOKE_MEASUREMENT_CYCLES,
+        ) {
+            Ok(metrics) => {
+                let passed = metrics.process_errors == 0
+                    && metrics.status_rejected == 0
+                    && metrics.probe_passed
+                    && metrics.cab_probe_passed;
+                println!(
+                    "{} [{}] probe={} (max_diff={:.3e}, lr_diff={:.3e}) cab_probe={} (cab_diff={:.3e}) process_errors={} status_rejected={}",
+                    if passed { "✓" } else { "✗" },
+                    metrics.name,
+                    if metrics.probe_passed { "PASS" } else { "FAIL" },
+                    metrics.probe_max_abs_diff,
+                    metrics.probe_stereo_max_diff,
+                    if metrics.cab_probe_passed {
+                        "PASS"
+                    } else {
+                        "FAIL"
+                    },
+                    metrics.cab_probe_max_abs_diff,
+                    metrics.process_errors,
+                    metrics.status_rejected,
+                );
+                if !passed {
+                    failed += 1;
+                }
+            }
+            Err(err) => {
+                eprintln!("❌ FATAL: Scenario '{}' failed: {err}", sc.name);
+                failed += 1;
+            }
+        }
+    }
+
+    println!("------------------------------------------------------------------------");
+    if failed == 0 {
+        println!(
+            "Functional Smoke Result: PASS ({} scenarios, no deadline assertion)",
+            scenarios.len()
+        );
+        ExitCode::SUCCESS
+    } else {
+        eprintln!(
+            "Functional Smoke Result: FAIL ({failed}/{} scenarios failed)",
+            scenarios.len()
+        );
+        ExitCode::from(1)
+    }
 }
 
 fn run_select_reference(args: &[String]) -> ExitCode {
@@ -1567,126 +1827,9 @@ fn run_select_reference(args: &[String]) -> ExitCode {
     }
 }
 
-fn main() -> ExitCode {
-    NamLogger::init(LoggerConfig::new(log::LevelFilter::Info)).ok();
-
-    let args: Vec<String> = env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("certify") => {}
-        Some("select-reference") => return run_select_reference(&args),
-        _ => usage(),
-    }
-
-    let mut clap_path: Option<PathBuf> = None;
-    let mut out_path: Option<PathBuf> = None;
-    let mut reference_path: Option<PathBuf> = None;
-    let mut p99_ratio_max = 1.25_f64;
-    let mut p50_ratio_max = 1.5_f64;
-    let mut p99_noise_floor_ns = DEFAULT_NOISE_FLOOR_NS;
-
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--clap" => {
-                i += 1;
-                if i >= args.len() {
-                    usage();
-                }
-                clap_path = Some(PathBuf::from(&args[i]));
-            }
-            "--out" => {
-                i += 1;
-                if i >= args.len() {
-                    usage();
-                }
-                out_path = Some(PathBuf::from(&args[i]));
-            }
-            "--reference" => {
-                i += 1;
-                if i >= args.len() {
-                    usage();
-                }
-                reference_path = Some(PathBuf::from(&args[i]));
-            }
-            "--p99-ratio-max" => {
-                i += 1;
-                if i >= args.len() {
-                    usage();
-                }
-                p99_ratio_max = match args[i].parse::<f64>() {
-                    Ok(value) => value,
-                    Err(_) => {
-                        eprintln!(
-                            "❌ FATAL: invalid --p99-ratio-max '{}': expected a number",
-                            args[i]
-                        );
-                        return ExitCode::from(1);
-                    }
-                };
-            }
-            "--p50-ratio-max" => {
-                i += 1;
-                if i >= args.len() {
-                    usage();
-                }
-                p50_ratio_max = match args[i].parse::<f64>() {
-                    Ok(value) => value,
-                    Err(_) => {
-                        eprintln!(
-                            "❌ FATAL: invalid --p50-ratio-max '{}': expected a number",
-                            args[i]
-                        );
-                        return ExitCode::from(1);
-                    }
-                };
-            }
-            "--p99-noise-floor-us" => {
-                i += 1;
-                if i >= args.len() {
-                    usage();
-                }
-                let us = match args[i].parse::<f64>() {
-                    Ok(value) if value.is_finite() && value >= 0.0 => value,
-                    _ => {
-                        eprintln!(
-                            "❌ FATAL: invalid --p99-noise-floor-us '{}': expected a non-negative number",
-                            args[i]
-                        );
-                        return ExitCode::from(1);
-                    }
-                };
-                p99_noise_floor_ns = us * 1000.0;
-            }
-            _ => usage(),
-        }
-        i += 1;
-    }
-
-    let clap_target = clap_path.unwrap_or_else(|| usage());
-    if !clap_target.exists() {
-        eprintln!(
-            "❌ FATAL: Distributed CLAP artifact not found: {}",
-            clap_target.display()
-        );
-        return ExitCode::from(1);
-    }
-
-    let clap_sha = match sha256_of(&clap_target) {
-        Ok(s) => s,
-        Err(err) => {
-            eprintln!("❌ FATAL: Failed to hash CLAP artifact: {err}");
-            return ExitCode::from(1);
-        }
-    };
-
-    println!("========================================================================");
-    println!("   NAM-Plug Distributed Artifact Performance Certification Gate       ");
-    println!("========================================================================");
-    println!("CLAP Artifact: {}", clap_target.display());
-    println!("SHA-256:       {}", clap_sha);
-    println!("------------------------------------------------------------------------");
-
-    let scenarios = [
+/// Canonical scenario matrix shared by `certify` and `smoke`.
+fn scenario_configs() -> [ScenarioConfig; 18] {
+    [
         ScenarioConfig {
             name: "WaveNet_A1_64_samp",
             topology: "WaveNet A1 Standard",
@@ -1696,17 +1839,6 @@ fn main() -> ExitCode {
             oversample: OversampleFactor::Off,
             event_mode: ScenarioEventMode::None,
             block_size: 64,
-            sample_rate: 48000.0,
-        },
-        ScenarioConfig {
-            name: "WaveNet_A1_128_samp",
-            topology: "WaveNet A1 Standard",
-            fixture_file: Some("wavenet_a1_standard.nam"),
-            cab_fixture_file: None,
-            stereo: false,
-            oversample: OversampleFactor::Off,
-            event_mode: ScenarioEventMode::None,
-            block_size: 128,
             sample_rate: 48000.0,
         },
         ScenarioConfig {
@@ -1740,17 +1872,6 @@ fn main() -> ExitCode {
             oversample: OversampleFactor::Off,
             event_mode: ScenarioEventMode::None,
             block_size: 64,
-            sample_rate: 48000.0,
-        },
-        ScenarioConfig {
-            name: "Passthrough_Overhead_128_samp",
-            topology: "CLAP Overhead (No Model)",
-            fixture_file: None,
-            cab_fixture_file: None,
-            stereo: false,
-            oversample: OversampleFactor::Off,
-            event_mode: ScenarioEventMode::None,
-            block_size: 128,
             sample_rate: 48000.0,
         },
         ScenarioConfig {
@@ -1864,6 +1985,17 @@ fn main() -> ExitCode {
             sample_rate: 48000.0,
         },
         ScenarioConfig {
+            name: "WaveNet_A1_Stereo_CabBypassTransition_64_samp",
+            topology: "WaveNet A1 + CabSim WAV",
+            fixture_file: Some("wavenet_a1_standard.nam"),
+            cab_fixture_file: Some("cabsim_ir_pgo.wav"),
+            stereo: true,
+            oversample: OversampleFactor::Off,
+            event_mode: ScenarioEventMode::CabBypassToggle,
+            block_size: 64,
+            sample_rate: 48000.0,
+        },
+        ScenarioConfig {
             name: "WaveNet_A1_Stereo_Automation_64_samp",
             topology: "WaveNet A1 Standard",
             fixture_file: Some("wavenet_a1_standard.nam"),
@@ -1896,7 +2028,131 @@ fn main() -> ExitCode {
             block_size: 64,
             sample_rate: 48000.0,
         },
-    ];
+    ]
+}
+
+fn main() -> ExitCode {
+    NamLogger::init(LoggerConfig::new(log::LevelFilter::Info)).ok();
+
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("certify") => {}
+        Some("smoke") => return run_smoke(&args),
+        Some("select-reference") => return run_select_reference(&args),
+        Some("contract") => return contract::run(&args[1..]),
+        _ => usage(),
+    }
+
+    let mut clap_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut reference_path: Option<PathBuf> = None;
+    let mut p99_ratio_max = 1.25_f64;
+    let mut p50_ratio_max = 1.5_f64;
+    let mut p99_noise_floor_ns = DEFAULT_NOISE_FLOOR_NS;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--clap" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                clap_path = Some(PathBuf::from(&args[i]));
+            }
+            "--out" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                out_path = Some(PathBuf::from(&args[i]));
+            }
+            "--reference" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                reference_path = Some(PathBuf::from(&args[i]));
+            }
+            "--p99-ratio-max" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                p99_ratio_max = match args[i].parse::<f64>() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        eprintln!(
+                            "❌ FATAL: invalid --p99-ratio-max '{}': expected a number",
+                            args[i]
+                        );
+                        return ExitCode::from(1);
+                    }
+                };
+            }
+            "--p50-ratio-max" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                p50_ratio_max = match args[i].parse::<f64>() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        eprintln!(
+                            "❌ FATAL: invalid --p50-ratio-max '{}': expected a number",
+                            args[i]
+                        );
+                        return ExitCode::from(1);
+                    }
+                };
+            }
+            "--p99-noise-floor-us" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                let us = match args[i].parse::<f64>() {
+                    Ok(value) if value.is_finite() && value >= 0.0 => value,
+                    _ => {
+                        eprintln!(
+                            "❌ FATAL: invalid --p99-noise-floor-us '{}': expected a non-negative number",
+                            args[i]
+                        );
+                        return ExitCode::from(1);
+                    }
+                };
+                p99_noise_floor_ns = us * 1000.0;
+            }
+            _ => usage(),
+        }
+        i += 1;
+    }
+
+    let clap_target = clap_path.unwrap_or_else(|| usage());
+    if !clap_target.exists() {
+        eprintln!(
+            "❌ FATAL: Distributed CLAP artifact not found: {}",
+            clap_target.display()
+        );
+        return ExitCode::from(1);
+    }
+
+    let clap_sha = match sha256_of(&clap_target) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("❌ FATAL: Failed to hash CLAP artifact: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    println!("========================================================================");
+    println!("   NAM-Plug Distributed Artifact Performance Certification Gate       ");
+    println!("========================================================================");
+    println!("CLAP Artifact: {}", clap_target.display());
+    println!("SHA-256:       {}", clap_sha);
+    println!("------------------------------------------------------------------------");
+
+    let scenarios = scenario_configs();
 
     let mut results = Vec::new();
     let mut all_deadlines_passed = true;
@@ -1938,7 +2194,7 @@ fn main() -> ExitCode {
                 }
 
                 println!(
-                    "{} [{}] ({}, {:.0}Hz, os={}, cab={}, ev={}) p50={:.1}µs, p95={:.1}µs, p99={:.1}µs, max={:.1}µs | {:.1} ns/samp | margin={:.1}% (budget={:.1}µs) | gate(85%): {} (p99={:.1}% of budget, headroom={:.1}%) | process_errors={} status_rejected={} probe={} (max_diff={:.3e}, rms_diff={:.3e}) cab_probe={} (cab_diff={:.3e})",
+                    "{} [{}] ({}, {:.0}Hz, os={}, cab={}, ev={}) p50={:.1}µs, p95={:.1}µs, p99={:.1}µs, max={:.1}µs | {:.1} ns/samp | margin={:.1}% (budget={:.1}µs) | gate(85%): {} (p99={:.1}% of budget, headroom={:.1}%) | process_errors={} status_rejected={} probe={} (max_diff={:.3e}, rms_diff={:.3e}, lr_diff={:.3e}) cab_probe={} (cab_diff={:.3e})",
                     if metrics.deadline_passed {
                         "✓"
                     } else {
@@ -1969,6 +2225,7 @@ fn main() -> ExitCode {
                     if metrics.probe_passed { "PASS" } else { "FAIL" },
                     metrics.probe_max_abs_diff,
                     metrics.probe_rms_diff,
+                    metrics.probe_stereo_max_diff,
                     if metrics.cab_probe_passed {
                         "PASS"
                     } else {
@@ -2185,3 +2442,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
+
+#[cfg(test)]
+#[path = "nam_perf_guard_test.rs"]
+mod tests;

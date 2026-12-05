@@ -141,6 +141,8 @@ In addition to core DSP benchmarks, the distributed release artifact (`~/.clap/n
 > **What This Means In Your DAW:**
 > Even under worst-case p99 spikes with a heavy WaveNet A1 amplifier model, NAM-Plug consumes less than **8.4%** of a 64-sample buffer deadline ($1.33\text{ ms}$ at 48 kHz). The CLAP plugin wrapper overhead is only **2.3 µs**, leaving over **90% of your CPU budget** free for synths, mixing consoles, and complex FX chains.
 
+**Functional CI smoke:** the hosted `long.yml` workflow builds the distributed `target/dist/nam_plug.clap` and then runs `nam_perf_guard smoke --clap target/dist/nam_plug.clap` alongside `cargo bench --bench clap_bench -- --test`. `smoke` loads the shipped artifact and exercises every canonical scenario with short warmup/measurement windows, failing closed on load/process/probe errors while making **no** latency or deadline assertion (those remain operator-only on an isolated core).
+
 ---
 
 ## 🎛️ Beginner's Guide & DAW Workflow

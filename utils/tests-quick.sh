@@ -38,7 +38,7 @@ else
   rm -f "${CUR_LOG%.log}-fail.log"
 fi
 emit "$(awk '/test result: / { p+=$4; f+=$6; i+=$8 } END { printf "PHASE: tests-summary passed=%d failed=%d ignored=%d", p, f, i }' "$CUR_LOG")"
-# Measured: x86=559 passed (local, engine 7de6fe1); aarch64=527 expected (526 + split); threshold=400
+# Measured: x86=566 passed (local, 2026-12-04); aarch64=533 expected (532 + split); threshold=400
 [ "$rc_tests" -eq 0 ] && assert_ran_tests "$CUR_LOG" 400 || { FAILS+=(tests); emit "PHASE: tests FAIL rc=$rc_tests log=$CUR_LOG"; PHASE_NAME=heap-audit; gap "blocked_by_tests"; finish || exit 1; exit 1; }
 emit "PHASE: tests PASS log=$CUR_LOG"
 

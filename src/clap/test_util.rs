@@ -11,7 +11,7 @@
 use crate::clap::NamClapPlugin;
 use clack_extensions::state::PluginState;
 use clack_host::prelude::*;
-use neural_amp_modeler_rs::common::params::ProcessingParams;
+use neural_amp_modeler_rs::common::params::{ProcessingParams, RtProcessingParams};
 use neural_amp_modeler_rs::dsp::pipeline::test_util::infra::{TrackingGuard, get_alloc_count};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -273,7 +273,11 @@ pub fn drain_async_model_loading<H: HostHandlers>(
     }
 }
 
-// ── State loading ──
+pub fn bench_drain_async_model_loading<H: HostHandlers>(instance: &mut PluginInstance<H>) {
+    let shared_ptr = extract_shared(instance);
+    // SAFETY: `shared_ptr` points into the live instance, which remains borrowed and unmoved until draining completes.
+    drain_async_model_loading(instance, unsafe { &*shared_ptr });
+}
 
 /// Gets the `PluginState` extension and loads `params` (serialized as JSON).
 pub fn get_state_ext(
@@ -467,7 +471,7 @@ impl MonoTestBuffers {
     }
 }
 
-// ── F10 Copy & Meter Benchmark Helpers ──
+// ── Benchmark Helpers ──
 
 pub fn bench_copy_output_current(
     out_l: &mut Option<&mut [f32]>,
@@ -489,42 +493,27 @@ pub fn bench_copy_output_current(
     )
 }
 
-pub fn bench_copy_output_two_pass_ref(
-    out_l: &mut Option<&mut [f32]>,
-    out_r: &mut Option<&mut [f32]>,
-    buf_out_l: &[f32],
-    buf_out_r: &[f32],
-    n_out: usize,
-    output_offset: usize,
-    process_mono: bool,
-) -> (f32, f32, f32, f32) {
-    crate::clap::processor::audio_loop::copy_output_from_sub_block_two_pass_ref(
-        out_l,
-        out_r,
-        buf_out_l,
-        buf_out_r,
-        n_out,
-        output_offset,
-        process_mono,
-    )
-}
-
-pub fn bench_copy_output_fused_scalar(
-    out_l: &mut Option<&mut [f32]>,
-    out_r: &mut Option<&mut [f32]>,
-    buf_out_l: &[f32],
-    buf_out_r: &[f32],
-    n_out: usize,
-    output_offset: usize,
-    process_mono: bool,
-) -> (f32, f32, f32, f32) {
-    crate::clap::processor::audio_loop::copy_output_from_sub_block_fused_scalar(
-        out_l,
-        out_r,
-        buf_out_l,
-        buf_out_r,
-        n_out,
-        output_offset,
-        process_mono,
-    )
+pub fn bench_queue_coalesced_params<H: HostHandlers>(
+    instance: &mut PluginInstance<H>,
+    snapshots: &[RtProcessingParams],
+) -> (usize, u64) {
+    let raw_ptr = instance.plugin_handle().as_raw_ptr();
+    // SAFETY: `raw_ptr` belongs to the live instance; the wrapper executes this closure synchronously while the instance is borrowed.
+    let result = unsafe {
+        clack_plugin::extensions::wrapper::PluginWrapper::<NamClapPlugin>::handle(
+            raw_ptr,
+            |wrapper| {
+                let mut producer = wrapper.main_thread().cmd_producer.borrow_mut();
+                let mut batches = 0;
+                for snapshot in snapshots {
+                    batches += usize::from(producer.push_params(*snapshot));
+                }
+                let sequence = producer
+                    .force_flush()
+                    .expect("Failed to flush SPSC parameter batch");
+                Ok((batches, sequence))
+            },
+        )
+    };
+    result.expect("Failed to get plugin wrapper")
 }

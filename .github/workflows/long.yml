@@ -86,6 +86,14 @@ jobs:
         # `rt-heap` are reserved for the operator's isolated host; `gui` spawns
         # its own `xvfb-run` per test.
         run: ./utils/tests-long.sh --artifact --only 'catch-all,artifact,gui,heap-audit'
+      - name: Benchmark & perf-guard smoke (functional, non-RT)
+        # Functional only: proves every clap_bench preflight and the distributed
+        # artifact load/probe paths execute. No deadline/CV assertion is made on
+        # a shared hosted runner; timing certification stays operator-only.
+        run: |
+          cargo bench --locked --features testing --bench clap_bench -- --test
+          cargo build --locked --release --features testing --bin nam_perf_guard
+          ./target/release/nam_perf_guard smoke --clap target/dist/nam_plug.clap
       - name: Write evidence manifest
         if: always()
         run: |

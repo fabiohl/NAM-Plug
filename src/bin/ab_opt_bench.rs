@@ -446,6 +446,49 @@ impl Stats {
 
 // ── Workload runner ─────────────────────────────────────────────────────────
 
+/// Minimum left/right output divergence required by the dual-mono preflight to
+/// prove the measured workload did not collapse into a single inference chain.
+// Measured: wavenet_a1 max_lr_diff=3.605e-1, wavenet_a2 max_lr_diff=5.654e-1, lstm max_lr_diff=1.095e-1
+const AB_OPT_STEREO_MIN_DIFF: f32 = 1.0e-3;
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pre-allocated CLAP host buffers shared by the warmup, dual-mono preflight, and measured loops"
+)]
+fn process_ab_block(
+    processor: &mut StartedPluginAudioProcessor<test_util::TestHost>,
+    in_l: &mut [f32],
+    in_r: &mut [f32],
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+    input_ports: &mut AudioPorts,
+    output_ports: &mut AudioPorts,
+    output_events_buffer: &mut EventBuffer,
+) {
+    let input_events = InputEvents::empty();
+    let mut output_events = OutputEvents::from_buffer(output_events_buffer);
+    let mut input_channels = [in_l, in_r];
+    let input_audio = input_ports.with_input_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_input_only(
+            input_channels.iter_mut().map(InputChannel::variable),
+        ),
+    }]);
+    let output_channels = [out_l, out_r];
+    let mut output_audio = output_ports.with_output_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_output_only(output_channels.into_iter()),
+    }]);
+    let _ = processor.process(
+        &input_audio,
+        &mut output_audio,
+        &input_events,
+        &mut output_events,
+        None,
+        None,
+    );
+}
+
 fn run_measured_clap(
     model_path: &Path,
     sample_rate: f64,
@@ -493,6 +536,9 @@ fn run_measured_clap(
         .take(ring_blocks * n)
         .map(|s| s * 0.125)
         .collect();
+    // A distinct right channel keeps the engine's mono detector from collapsing
+    // dual-mono inference into a single chain during the A/B ceremony.
+    let stress_ring_r: Vec<f32> = stress_ring.iter().map(|s| -0.7 * s).collect();
 
     let mut in_l = vec![0.0f32; n];
     let mut in_r = vec![0.0f32; n];
@@ -506,31 +552,50 @@ fn run_measured_clap(
     for idx in 0..warmup_blocks {
         let start = (idx as usize % ring_blocks) * n;
         in_l.copy_from_slice(&stress_ring[start..start + n]);
-        in_r.copy_from_slice(&stress_ring[start..start + n]);
-        let input_events = InputEvents::empty();
-        let mut output_events = OutputEvents::from_buffer(&mut output_events_buffer);
-        let mut input_channels = [in_l.as_mut_slice(), in_r.as_mut_slice()];
-        let input_audio = input_ports.with_input_buffers([AudioPortBuffer {
-            latency: 0,
-            channels: AudioPortBufferType::f32_input_only(
-                input_channels.iter_mut().map(InputChannel::variable),
-            ),
-        }]);
-        let output_channels = [out_l.as_mut_slice(), out_r.as_mut_slice()];
-        let mut output_audio = output_ports.with_output_buffers([AudioPortBuffer {
-            latency: 0,
-            channels: AudioPortBufferType::f32_output_only(output_channels.into_iter()),
-        }]);
-
-        let _ = started_processor.process(
-            &input_audio,
-            &mut output_audio,
-            &input_events,
-            &mut output_events,
-            None,
-            None,
+        in_r.copy_from_slice(&stress_ring_r[start..start + n]);
+        process_ab_block(
+            &mut started_processor,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            &mut input_ports,
+            &mut output_ports,
+            &mut output_events_buffer,
         );
     }
+
+    // Dual-mono preflight (outside the measured window): prove the two
+    // inference chains stay independent and finite before timing starts.
+    in_l.copy_from_slice(&stress_ring[..n]);
+    in_r.copy_from_slice(&stress_ring_r[..n]);
+    process_ab_block(
+        &mut started_processor,
+        &mut in_l,
+        &mut in_r,
+        &mut out_l,
+        &mut out_r,
+        &mut input_ports,
+        &mut output_ports,
+        &mut output_events_buffer,
+    );
+    let mut max_lr_diff = 0.0f32;
+    for idx in 0..n {
+        let left = out_l[idx];
+        let right = out_r[idx];
+        if !left.is_finite() || !right.is_finite() {
+            return Err(format!(
+                "ab_opt_non_finite_output: sample={idx} left={left} right={right}"
+            ));
+        }
+        max_lr_diff = max_lr_diff.max((left - right).abs());
+    }
+    if max_lr_diff <= AB_OPT_STEREO_MIN_DIFF {
+        return Err(format!(
+            "ab_opt_mono_collapse: max_lr_diff={max_lr_diff:.6e} threshold={AB_OPT_STEREO_MIN_DIFF:.6e}"
+        ));
+    }
+    eprintln!("  dual-mono preflight: max_lr_diff={max_lr_diff:.3e}");
 
     if let Some(p) = pmcs.as_deref_mut() {
         p.enable();
@@ -542,30 +607,18 @@ fn run_measured_clap(
     for idx in 0..measured_blocks {
         let start = (idx as usize % ring_blocks) * n;
         in_l.copy_from_slice(&stress_ring[start..start + n]);
-        in_r.copy_from_slice(&stress_ring[start..start + n]);
-        let input_events = InputEvents::empty();
-        let mut output_events = OutputEvents::from_buffer(&mut output_events_buffer);
-        let mut input_channels = [in_l.as_mut_slice(), in_r.as_mut_slice()];
-        let input_audio = input_ports.with_input_buffers([AudioPortBuffer {
-            latency: 0,
-            channels: AudioPortBufferType::f32_input_only(
-                input_channels.iter_mut().map(InputChannel::variable),
-            ),
-        }]);
-        let output_channels = [out_l.as_mut_slice(), out_r.as_mut_slice()];
-        let mut output_audio = output_ports.with_output_buffers([AudioPortBuffer {
-            latency: 0,
-            channels: AudioPortBufferType::f32_output_only(output_channels.into_iter()),
-        }]);
+        in_r.copy_from_slice(&stress_ring_r[start..start + n]);
 
         let t0 = rdtsc_serialized();
-        let _ = started_processor.process(
-            &input_audio,
-            &mut output_audio,
-            &input_events,
-            &mut output_events,
-            None,
-            None,
+        process_ab_block(
+            &mut started_processor,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            &mut input_ports,
+            &mut output_ports,
+            &mut output_events_buffer,
         );
         let t1 = rdtsc_serialized();
 

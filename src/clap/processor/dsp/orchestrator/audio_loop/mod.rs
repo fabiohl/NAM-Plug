@@ -18,7 +18,7 @@ pub(crate) use output::{
     compute_peak_and_sum_sq, copy_delayed_dry_to_output, copy_output_from_sub_block,
     copy_silence_to_output,
 };
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 pub(crate) use output::{
     copy_output_from_sub_block_fused_scalar, copy_output_from_sub_block_two_pass_ref,
 };

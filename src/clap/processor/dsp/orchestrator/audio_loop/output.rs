@@ -3,11 +3,10 @@
 
 //! Fused output sanitization, SIMD peak/RMS metrics, and host buffer transfers.
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 use neural_amp_modeler_rs::math::dsp::sanitize_copy_peak;
 
-/// Reference two-pass sum of squares over a slice, retained for F10 benchmark/test comparison.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[inline(always)]
 fn compute_sum_sq(samples: &[f32]) -> f32 {
     let mut sum = 0.0f32;
@@ -53,7 +52,7 @@ pub(crate) fn copy_silence_to_output(
 
 /// Sanitizes non-finite values (NaN and ±inf -> `0.0`) while copying `src` to `dst`
 /// in a single scalar pass, computing absolute peak and sum of squares simultaneously.
-#[cfg(any(not(target_arch = "x86_64"), test, feature = "testing"))]
+#[cfg(any(not(target_arch = "x86_64"), test))]
 #[inline(always)]
 pub(super) fn sanitize_copy_peak_sum_sq_scalar(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
     let len = core::cmp::min(src.len(), dst.len());
@@ -259,7 +258,7 @@ pub(crate) fn copy_delayed_dry_to_output(
     )
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn copy_output_from_sub_block_two_pass_ref(
     out_l: &mut Option<&mut [f32]>,
@@ -288,7 +287,7 @@ pub(crate) fn copy_output_from_sub_block_two_pass_ref(
     (peak_l, peak_r, sum_sq_l, sum_sq_r)
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn copy_output_from_sub_block_fused_scalar(
     out_l: &mut Option<&mut [f32]>,

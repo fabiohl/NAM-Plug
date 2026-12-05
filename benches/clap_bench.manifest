@@ -2,13 +2,9 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 #
 # Expected Criterion benchmark groups of benches/clap_bench.rs.
-# Operator diagnostic manifest: documents the expected Criterion groups for
-# manual operator benchmarking (`cargo bench --bench clap_bench`). Not consumed
-# by an automated gate (the plug performance gate is `nam_perf_guard certify`,
-# which directly certifies the .clap artifact in tests-long.sh).
-# `CLAP_Evidence` is the end-to-end inference anchor matrix.
-CLAP_Infrastructure_*
-CLAP_Inference_*
-CLAP_WorstCase_*
-CLAP_Evidence_*
-CLAP_F10_*
+# Operator diagnostic manifest for local Criterion comparisons. Not consumed by
+# nam_perf_gate; the official artifact gate is `nam_perf_guard certify`.
+CLAP_Overhead/*
+CLAP_Events/*
+CLAP_PluginPaths/*
+CLAP_Anchor/*

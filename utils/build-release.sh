@@ -101,7 +101,7 @@ restore_paranoid() {
 }
 trap restore_paranoid EXIT
 trap 'restore_paranoid; trap_fail $?' ERR
-if [ "$PARANOID_ORIG" -gt 1 ]; then
+if [ "$DO_CERTIFY" != true ] && [ "$PARANOID_ORIG" -gt 1 ]; then
     sudo -n sysctl -q -w kernel.perf_event_paranoid=1 2>/dev/null || true
 fi
 mkdir -p "$DIST_DIR" "$LOG_DIR"
