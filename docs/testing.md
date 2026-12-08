@@ -26,9 +26,10 @@ This document outlines the architecture, execution workflows, memory invariants,
 
 ### 1.1 Dependency Graph & Feature Unification Behavior
 
-- **Engine Feature Persistence**: In [`Cargo.toml`](../Cargo.toml), the dependency `NeuralAmpModeler-rs` is declared with `default-features = false, features = ["dual-mono"]`. Consequently, even when `NAM-Plug` is compiled with `--no-default-features`, the underlying engine dependency still resolves with its `dual-mono` feature active.
+- **Engine Feature Forwarding**: In [`Cargo.toml`](../Cargo.toml), the dependency `NeuralAmpModeler-rs` is declared with `default-features = false` and **no** unconditional features. The engine's `dual-mono` is enabled exclusively through the local `dual-mono` feature (`dual-mono = ["NeuralAmpModeler-rs/dual-mono"]`), which is part of `default`. Therefore `cargo build --no-default-features` (and `--lib`/artifact builds alike) produce a genuine lean engine graph: the engine resolves with zero features. The engine itself resolves through the `[patch.crates-io]` entry to the sibling `../NeuralAmpModeler-rs` checkout (path dependency), not the crates.io release.
+- **Dev-Dependency Edges**: `dev-dependencies.NeuralAmpModeler-rs` and `dev-dependencies.nam-plug` (self) are both declared with `default-features = false` plus `features = ["testing"]`, so `cargo test --no-default-features` exercises the lean engine instead of silently re-enabling `dual-mono` through feature unification, while `cargo test` (default) keeps `dual-mono` via the normal edge. In short: `--all-targets` output is not the production graph; inspect production resolution with `cargo tree -e features --edges normal` (or `--no-default-features`) instead.
 - **`clack-host` Gating**: `clack-extensions/clack-host` is enabled only under the `testing` feature (and `dev-dependencies`), so production `--lib` builds do not compile CLAP host harness code.
-- **Development Feature Unification**: `Cargo.toml` declares `dev-dependencies.nam-plug = { path = ".", features = ["testing"] }` and `dev-dependencies.NeuralAmpModeler-rs = { version = "4.0.0", features = ["testing"] }`. When building targets that include dev-dependencies (such as `cargo check --all-targets --no-default-features`), Cargo unifies features across the target graph, activating `testing`. Conversely, library-only checks without dev-dependencies (`cargo check --lib --no-default-features`, as verified in `utils/lints.sh`) keep `testing` and `gui-x11` inactive.
+- **Verification**: `cargo tree -e features [--no-default-features] -i NeuralAmpModeler-rs` shows the engine's resolved features in each configuration; the production (`--edges normal`) lean graph carries no engine features, the default graph carries `dual-mono` (via `default` → `dual-mono`).
 
 ---
 
@@ -158,7 +159,7 @@ All configurations pass the uniform gate `ESR < 1e-8, SNR > 80 dB`. The definiti
 - **Fixtures Freshness Gate ([`tests/fixtures_freshness.rs`](../tests/fixtures_freshness.rs)):** Validates schema versions and cryptographic hashes of test models and audio fixtures.
 - **Runtime Heap Audit ([`tests/heap_audit.rs`](../tests/heap_audit.rs)):** Enforces zero dynamic memory allocations during active processing.
 - **Slint UI View Model, Widgets & Telemetry ([`tests/slint_view_model_test.rs`](../tests/slint_view_model_test.rs), [`tests/slint_widgets_test.rs`](../tests/slint_widgets_test.rs), [`tests/slint_telemetry_test.rs`](../tests/slint_telemetry_test.rs), [`tests/slint_alert_pill_test.rs`](../tests/slint_alert_pill_test.rs)):** Verifies declarative Slint view models, VU meter ballistics and synchronization, status-bar telemetry formatting, the alert pill, and headless widget rendering.
-- **Exclusive Cabinet Slot & Bypass ([`tests/cabinet_slot_and_bypass_test.rs`](../tests/cabinet_slot_and_bypass_test.rs)):** Verifies `.wav` IR and 1×1 `.nam`/`.namb` neural cabinet loading, fail-closed post-stack `head`/non-1×1 rejection, amp calibration isolation, C++/`f64` oracle parity, latency-aligned `PARAM_CAB_BYPASS` 64-sample cosine crossfade, `StateEnvelope` roundtrip, and zero-alloc `heap-audit` coverage.
+- **Exclusive Cabinet Slot & Bypass ([`tests/cabinet_slot_and_bypass_test.rs`](../tests/cabinet_slot_and_bypass_test.rs)):** Verifies `.wav` IR and `1→1`/`1→2` `.nam`/`.namb` neural cabinet loading, fail-closed MIMO/`>2`-ch/inconsistent-container rejection, `1→2` DAW amp/cab matrix (`0.5*(L+R)` downmix, dual-mono `1→1` to `1→2` cab averaging, mono output downmix, hot-swap, bypass), amp calibration isolation, C++/`f64` oracle parity, latency-aligned `PARAM_CAB_BYPASS` 64-sample cosine crossfade, `StateEnvelope` roundtrip, and zero-alloc `heap-audit` coverage (`44.1 kHz → 48 kHz` + `4×` oversampling).
 - **IR Level Policy ([`tests/ir_level_policy_test.rs`](../tests/ir_level_policy_test.rs)):** Verifies `PeakNormalized`, `Preserved`, and `LegacyNamPlugin` IR scaling policies, backwards-compatible state persistence, and off-RT rebuilds.
 - **Calibration & Output Modes ([`tests/calibration_modes_test.rs`](../tests/calibration_modes_test.rs)):** Verifies `Calibrate Input`, `Input Cal Level`, and `Raw`/`Normalized`/`Calibrated` output modes, extreme dBu ranges, pre-nonlinearity saturation, and `v0`/`v1`/`v2` state migration.
 - **Musical Noise Gate Parity ([`tests/musical_gate_parity_test.rs`](../tests/musical_gate_parity_test.rs)):** Verifies `MusicalNoiseGate` parity against C++ `AudioDSPTools/dsp/NoiseGate` across 44.1/48/96 kHz, pre-calibration detector placement, post-model/pre-cabinet decay, envelope ceiling, and RT zero-allocation proof.
@@ -253,6 +254,28 @@ Stereo dual-mono cases use a deterministic 440 Hz signal with `R = -0.7 * L`; pr
 - **Functional smoke:** validate all cases and preflights without collecting timing statistics using `cargo bench --locked --features testing --bench clap_bench -- --test`.
 - **Distributed-artifact smoke:** `nam_perf_guard smoke --clap <artifact>` loads the shipped `.clap` and runs every canonical scenario (all P1-P18 topologies, rates, quanta, cabinets, and event modes) with a 16-block warmup and 10 measured blocks. It executes the same fail-closed load/state/activation/probe/`process()` paths as `certify`, but ignores deadline/CV/isolation statistics so it is safe on shared CI runners. It exits `1` on any artifact load error, `process_errors`, `status_rejected`, non-finite output, model/cabinet probe failure, or collapsed stereo chain, and prints `probe=PASS` per scenario. Add `--features testing` when building the binary (`cargo build --locked --release --features testing --bin nam_perf_guard`). This is the only `nam_perf_guard` form run in hosted CI; `certify` remains operator-only.
 - **Local affinity:** Criterion is a developer diagnostic and does not select or pin a CPU. For stable local comparisons, use an operator-selected isolated core as described in §5.5; never assume a repository-fixed CPU number.
+
+#### 4.2.1 Supplementary `1→2` multichannel suite (Sprint 5)
+
+`benches/multichannel_clap.rs` (`cargo bench --locked --bench multichannel_clap`,
+with `NAM_FIXTURES_DIR` pointing at the engine fixture root when the consumer
+checkout lacks the `linear_*.nam` models) drives a real `NamClapPlugin` instance
+through the CLAP audio path with `1→2` amp and neural cabinet models. It is
+supplementary evidence for the `T4.2` DAW policy and is **not** part of the
+certified 24-target `clap_bench` manifest. Measured on isolated `core 8`
+(`performance` governor, `rustc 1.100.1`, 64-sample block, 48 kHz):
+
+| Target                  | Per-block latency | % of 1.33 ms budget |
+|:----------------------- | ----------------: | ------------------: |
+| `Amp_1x1_64`            | 0.641 µs          | 0.05%               |
+| `Amp_1x2_64`            | 1.381 µs          | 0.10%               |
+| `Amp_1x1_Cab_1x1_64`    | 0.784 µs          | 0.06%               |
+| `Amp_1x1_Cab_1x2_64`    | 1.562 µs          | 0.12%               |
+| `Amp_1x2_Cab_1x2_64`    | 2.282 µs          | 0.17%               |
+
+The full new chain stays below 0.18% of the real-time budget. The certified
+`utils/perf-contract.sh --check` results (24/24 PASS) remain the regression
+gate; this suite only proves the new route was actually exercised.
 
 ### 4.3 Performance Certification Gate
 
@@ -559,7 +582,7 @@ When a host streams dense parameter automation (up to 1 event per sample), split
 - Smoothed gain parameters (`PARAM_INPUT_GAIN`, `PARAM_OUTPUT_GAIN`, and live calibration smoothers `smoother_cal_in` / `smoother_cal_out` driven by `PARAM_CALIBRATE_INPUT`, `PARAM_INPUT_CALIBRATION_LEVEL`, `PARAM_OUTPUT_MODE`) no longer fragment inference sub-blocks. Only state-discontinuous events (noise gate threshold, bypass, oversampling, model swaps) create sub-block splits.
 - End-to-end calibration parity across `Raw` / `Normalized` / `Calibrated`, extreme dBu ranges, pre-nonlinearity saturation, gate/CabSim isolation, multi-instance independence, and `v0`/`v1`/`v2` state migration is verified in `tests/calibration_modes_test.rs`.
 - Optional `Musical` noise gate parity against the C++ `AudioDSPTools/dsp/NoiseGate` reference across `44.1 / 48 / 96 kHz`, pre-calibration detector placement, post-model / pre-CabSim IR natural decay, stereo channel independence, `StateEnvelope` migration, envelope-ceiling boundary (`1000.0`, as `NoiseGate.cpp`, with a negative control against a `1e12` ceiling), and RT zero-allocation (`heap-audit`) is verified in `tests/musical_gate_parity_test.rs`.
-- Single exclusive cabinet slot (`.wav` UPOLS IR and 1-in/1-out `.nam`/`.namb` neural cabinet models), fail-closed post-stack `head` and non-1x1 rejection leaving amp/cabinet intact, amp calibration / `IrLevelPolicy` isolation, C++/`f64` oracle parity (`Linear`, `Sequential`), `PARAM_CAB_BYPASS` latency-aligned 64-sample crossfade and steady bypass across `44.1 / 48 / 96 kHz` + unaligned blocks, `v0`/`v1`/`v2` state roundtrip, and zero RT heap allocations (`heap-audit`) are verified in `tests/cabinet_slot_and_bypass_test.rs`; the allocation assertion is compiled only under `--features heap-audit` and is exercised by the quick and long `heap-audit` phases via `t08_3_cab_bypass_constant_latency_phase_crossfade_and_heap_audit`.
+- Single exclusive cabinet slot (`.wav` UPOLS IR and `1→1`/`1→2` `.nam`/`.namb` neural cabinet models, including well-formed WaveNet post-stack `head` models, with fail-closed rejection of unbuildable head weights and non-1x1/MIMO topologies leaving amp/cabinet intact), amp calibration / `IrLevelPolicy` isolation, C++/`f64` oracle parity (`Linear`, `Sequential`), `PARAM_CAB_BYPASS` latency-aligned 64-sample crossfade and steady bypass across `44.1 / 48 / 96 kHz` + unaligned blocks, `v0`/`v1`/`v2` state roundtrip, and zero RT heap allocations (`heap-audit`) are verified in `tests/cabinet_slot_and_bypass_test.rs`; the allocation assertion is compiled only under `--features heap-audit` and is exercised by the quick and long `heap-audit` phases via `t08_3_cab_bypass_constant_latency_phase_crossfade_and_heap_audit`.
 - Gain targets are replayed at their exact sample offsets through an analytic IIR ramp (`apply_gain_ramp_with_steps`). The gain stage is bit-identical to legacy splitting (ESR = 0), while keeping neural model inference fully vectorized.
 
 #### Empirical Benchmark Comparison

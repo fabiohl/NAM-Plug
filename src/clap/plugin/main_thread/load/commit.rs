@@ -195,21 +195,26 @@ impl<'a> NamClapMainThread<'a> {
                 }
             };
 
+            let max_amp_frames = crate::clap::extensions::state_transaction::validate::compute_amp_model_max_buffer_size(
+                current_buffer_size,
+                current_host_rate,
+                model_rate,
+            );
             if let Some(ref mut model) = model_l
-                && let Err(e) = model.set_max_buffer_size(current_buffer_size)
+                && let Err(e) = model.set_max_buffer_size(max_amp_frames)
             {
                 self.note_commit_failure(
                     &path,
-                    &format!("failed to resize left model to {current_buffer_size}: {e:?}"),
+                    &format!("failed to resize left model to {max_amp_frames}: {e:?}"),
                 );
                 return;
             }
             if let Some(ref mut model) = model_r
-                && let Err(e) = model.set_max_buffer_size(current_buffer_size)
+                && let Err(e) = model.set_max_buffer_size(max_amp_frames)
             {
                 self.note_commit_failure(
                     &path,
-                    &format!("failed to resize right model to {current_buffer_size}: {e:?}"),
+                    &format!("failed to resize right model to {max_amp_frames}: {e:?}"),
                 );
                 return;
             }

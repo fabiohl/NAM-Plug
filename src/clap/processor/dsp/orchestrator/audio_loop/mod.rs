@@ -96,6 +96,84 @@ pub(crate) struct SubBlockMetrics {
     pub out_sum_sq_r: f32,
 }
 
+/// Enforces the DAW routing policy for Stages 1-2 preparation:
+///
+/// - Preserves dual-mono `1 -> 1` cleanly when input is stereo.
+/// - For coupled `1 -> 2` amp models fed stereo host input, averages
+///   `0.5 * (L + R)` into `buf_host_l` (after true stereo input metering and
+///   bypass dry-delay capture) so Stage 1, calibration, musical trigger, and
+///   inference operate identically to the upstream C++ DAW processor.
+///
+/// Returns `(gate_state, amp_is_1to2, amp_out_ch, saved_process_mono)`.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Stage-1 DAW routing helper mutates disjoint host scratch, gate, smoothers, and pipeline ctx"
+)]
+pub(super) fn prepare_amp_stage_with_daw_policy(
+    offset: usize,
+    n_samples: usize,
+    ctx: &mut DspPipelineContext<'_>,
+    process_mono: bool,
+    scratch: &mut SubBlockScratch<'_>,
+    smoother_cal_in: &mut ParamSmoother,
+    gate_mode: GateMode,
+    musical_gate: &mut MusicalNoiseGate,
+) -> (GateState, bool, usize, bool) {
+    let (amp_in_ch, amp_out_ch) = ctx
+        .active_model_l
+        .as_deref()
+        .map_or((1, 1), |m| (m.in_channels(), m.num_output_channels()));
+    let amp_is_1to2 = amp_in_ch == 1 && amp_out_ch == 2;
+
+    if amp_is_1to2 && !process_mono {
+        let end = (offset + n_samples)
+            .min(scratch.buf_host_l.len())
+            .min(scratch.buf_host_r.len());
+        for i in offset..end {
+            scratch.buf_host_l[i] = 0.5 * (scratch.buf_host_l[i] + scratch.buf_host_r[i]);
+        }
+    }
+
+    let stage1_mono = process_mono || amp_is_1to2;
+    if gate_mode == GateMode::Musical {
+        musical_gate.process_trigger(
+            &scratch.buf_host_l[offset..offset + n_samples],
+            &scratch.buf_host_r[offset..offset + n_samples],
+            n_samples,
+            stage1_mono,
+        );
+    }
+
+    ctx.input_gain_mult = resolve_input_calibration_before_stage(
+        smoother_cal_in,
+        scratch.buf_host_l,
+        scratch.buf_host_r,
+        offset,
+        n_samples,
+        stage1_mono,
+    );
+
+    let saved_process_mono = *ctx.process_mono;
+    let gate_state = if stage1_mono {
+        *ctx.process_mono = true;
+        apply_input_stage_mono(
+            &mut scratch.buf_host_l[offset..offset + n_samples],
+            n_samples,
+            ctx,
+        )
+    } else {
+        apply_input_stage(
+            &mut scratch.buf_host_l[offset..offset + n_samples],
+            &mut scratch.buf_host_r[offset..offset + n_samples],
+            n_samples,
+            ctx,
+        )
+    };
+
+    (gate_state, amp_is_1to2, amp_out_ch, saved_process_mono)
+}
+
 /// Processes an audio sub-block (chunked up to MAX_RESAMP_BUF) through input staging,
 /// streaming neural inference, gate hysteresis, output gain, and latency-compensated dry delay blending.
 #[inline(never)]
@@ -264,44 +342,24 @@ pub(crate) fn process_sub_block(
         compute_peak_and_sum_sq(&buf_host_r[offset..offset + n_samples])
     };
 
-    // In Musical mode, the downward expander's envelope detector tracks the
-    // pre-calibration signal while its gain reduction applies post-model/pre-cab.
-    if gate_mode == GateMode::Musical {
-        musical_gate.process_trigger(
-            &buf_host_l[offset..offset + n_samples],
-            &buf_host_r[offset..offset + n_samples],
-            n_samples,
-            process_mono,
-        );
-    }
-
-    // 6. Input calibration (applied exactly once, before the engine input
-    //    stage) followed by silence-gate evaluation & denormal dither injection.
-    ctx.input_gain_mult = resolve_input_calibration_before_stage(
-        smoother_cal_in,
-        buf_host_l,
-        buf_host_r,
-        offset,
-        n_samples,
-        process_mono,
-    );
-    let gate_state = if process_mono {
-        apply_input_stage_mono(&mut buf_host_l[offset..offset + n_samples], n_samples, ctx)
-    } else {
-        apply_input_stage(
-            &mut buf_host_l[offset..offset + n_samples],
-            &mut buf_host_r[offset..offset + n_samples],
+    let (gate_state, amp_is_1to2, amp_out_ch, saved_process_mono) =
+        prepare_amp_stage_with_daw_policy(
+            offset,
             n_samples,
             ctx,
-        )
-    };
-    // The input stage's mono detector writes `ctx.process_mono`; every stage below
-    // must consume that effective value rather than the block-start snapshot.
-    let process_mono = *ctx.process_mono;
+            process_mono,
+            scratch,
+            smoother_cal_in,
+            gate_mode,
+            musical_gate,
+        );
 
     // Fast path when Silence gate is closed: skip neural inference and drain CabSim tail.
     if gate_state == GateState::Closed {
         core::hint::cold_path();
+        if amp_is_1to2 {
+            *ctx.process_mono = saved_process_mono;
+        }
         let (out_peak_l, out_peak_r, out_sum_sq_l, out_sum_sq_r) = process_tail_drain(
             n_samples,
             out_l,
@@ -361,23 +419,36 @@ pub(crate) fn process_sub_block(
         buf_xfd_scratch_r,
     );
 
-    // 8. Post-model stages: musical gate attenuation, cabinet slot (WAV IR or 1x1 NAM),
-    //    output calibration/soft-degrade check, user output gain, and host copy.
-    if gate_mode == GateMode::Musical {
-        musical_gate.apply_gain(
-            &mut buf_out_l[..n_out],
-            &mut buf_out_r[..n_out],
-            n_out,
-            process_mono,
-        );
+    let amp_out_mono = *ctx.process_mono && amp_out_ch <= 1;
+    if amp_is_1to2 {
+        *ctx.process_mono = saved_process_mono;
     }
 
-    process_cabinet_stage(
+    // 8. Post-model stages: musical gate attenuation, cabinet slot (WAV IR or 1x1/1x2 NAM),
+    //    output calibration/soft-degrade check, user output gain, and host copy.
+    if gate_mode == GateMode::Musical {
+        if amp_is_1to2 {
+            musical_gate.apply_shared_gain_stereo(
+                &mut buf_out_l[..n_out],
+                &mut buf_out_r[..n_out],
+                n_out,
+            );
+        } else {
+            musical_gate.apply_gain(
+                &mut buf_out_l[..n_out],
+                &mut buf_out_r[..n_out],
+                n_out,
+                amp_out_mono,
+            );
+        }
+    }
+
+    let out_mono = process_cabinet_stage(
         cab,
         &mut buf_out_l[..n_out],
         &mut buf_out_r[..n_out],
         n_out,
-        process_mono,
+        amp_out_mono,
         ctx.rt_status,
     );
 
@@ -388,7 +459,7 @@ pub(crate) fn process_sub_block(
         smoother_cal_out,
         ctx.silence_hysteresis,
         ctx.rt_status,
-        process_mono,
+        out_mono,
         ctx.adaptive,
         shared_sample_rate,
     );
@@ -403,7 +474,7 @@ pub(crate) fn process_sub_block(
         false,
         false,
         &mut false,
-        process_mono,
+        out_mono,
     );
 
     cab.output_limiter
@@ -416,7 +487,7 @@ pub(crate) fn process_sub_block(
         buf_out_r,
         n_out,
         output_offset,
-        process_mono,
+        out_mono,
     );
 
     SubBlockMetrics {

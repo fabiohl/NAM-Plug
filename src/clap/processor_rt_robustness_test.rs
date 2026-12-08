@@ -10,20 +10,27 @@
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "dual-mono")]
     use crate::clap::extensions::gate_mode::GateMode;
     use crate::clap::host_harness::{
         extract_plugin_main_thread, extract_plugin_shared, make_harness_audio_processor,
         make_test_plugin_with_harness,
     };
+    #[cfg(feature = "dual-mono")]
     use crate::clap::plugin::shared::CONFIG_ID_STEREO;
     use crate::clap::processor::NamClapProcessor;
     use crate::clap::processor::processor_poisoning_test::ensure_isolated_crash_dir;
-    use crate::clap::test_util::{self, StereoTestBuffers, TestHost};
+    use crate::clap::test_util;
+    #[cfg(feature = "dual-mono")]
+    use crate::clap::test_util::{StereoTestBuffers, TestHost};
+    #[cfg(feature = "dual-mono")]
     use clack_common::utils::ClapId;
+    #[cfg(feature = "dual-mono")]
     use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
     use clack_extensions::params::PluginAudioProcessorParams;
     use clack_host::prelude::*;
     use neural_amp_modeler_rs::common::spsc::RT_STATUS_PROCESSOR_POISONED;
+    #[cfg(feature = "dual-mono")]
     use std::f32::consts::PI;
     use std::sync::atomic::Ordering;
 
@@ -52,6 +59,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "dual-mono")]
     fn stereo_instance() -> (PluginEntry, HostInfo, PluginInstance<TestHost>) {
         let (entry, host_info, mut instance) = test_util::make_test_plugin();
         {
@@ -70,6 +78,7 @@ mod tests {
         (entry, host_info, instance)
     }
 
+    #[cfg(feature = "dual-mono")]
     fn process_block(
         started: &mut StartedPluginAudioProcessor<TestHost>,
         bufs: &mut StereoTestBuffers,
@@ -99,6 +108,7 @@ mod tests {
             .expect("process failed in RT robustness test");
     }
 
+    #[cfg(feature = "dual-mono")]
     fn fill_tone_pair(bufs: &mut StereoTestBuffers, first_sample: usize, identical: bool) {
         for i in 0..FRAMES {
             let n = (first_sample + i) as f32;
@@ -121,6 +131,7 @@ mod tests {
     /// `mono_epsilon` is `-1.0`, so identical L/R input never collapses to mono
     /// and the stereo chains stay independent across every block.
     #[test]
+    #[cfg(feature = "dual-mono")]
     fn stereo_port_identical_input_never_engages_mono_mid_block() {
         let (_entry, _host_info, mut instance) = stereo_instance();
         let stopped = instance
@@ -209,6 +220,7 @@ mod tests {
     /// block before the input stage sanitizes it, so without the reset the
     /// attenuation state stays poisoned after reconvergence.
     #[test]
+    #[cfg(feature = "dual-mono")]
     fn non_finite_containment_restores_musical_gate_state() {
         let (_entry, _host_info, mut instance) = stereo_instance();
         let stopped = instance

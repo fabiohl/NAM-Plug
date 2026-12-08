@@ -47,6 +47,7 @@ fn test_audio_ports_default_is_mono() {
 fn test_audio_ports_config_declarations_and_switching() {
     let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
     let handle = instance.plugin_handle();
+    #[cfg_attr(not(feature = "dual-mono"), expect(unused_variables))]
     let ports_ext = handle
         .get_extension::<PluginAudioPorts>()
         .expect("PluginAudioPorts must be declared");

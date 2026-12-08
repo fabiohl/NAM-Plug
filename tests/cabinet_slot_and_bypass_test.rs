@@ -5,9 +5,10 @@
 //!
 //! Covers:
 //! 1. Single exclusive slot accepting `.wav`, `.nam` (Linear, Sequential, LSTM), and `.namb`.
-//! 2. Fail-closed rejection of WaveNet post-stack `head`, multi-channel models, and unsupported
-//!    extensions in the cabinet slot while preserving the prior active cabinet cleanly (and leaving
-//!    the amp slot completely unaffected).
+//! 2. Acceptance of well-formed WaveNet post-stack `head` cabinet models, plus fail-closed
+//!    rejection of unbuildable head weights, multi-channel models, and unsupported extensions
+//!    in the cabinet slot while preserving the prior active cabinet cleanly (and leaving the amp
+//!    slot completely unaffected).
 //! 3. Strict isolation of cabinet `.nam`/`.namb` from amp calibration (`input_level_dbu`,
 //!    `output_level_dbu`, `loudness`) and WAV `IrLevelPolicy`.
 //! 4. Exact `f64` oracle parity for Linear & Sequential cabinet models at 48 kHz and multi-rate
@@ -22,12 +23,12 @@ use clack_extensions::latency::PluginLatency;
 use clack_extensions::state::PluginState;
 #[cfg(feature = "heap-audit")]
 use clack_extensions::tail::{PluginTail, TailLength};
-#[cfg(feature = "heap-audit")]
 use clack_host::events::event_types::ParamValueEvent;
 use clack_host::prelude::*;
 use nam_plug::clap::extensions::calibration::{CalibrationConfig, OutputMode};
+use nam_plug::clap::extensions::params::PARAM_CAB_BYPASS;
 #[cfg(feature = "heap-audit")]
-use nam_plug::clap::extensions::params::{PARAM_BYPASS, PARAM_CAB_BYPASS, PARAM_OUTPUT_MODE};
+use nam_plug::clap::extensions::params::{PARAM_BYPASS, PARAM_OUTPUT_MODE};
 use nam_plug::clap::test_util::{self, TestHost};
 #[cfg(feature = "heap-audit")]
 use neural_amp_modeler_rs::common::alloc_audit::{
@@ -170,23 +171,45 @@ fn lstm_cab_json(sample_rate: u32) -> String {
     )
 }
 
-fn wavenet_with_head_json(sample_rate: u32) -> String {
+/// Well-formed WaveNet A1 with a canonical post-stack `config.head` (`1→1`).
+/// The weights match the topology declared above (mirrors the engine's
+/// `wavenet_post_head_single_k3.nam` fixture, kept local to NAM-Plug).
+fn wavenet_valid_post_head_json(sample_rate: u32) -> String {
     format!(
         r#"{{
             "version":"0.6.0",
             "architecture":"WaveNet",
             "sample_rate":{sample_rate},
             "config":{{
-                "layers":[{{
-                    "input_size":1,"condition_size":1,"channels":1,"head_size":1,
-                    "kernel_size":1,"dilations":[1],"activation":"ReLU","gated":false,"head_bias":false
-                }}],
-                "head_scale":1.0,
-                "head":{{"in_channels":1,"channels":1,"activation":"Tanh","out_channels":1,"kernel_sizes":[1]}}
+                "layers":[
+                    {{"input_size":1,"condition_size":1,"head_size":2,"channels":2,"kernel_size":2,"dilations":[1],"activation":"Tanh","gated":false,"head_bias":false}},
+                    {{"input_size":2,"condition_size":1,"head_size":1,"channels":2,"kernel_size":2,"dilations":[1],"activation":"Tanh","gated":false,"head_bias":true}}
+                ],
+                "head":{{"channels":3,"out_channels":1,"kernel_sizes":[3],"activation":"ReLU","bias":true}},
+                "head_scale":0.6
             }},
-            "weights":[1.0,0.0,1.0,1.0,0.0,1.0,1.0,0.0]
+            "weights":[
+                0.11649,0.035264,-0.023878,-0.104161,0.101331,0.043206,0.007636,-0.07274,
+                0.004758,0.002963,0.062115,0.02361,0.044321,-0.008124,0.072744,0.038761,
+                -0.078862,-0.047429,0.054,0.061338,-0.054665,-0.069485,0.081432,-0.075159,
+                0.086103,-0.010491,-0.082284,-0.009594,-0.0488,0.025387,0.018114,-0.034072,
+                0.034156,-0.024176,-0.056375,-0.104474,0.011752,-0.114773,0.04307,0.111612,
+                -0.064785,-0.116651,0.115296,-0.073525,0.061203,-0.032995,0.028924,-0.00647,
+                0.0071,-0.053233,-0.098969,-0.105118,-0.058004,0.6
+            ]
         }}"#
     )
+}
+
+/// WaveNet whose declared post-stack head cannot be built from the supplied
+/// weight stream; the loader must reject it off-RT and fail closed.
+fn wavenet_broken_head_weights_json(sample_rate: u32) -> String {
+    let mut json = wavenet_valid_post_head_json(sample_rate);
+    let weights_at = json.find("\"weights\":").expect("weights key");
+    let head_start = weights_at + "\"weights\":[".len();
+    let head_end = json[head_start..].find(']').expect("weights close") + head_start;
+    json.replace_range(head_start..head_end, "0.5,0.5,0.5");
+    json
 }
 
 fn wavenet_two_channel_json(sample_rate: u32) -> String {
@@ -463,7 +486,6 @@ fn process_blocks<H: HostHandlers>(
     process_blocks_impl(proc, in_l, in_r, block_size, false, per_block_events)
 }
 
-#[cfg(feature = "heap-audit")]
 fn push_bool_param(ev: &mut EventBuffer, param_id: u32, val: bool) {
     let event = ParamValueEvent::new(
         0,
@@ -474,7 +496,6 @@ fn push_bool_param(ev: &mut EventBuffer, param_id: u32, val: bool) {
     ev.push(&event);
 }
 
-#[cfg(feature = "heap-audit")]
 fn push_u32_param(ev: &mut EventBuffer, param_id: u32, val: u32) {
     let event = ParamValueEvent::new(0, ClapId::new(param_id), Pckn::match_all(), val as f64);
     ev.push(&event);
@@ -488,7 +509,12 @@ fn t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected() {
         "nam",
         &linear_cab_json(0.5, 48_000, Some("Cabinet"), false),
     );
-    let head_cab = write_text_asset("head_cab", "nam", &wavenet_with_head_json(48_000));
+    let head_cab = write_text_asset("head_cab", "nam", &wavenet_valid_post_head_json(48_000));
+    let broken_head_cab = write_text_asset(
+        "broken_head_cab",
+        "nam",
+        &wavenet_broken_head_weights_json(48_000),
+    );
     let stereo_cab = write_text_asset("stereo_cab", "nam", &wavenet_two_channel_json(48_000));
     let txt_cab = write_text_asset("bad_ext", "txt", "not a cab");
 
@@ -503,7 +529,7 @@ fn t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected() {
     load_state(&mut instance, &valid_state).expect("valid cabinet state must load");
 
     // 2. Reject invalid cabinet state reloads fail-closed without disturbing the active cabinet.
-    for bad_path in [&head_cab, &stereo_cab, &txt_cab] {
+    for bad_path in [&broken_head_cab, &stereo_cab, &txt_cab] {
         let mut params = ProcessingParams::default();
         params.gate_threshold_db = -96.0;
         params.ir_path = Some(bad_path.clone());
@@ -534,7 +560,25 @@ fn t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected() {
     assert!((out_r[10] - 0.2).abs() < 1e-5);
     instance.deactivate(proc.stop_processing());
 
-    // 4. Amp slot still accepts standard WaveNet & layer-head A2 models while cabinet holds 1x1 NAM.
+    // 4. A well-formed WaveNet with a canonical post-stack `config.head` is accepted.
+    let head_state = make_v2_state(
+        None,
+        Some(&head_cab),
+        "peak-normalized",
+        CalibrationConfig::default(),
+        false,
+    );
+    load_state(&mut instance, &head_state)
+        .expect("valid WaveNet post-stack head cabinet model must load");
+    let mut proc = activate_with_block(&mut instance, 48_000.0, BLOCK);
+    let (head_l, head_r) = process_blocks(&mut proc, &inp, &inp, BLOCK, |_, _| {});
+    assert!(
+        head_l.iter().chain(head_r.iter()).all(|s| s.is_finite()),
+        "post-stack head cabinet must emit finite audio"
+    );
+    instance.deactivate(proc.stop_processing());
+
+    // 5. Amp slot still accepts standard WaveNet & layer-head A2 models while cabinet holds 1x1 NAM.
     let amp_fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models/a2_example.nam");
     let amp_state = make_v2_state(
@@ -547,7 +591,7 @@ fn t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected() {
     load_state(&mut instance, &amp_state)
         .expect("A2 layer-head amp model remains allowed in AMP slot while cabinet holds 1x1 NAM");
 
-    // 5. Legacy v1 state compatibility: restores cab and defaults cab_bypass to false.
+    // 6. Legacy v1 state compatibility: restores cab and defaults cab_bypass to false.
     let mut v1_params = ProcessingParams::default();
     v1_params.gate_threshold_db = -96.0;
     v1_params.ir_path = Some(valid_cab.clone());
@@ -559,7 +603,7 @@ fn t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected() {
     .expect("serialize v1 state");
     load_state(&mut instance, &v1_bytes).expect("v1 state must load with cab_bypass=false");
 
-    for p in [valid_cab, head_cab, stereo_cab, txt_cab] {
+    for p in [valid_cab, head_cab, broken_head_cab, stereo_cab, txt_cab] {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -625,7 +669,7 @@ fn t08_2_single_slot_exclusivity_metadata_isolation_and_oracle_parity() {
     let lin_state = make_v2_state(None, Some(&lin_nam), "legacy-nam-plugin", cal, false);
     load_state(&mut instance, &lin_state).expect("replace WAV with Linear NAM");
     let mut proc = activate_with_block(&mut instance, 48_000.0, BLOCK);
-    let (out_l, out_r) = process_blocks(&mut proc, &in_l, &in_r, BLOCK, |_, _| {});
+    let (out_l, _out_r) = process_blocks(&mut proc, &in_l, &in_r, BLOCK, |_, _| {});
     instance.call_on_main_thread_callback();
     let h = instance.plugin_handle();
     assert_eq!(
@@ -636,8 +680,10 @@ fn t08_2_single_slot_exclusivity_metadata_isolation_and_oracle_parity() {
 
     let data = parse_nam_json(&lin_json).expect("parse");
     let in_l64: Vec<f64> = in_l.iter().map(|&x| f64::from(x)).collect();
+    #[cfg(feature = "dual-mono")]
     let in_r64: Vec<f64> = in_r.iter().map(|&x| f64::from(x)).collect();
     let oracle_l = oracle_forward(&data, &in_l64, &PrecisionConfig::default());
+    #[cfg(feature = "dual-mono")]
     let oracle_r = oracle_forward(&data, &in_r64, &PrecisionConfig::default());
     for i in 4..BLOCK {
         assert!(
@@ -646,10 +692,11 @@ fn t08_2_single_slot_exclusivity_metadata_isolation_and_oracle_parity() {
             out_l[i],
             oracle_l[i]
         );
+        #[cfg(feature = "dual-mono")]
         assert!(
-            (f64::from(out_r[i]) - oracle_r[i]).abs() < 1e-6,
+            (f64::from(_out_r[i]) - oracle_r[i]).abs() < 1e-6,
             "Linear dual-mono R mismatch at {i}: got {}, expected {}",
-            out_r[i],
+            _out_r[i],
             oracle_r[i]
         );
     }
@@ -692,10 +739,11 @@ fn t08_2_single_slot_exclusivity_metadata_isolation_and_oracle_parity() {
     let namb_state = make_v2_state(None, Some(&lin_namb), "preserved", cal, false);
     load_state(&mut instance, &namb_state).expect("load Linear NAMB");
     let mut proc = activate_with_block(&mut instance, 48_000.0, BLOCK);
-    let (namb_l, namb_r) = process_blocks(&mut proc, &in_l, &in_r, BLOCK, |_, _| {});
+    let (namb_l, _namb_r) = process_blocks(&mut proc, &in_l, &in_r, BLOCK, |_, _| {});
     for i in 4..BLOCK {
         assert!((f64::from(namb_l[i]) - oracle_l[i]).abs() < 1e-6);
-        assert!((f64::from(namb_r[i]) - oracle_r[i]).abs() < 1e-6);
+        #[cfg(feature = "dual-mono")]
+        assert!((f64::from(_namb_r[i]) - oracle_r[i]).abs() < 1e-6);
     }
     instance.deactivate(proc.stop_processing());
 
@@ -904,6 +952,153 @@ fn t08_3_cab_bypass_constant_latency_phase_crossfade_and_heap_audit() {
     assert_eq!(parsed_saved["cab_bypass"], true);
 
     for p in [wav_ir, resamp_nam, eq_nam] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+#[test]
+fn t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit() {
+    let (_entry, _host, mut instance) = test_util::make_test_plugin();
+    let seq_1x2_amp = write_text_asset(
+        "amp_1x2_seq_t08_4",
+        "nam",
+        r#"{
+            "version": "0.6.0",
+            "architecture": "Sequential",
+            "sample_rate": 48000,
+            "config": {
+                "models": [
+                    {
+                        "version": "0.6.0",
+                        "architecture": "Linear",
+                        "sample_rate": 48000,
+                        "config": { "receptive_field": 1, "bias": false, "in_channels": 1, "out_channels": 1 },
+                        "weights": [0.5]
+                    },
+                    {
+                        "version": "0.6.0",
+                        "architecture": "Linear",
+                        "sample_rate": 48000,
+                        "config": { "receptive_field": 1, "bias": false, "in_channels": 1, "out_channels": 2 },
+                        "weights": [1.0, -0.5]
+                    }
+                ]
+            },
+            "weights": []
+        }"#,
+    );
+    let cab_1x2_path = write_text_asset(
+        "cab_1x2_t08_4",
+        "nam",
+        r#"{
+            "version": "0.6.0",
+            "architecture": "Linear",
+            "sample_rate": 48000,
+            "config": { "receptive_field": 1, "bias": false, "in_channels": 1, "out_channels": 2 },
+            "weights": [0.8, 0.4]
+        }"#,
+    );
+
+    let state_1x2 = make_v2_state(
+        Some(&seq_1x2_amp),
+        Some(&cab_1x2_path),
+        "peak-normalized",
+        CalibrationConfig::default(),
+        false,
+    );
+    load_state(&mut instance, &state_1x2).expect("1->2 amp + 1->2 cab state must load");
+
+    // Host 44.1 kHz != Model 48 kHz + 4x oversampling toggled on block 0 -> full stereo pipeline zero-alloc!
+    let mut proc = activate_with_block(&mut instance, 44_100.0, BLOCK);
+    let sig_l = vec![0.4f32; BLOCK * 10];
+    let sig_r = vec![0.2f32; BLOCK * 10];
+    let (out_l, out_r) = process_blocks_impl_with_post(
+        &mut proc,
+        &sig_l,
+        &sig_r,
+        BLOCK,
+        false,
+        |blk, ev| {
+            if blk == 0 {
+                push_u32_param(ev, 8, 2); // PARAM_OVERSAMPLE = 2 (X4)
+            } else if blk == 6 {
+                push_bool_param(ev, PARAM_CAB_BYPASS, true);
+            }
+        },
+        |_, _, _| {},
+    );
+    // Warm up then verify zero-alloc across active, 4x OS, and cab bypass blocks!
+    let warm_l = vec![0.3f32; BLOCK * 4];
+    let warm_r = vec![-0.1f32; BLOCK * 4];
+    let (audit_l, audit_r) = process_blocks_impl_with_post(
+        &mut proc,
+        &warm_l,
+        &warm_r,
+        BLOCK,
+        true,
+        |blk, ev| {
+            if blk == 2 {
+                push_bool_param(ev, PARAM_CAB_BYPASS, false);
+            }
+        },
+        |_, _, _| {},
+    );
+    assert!(out_l.iter().chain(out_r.iter()).all(|x| x.is_finite()));
+    assert!(audit_l.iter().chain(audit_r.iter()).all(|x| x.is_finite()));
+    // In steady 1->2 cab (blk 5), 0.8 != 0.4 keeps L and R genuinely distinct (never mono-mirrored).
+    #[cfg(feature = "dual-mono")]
+    {
+        let idx = BLOCK * 5 + 32;
+        assert!(
+            (out_l[idx] - out_r[idx]).abs() > 1e-3,
+            "1->2 cab output must emit distinct L/R channels: L={}, R={}",
+            out_l[idx],
+            out_r[idx]
+        );
+    }
+    instance.deactivate(proc.stop_processing());
+
+    // Also test 1->1 dual-mono amp -> 1->2 cab averages amp_L and amp_R cleanly.
+    let amp_1x1 = write_text_asset(
+        "amp_1x1_t08_4",
+        "nam",
+        &linear_cab_json(1.0, 48_000, Some("Amp"), false),
+    );
+    let state_dm_to_1x2 = make_v2_state(
+        Some(&amp_1x1),
+        Some(&cab_1x2_path),
+        "peak-normalized",
+        CalibrationConfig::default(),
+        false,
+    );
+    load_state(&mut instance, &state_dm_to_1x2).expect("1->1 amp + 1->2 cab must load");
+    let mut proc2 = activate_with_block(&mut instance, 48_000.0, BLOCK);
+    let in_l = vec![0.5f32; BLOCK * 2];
+    let in_r = vec![-0.1f32; BLOCK * 2]; // amp outputs 0.5, -0.1 -> cab averages 0.2 -> L=0.16, R=0.08
+    let (dm_l, _dm_r) = process_blocks(&mut proc2, &in_l, &in_r, BLOCK, |_, _| {});
+    let chk = BLOCK + 32;
+    #[cfg(feature = "dual-mono")]
+    {
+        assert!(
+            (dm_l[chk] - 0.16).abs() < 1e-4,
+            "expected 0.16, got {}",
+            dm_l[chk]
+        );
+        assert!(
+            (_dm_r[chk] - 0.08).abs() < 1e-4,
+            "expected 0.08, got {}",
+            _dm_r[chk]
+        );
+    }
+    #[cfg(not(feature = "dual-mono"))]
+    assert!(
+        (dm_l[chk] - 0.40).abs() < 1e-4,
+        "mono expected 0.40, got {}",
+        dm_l[chk]
+    );
+    instance.deactivate(proc2.stop_processing());
+
+    for p in [seq_1x2_amp, cab_1x2_path, amp_1x1] {
         let _ = std::fs::remove_file(p);
     }
 }

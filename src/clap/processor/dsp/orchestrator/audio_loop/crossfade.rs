@@ -56,40 +56,25 @@ pub(super) fn process_crossfade_sub_block(
         compute_peak_and_sum_sq(&scratch.buf_host_r[offset..offset + n_samples])
     };
 
-    if gate_mode == GateMode::Musical {
-        musical_gate.process_trigger(
-            &scratch.buf_host_l[offset..offset + n_samples],
-            &scratch.buf_host_r[offset..offset + n_samples],
+    let (gate_state, amp_is_1to2, amp_out_ch, saved_process_mono) =
+        prepare_amp_stage_with_daw_policy(
+            offset,
             n_samples,
+            ctx,
             process_mono,
+            scratch,
+            smoother_cal_in,
+            gate_mode,
+            musical_gate,
         );
-    }
 
-    ctx.input_gain_mult = resolve_input_calibration_before_stage(
-        smoother_cal_in,
-        scratch.buf_host_l,
-        scratch.buf_host_r,
-        offset,
-        n_samples,
-        process_mono,
-    );
-
-    let gate_state = if process_mono {
-        apply_input_stage_mono(
-            &mut scratch.buf_host_l[offset..offset + n_samples],
-            n_samples,
-            ctx,
-        )
-    } else {
-        apply_input_stage(
-            &mut scratch.buf_host_l[offset..offset + n_samples],
-            &mut scratch.buf_host_r[offset..offset + n_samples],
-            n_samples,
-            ctx,
-        )
-    };
-
-    let n_out = if gate_state == GateState::Closed {
+    let (n_out, out_mono) = if gate_state == GateState::Closed {
+        if amp_is_1to2 {
+            *ctx.process_mono = saved_process_mono;
+        }
+        let cab_is_stereo_out =
+            matches!(*cab.cab_slot, Some(CabSlotDsp::NamModel(ref nam)) if nam.is_stereo_out());
+        let tail_mono = process_mono && !amp_is_1to2 && !cab_is_stereo_out;
         let _drained = drain_tail_into(
             n_samples,
             ctx,
@@ -101,7 +86,7 @@ pub(super) fn process_crossfade_sub_block(
             shared_sample_rate,
             &[],
         );
-        n_samples
+        (n_samples, tail_mono)
     } else {
         let n_o = run_inference_streaming(
             &scratch.buf_host_l[offset..offset + n_samples],
@@ -118,22 +103,34 @@ pub(super) fn process_crossfade_sub_block(
             scratch.buf_xfd_scratch_l,
             scratch.buf_xfd_scratch_r,
         );
-
-        if gate_mode == GateMode::Musical {
-            musical_gate.apply_gain(
-                &mut scratch.buf_out_l[..n_o],
-                &mut scratch.buf_out_r[..n_o],
-                n_o,
-                process_mono,
-            );
+        let amp_out_mono = *ctx.process_mono && amp_out_ch <= 1;
+        if amp_is_1to2 {
+            *ctx.process_mono = saved_process_mono;
         }
 
-        process_cabinet_stage(
+        if gate_mode == GateMode::Musical {
+            if amp_is_1to2 {
+                musical_gate.apply_shared_gain_stereo(
+                    &mut scratch.buf_out_l[..n_o],
+                    &mut scratch.buf_out_r[..n_o],
+                    n_o,
+                );
+            } else {
+                musical_gate.apply_gain(
+                    &mut scratch.buf_out_l[..n_o],
+                    &mut scratch.buf_out_r[..n_o],
+                    n_o,
+                    amp_out_mono,
+                );
+            }
+        }
+
+        let cab_out_mono = process_cabinet_stage(
             cab,
             &mut scratch.buf_out_l[..n_o],
             &mut scratch.buf_out_r[..n_o],
             n_o,
-            process_mono,
+            amp_out_mono,
             ctx.rt_status,
         );
 
@@ -144,7 +141,7 @@ pub(super) fn process_crossfade_sub_block(
             smoother_cal_out,
             ctx.silence_hysteresis,
             ctx.rt_status,
-            *ctx.process_mono,
+            cab_out_mono,
             ctx.adaptive,
             shared_sample_rate,
         );
@@ -157,12 +154,13 @@ pub(super) fn process_crossfade_sub_block(
             n_o,
             false,
             &mut false,
-            process_mono,
+            cab_out_mono,
         );
 
-        n_o
+        (n_o, cab_out_mono)
     };
 
+    let final_out_mono = out_mono && process_mono;
     let n_xfade_raw = n_out.min(crossfader.remaining);
     let n_xfade = n_xfade_raw.min(dry_n);
     debug_assert!(
@@ -183,15 +181,20 @@ pub(super) fn process_crossfade_sub_block(
     };
     for i in 0..n_xfade {
         let d_l = dry_l[i];
-        let d_r = dry_r[i];
+        let d_r = if process_mono { d_l } else { dry_r[i] };
+        let w_r_in = if out_mono { wet_l[i] } else { wet_r[i] };
         wet_l[i] = d_l + (wet_l[i] - d_l) * mix;
-        wet_r[i] = d_r + (wet_r[i] - d_r) * mix;
+        wet_r[i] = d_r + (w_r_in - d_r) * mix;
         mix += step;
     }
 
     for i in n_xfade..n_xfade_raw {
         scratch.buf_out_l[i] *= mix;
-        scratch.buf_out_r[i] *= mix;
+        if out_mono {
+            scratch.buf_out_r[i] = scratch.buf_out_l[i];
+        } else {
+            scratch.buf_out_r[i] *= mix;
+        }
         mix += step;
     }
 
@@ -200,7 +203,11 @@ pub(super) fn process_crossfade_sub_block(
         for i in n_xfade_raw..n_out {
             if i < dry_n {
                 scratch.buf_out_l[i] = scratch.buf_xfade_dry_l[i];
-                scratch.buf_out_r[i] = scratch.buf_xfade_dry_r[i];
+                scratch.buf_out_r[i] = if process_mono {
+                    scratch.buf_xfade_dry_l[i]
+                } else {
+                    scratch.buf_xfade_dry_r[i]
+                };
             } else {
                 scratch.buf_out_l[i] = 0.0;
                 scratch.buf_out_r[i] = 0.0;
@@ -227,7 +234,7 @@ pub(super) fn process_crossfade_sub_block(
         scratch.buf_out_r,
         n_out,
         output_offset,
-        process_mono,
+        final_out_mono,
     );
 
     SubBlockMetrics {

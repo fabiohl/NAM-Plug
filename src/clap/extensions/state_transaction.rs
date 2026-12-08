@@ -20,6 +20,7 @@ pub(crate) use commit::publish_restore;
 pub(crate) use validate::compute_file_hash;
 pub(crate) use validate::{
     compute_bytes_hash, is_valid_sha256_hex, read_ir_file_bytes, read_model_file_bytes,
+    validate_amp_model_pair_geometry,
 };
 
 #[cfg(test)]
@@ -83,7 +84,7 @@ pub(crate) fn restore_state_transactional(
     ) {
         Ok(v) => v,
         Err(err) => {
-            if loaded_params.model_path.is_some() {
+            if loaded_params.model_path.is_some() || loaded_params.model_basename.is_some() {
                 main_thread
                     .shared
                     .cold

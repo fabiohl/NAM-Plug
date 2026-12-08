@@ -165,7 +165,37 @@ fn sanitize_copy_peak_sum_sq(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
     }
 }
 
+/// Averages `0.5 * (src_l + src_r)`, sanitizes non-finite values (`0.0`),
+/// stores into `dst`, and returns `(peak, sum_sq)` without mutating `src_l`.
+#[inline]
+fn sanitize_copy_mono_downmix_peak_sum_sq(
+    src_l: &[f32],
+    src_r: &[f32],
+    dst: &mut [f32],
+) -> (f32, f32) {
+    let mix_len = core::cmp::min(src_l.len(), src_r.len()).min(dst.len());
+    let mut peak = 0.0f32;
+    let mut sum_sq = 0.0f32;
+    for i in 0..mix_len {
+        let s = 0.5 * (src_l[i] + src_r[i]);
+        let clean = if s.is_finite() { s } else { 0.0 };
+        dst[i] = clean;
+        peak = peak.max(clean.abs());
+        sum_sq += clean * clean;
+    }
+    if dst.len() > mix_len && src_l.len() > mix_len {
+        let (p_tail, sq_tail) = sanitize_copy_peak_sum_sq(&src_l[mix_len..], &mut dst[mix_len..]);
+        peak = peak.max(p_tail);
+        sum_sq += sq_tail;
+    }
+    (peak, sum_sq)
+}
+
 /// Shared fused transfer kernel for wet output and delayed dry output.
+///
+/// When the host provides a mono output bus (`out_r.is_none()`) while the processed
+/// signal is stereo (`!process_mono`), downmixes `0.5 * (L + R)` directly into
+/// `out_l` (matching `NeuralAmpModeler.cpp:906`) without mutating `src_l`.
 #[inline(never)]
 fn copy_channels_fused(
     out_l: &mut Option<&mut [f32]>,
@@ -184,8 +214,15 @@ fn copy_channels_fused(
             .min(src_l.len())
             .min(o_l.len().saturating_sub(output_offset));
         n_l = n;
-        (peak_l, sum_sq_l) =
-            sanitize_copy_peak_sum_sq(&src_l[..n], &mut o_l[output_offset..output_offset + n]);
+        (peak_l, sum_sq_l) = if out_r.is_none() && !process_mono {
+            sanitize_copy_mono_downmix_peak_sum_sq(
+                &src_l[..n],
+                &src_r[..n.min(src_r.len())],
+                &mut o_l[output_offset..output_offset + n],
+            )
+        } else {
+            sanitize_copy_peak_sum_sq(&src_l[..n], &mut o_l[output_offset..output_offset + n])
+        };
     }
     let mut peak_r = 0.0f32;
     let mut sum_sq_r = 0.0f32;
@@ -272,9 +309,22 @@ pub(crate) fn copy_output_from_sub_block_two_pass_ref(
     let mut peak_l = 0.0f32;
     let mut sum_sq_l = 0.0f32;
     if let Some(o_l) = out_l {
-        let n = n_out.min(o_l.len().saturating_sub(output_offset));
-        peak_l = sanitize_copy_peak(&buf_out_l[..n], &mut o_l[output_offset..output_offset + n]);
-        sum_sq_l = compute_sum_sq(&o_l[output_offset..output_offset + n]);
+        let n = n_out
+            .min(buf_out_l.len())
+            .min(o_l.len().saturating_sub(output_offset));
+        if out_r.is_none() && !process_mono {
+            let (p, sq) = sanitize_copy_mono_downmix_peak_sum_sq(
+                &buf_out_l[..n],
+                &buf_out_r[..n.min(buf_out_r.len())],
+                &mut o_l[output_offset..output_offset + n],
+            );
+            peak_l = p;
+            sum_sq_l = sq;
+        } else {
+            peak_l =
+                sanitize_copy_peak(&buf_out_l[..n], &mut o_l[output_offset..output_offset + n]);
+            sum_sq_l = compute_sum_sq(&o_l[output_offset..output_offset + n]);
+        }
     }
     let mut peak_r = 0.0f32;
     let mut sum_sq_r = 0.0f32;
@@ -301,11 +351,21 @@ pub(crate) fn copy_output_from_sub_block_fused_scalar(
     let mut peak_l = 0.0f32;
     let mut sum_sq_l = 0.0f32;
     if let Some(o_l) = out_l {
-        let n = n_out.min(o_l.len().saturating_sub(output_offset));
-        (peak_l, sum_sq_l) = sanitize_copy_peak_sum_sq_scalar(
-            &buf_out_l[..n],
-            &mut o_l[output_offset..output_offset + n],
-        );
+        let n = n_out
+            .min(buf_out_l.len())
+            .min(o_l.len().saturating_sub(output_offset));
+        (peak_l, sum_sq_l) = if out_r.is_none() && !process_mono {
+            sanitize_copy_mono_downmix_peak_sum_sq(
+                &buf_out_l[..n],
+                &buf_out_r[..n.min(buf_out_r.len())],
+                &mut o_l[output_offset..output_offset + n],
+            )
+        } else {
+            sanitize_copy_peak_sum_sq_scalar(
+                &buf_out_l[..n],
+                &mut o_l[output_offset..output_offset + n],
+            )
+        };
     }
     let mut peak_r = 0.0f32;
     let mut sum_sq_r = 0.0f32;

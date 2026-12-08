@@ -10,9 +10,12 @@
 //! 4. Single-chain active inference in Mono configuration.
 //! 5. Audio ports activation gating (zeroing input when inactive, skipping output write).
 
+#[cfg(feature = "dual-mono")]
 use crate::clap::plugin::shared::CONFIG_ID_STEREO;
 use crate::clap::test_util::{self, StereoTestBuffers, TestHost};
+#[cfg(feature = "dual-mono")]
 use clack_common::utils::ClapId;
+#[cfg(feature = "dual-mono")]
 use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
 use clack_host::prelude::*;
 use std::sync::atomic::Ordering;
@@ -49,6 +52,7 @@ fn process_stereo_block(
         .expect("process failed in dual-mono test")
 }
 
+#[cfg(feature = "dual-mono")]
 #[test]
 fn test_dual_mono_stereo_mode_independent_chains() {
     let model_path = test_util::model_path("wavenet_a1_standard.nam");
@@ -115,6 +119,7 @@ fn test_dual_mono_stereo_mode_independent_chains() {
     );
 }
 
+#[cfg(feature = "dual-mono")]
 #[test]
 fn test_dual_mono_zero_crosstalk() {
     let model_path = test_util::model_path("wavenet_a1_standard.nam");
@@ -258,6 +263,7 @@ fn test_dual_mono_zero_crosstalk() {
     }
 }
 
+#[cfg(feature = "dual-mono")]
 #[test]
 fn test_dual_mono_divergent_history_prevents_mono_collapse() {
     let model_path = test_util::model_path("wavenet_a1_standard.nam");
@@ -321,6 +327,7 @@ fn test_dual_mono_divergent_history_prevents_mono_collapse() {
     );
 }
 
+#[cfg(feature = "dual-mono")]
 #[test]
 fn test_mono_mode_single_chain_behavior() {
     let model_path = test_util::model_path("wavenet_a1_standard.nam");
@@ -377,6 +384,50 @@ fn test_mono_mode_single_chain_behavior() {
     }
 }
 
+/// Lean engine (`dual-mono` disabled): the mono chain result is copied to the
+/// right channel instead of bypassing it (R == L), at half the inference cost.
+#[cfg(not(feature = "dual-mono"))]
+#[test]
+fn test_mono_mode_lean_engine_copies_processed_left_to_right() {
+    let model_path = test_util::model_path("wavenet_a1_standard.nam");
+    let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+
+    // Default configuration is Mono (CONFIG_ID_MONO = 0)
+    let params = test_util::make_default_params(Some(model_path));
+    test_util::load_plugin_state(&mut plugin_instance, &params);
+    plugin_instance.call_on_main_thread_callback();
+
+    let audio_config = PluginAudioConfiguration {
+        sample_rate: 48000.0,
+        min_frames_count: 512,
+        max_frames_count: 512,
+    };
+
+    let stopped_processor = plugin_instance.activate(|_, _| (), audio_config).unwrap();
+    let mut started_processor = stopped_processor.start_processing().unwrap();
+
+    let mut bufs = StereoTestBuffers::new(512, 0.0, 0.0);
+    for i in 0..512 {
+        bufs.in_l[i] = (i as f32 * 0.05).sin() * 0.5;
+        bufs.in_r[i] = (i as f32 * 0.1).sin() * 0.5;
+    }
+
+    for _ in 0..5 {
+        process_stereo_block(&mut started_processor, &mut bufs);
+    }
+
+    let max_abs_l = bufs.out_l.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    assert!(max_abs_l > 0.01, "Lean mode processes the Left channel");
+    for i in 0..512 {
+        assert!(
+            (bufs.out_l[i] - bufs.out_r[i]).abs() <= 1e-6,
+            "Lean mode publishes the mono result on both channels (sample {i}: {} vs {})",
+            bufs.out_l[i],
+            bufs.out_r[i]
+        );
+    }
+}
+
 #[test]
 fn test_audio_ports_activation_gating_behavior() {
     let model_path = test_util::model_path("wavenet_a1_standard.nam");
@@ -384,7 +435,9 @@ fn test_audio_ports_activation_gating_behavior() {
     // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
     let shared = unsafe { &*test_util::extract_shared(&mut plugin_instance) };
 
-    // Select Stereo configuration
+    // Select Stereo configuration (only offered with the `dual-mono` feature;
+    // lean builds stay on the Mono configuration).
+    #[cfg(feature = "dual-mono")]
     {
         let handle = plugin_instance.plugin_handle();
         let config_ext = handle

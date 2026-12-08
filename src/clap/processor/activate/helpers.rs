@@ -167,15 +167,19 @@ pub(super) fn adapt_staged_model_for_host_config(
                     format_args!("{e:?}"),
                 )
             })?;
+    let max_amp_frames =
+        crate::clap::extensions::state_transaction::validate::compute_amp_model_max_buffer_size(
+            host_buffer as usize,
+            host_rate,
+            model_rate,
+        );
     if let Some(ref mut model) = m.model_l {
-        model
-            .set_max_buffer_size(host_buffer as usize)
-            .map_err(|e| {
-                static_plugin_error(
-                    errors::activation::MODEL_RESIZE_FAILED,
-                    format_args!("{e:?}"),
-                )
-            })?;
+        model.set_max_buffer_size(max_amp_frames).map_err(|e| {
+            static_plugin_error(
+                errors::activation::MODEL_RESIZE_FAILED,
+                format_args!("{e:?}"),
+            )
+        })?;
         m.prewarm_cost_ns = if prewarm_policy::ADAPTIVE_COST_ENABLED {
             let measure_frames =
                 prewarm_policy::PREWARM_MEASURE_FRAMES.min((host_buffer as usize).max(1));
@@ -185,14 +189,12 @@ pub(super) fn adapt_staged_model_for_host_config(
         };
     }
     if let Some(ref mut model) = m.model_r {
-        model
-            .set_max_buffer_size(host_buffer as usize)
-            .map_err(|e| {
-                static_plugin_error(
-                    errors::activation::MODEL_RESIZE_FAILED,
-                    format_args!("{e:?}"),
-                )
-            })?;
+        model.set_max_buffer_size(max_amp_frames).map_err(|e| {
+            static_plugin_error(
+                errors::activation::MODEL_RESIZE_FAILED,
+                format_args!("{e:?}"),
+            )
+        })?;
     }
     *m.new_resampler = new_res;
     m.new_stream = new_stream;

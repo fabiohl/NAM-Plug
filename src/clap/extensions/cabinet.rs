@@ -20,13 +20,36 @@
 use neural_amp_modeler_rs::common::diagnostics::{NamDiagnostic, NamErrorCode, SystemSnapshot};
 use neural_amp_modeler_rs::common::spsc::GcItem;
 use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimPair;
-use neural_amp_modeler_rs::dsp::cabsim::{compute_nam_tail_budget, validate_single_channel_model};
+use neural_amp_modeler_rs::dsp::cabsim::compute_nam_tail_budget;
 use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
 use neural_amp_modeler_rs::dsp::resampling::{MAX_STREAM_BLOCK, StreamingResampleBuffer};
 use neural_amp_modeler_rs::loader::{LoadOptions, load_and_build_model_from_bytes_named};
 use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// Validates that `model` exposes `1 -> 1` or `1 -> 2` external channel geometry
+/// and that any nested `Container` submodels match that geometry uniformly.
+pub(crate) fn validate_supported_host_model_geometry(
+    model: &StaticModel,
+) -> Result<(usize, usize), (usize, usize)> {
+    let in_ch = model.in_channels();
+    let out_ch = model.num_output_channels();
+    if !matches!((in_ch, out_ch), (1, 1) | (1, 2)) {
+        return Err((in_ch, out_ch));
+    }
+    if let StaticModel::Container(container) = model {
+        for (_, sub) in container.submodels() {
+            let sub_in = sub.in_channels();
+            let sub_out = sub.num_output_channels();
+            if sub_in != in_ch || sub_out != out_ch {
+                return Err((sub_in, sub_out));
+            }
+            validate_supported_host_model_geometry(sub)?;
+        }
+    }
+    Ok((in_ch, out_ch))
+}
 
 /// Supported file formats for the single cabinet slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -198,12 +221,14 @@ impl CabUiMeta {
 /// members (`model_l`, `model_r`, `stream`) directly into [`GcItem::Model`] and
 /// [`GcItem::Streaming`] with **zero** audio-thread deallocations and no engine changes.
 pub struct CabNamSlot {
-    /// Left-channel (or mono) neural cabinet model (`1 in -> 1 out`).
+    /// Left-channel (or coupled `1 -> 2`) neural cabinet model.
     pub model_l: Box<StaticModel>,
-    /// Independent right-channel clone for true dual-mono stereo (`None` in mono builds).
+    /// Independent right-channel clone for dual-mono `1 -> 1` stereo (`None` for mono or `1 -> 2`).
     pub model_r: Option<Box<StaticModel>>,
     /// Dedicated bidirectional host<->model streaming resampler (strict block cardinality).
     pub stream: Box<StreamingResampleBuffer>,
+    /// Pre-allocated mono-downmix scratch (`0.5 * (L + R)`) for `1 -> 2` models fed stereo audio.
+    pub mono_mix_buf: Box<[f32]>,
     /// Native sample rate of the neural cabinet model (Hz).
     pub model_rate: u32,
     /// Host sample rate this slot's resampler was built for (Hz).
@@ -219,6 +244,13 @@ pub struct CabNamSlot {
 }
 
 impl CabNamSlot {
+    /// Returns `true` when the active neural cabinet is a coupled `1 -> 2` model.
+    #[inline]
+    #[must_use]
+    pub fn is_stereo_out(&self) -> bool {
+        self.model_l.num_output_channels() == 2
+    }
+
     /// Host-rate algorithmic latency contributed by this neural cabinet slot.
     #[inline]
     #[must_use]
@@ -260,6 +292,10 @@ impl CabNamSlot {
 
     /// Processes `n_samples` frames cleanly via `StreamingResampleBuffer` with zero RT allocs.
     ///
+    /// For `1 -> 1` cabinets, preserves independent dual-mono `L/R` (or mono mirror).
+    /// For `1 -> 2` cabinets fed stereo input (`!process_mono`), averages input channels
+    /// `0.5 * (L + R)` before running the coupled model into disjoint `out_l`/`out_r`.
+    ///
     /// `in_l`/`in_r` must NOT alias `out_l`/`out_r` and all slices must have length >= `n_samples`.
     #[inline]
     pub fn process_block(
@@ -277,6 +313,8 @@ impl CabNamSlot {
         let max_chunk = self.stream.max_block().max(1);
         let model_l = &mut self.model_l;
         let model_r = &mut self.model_r;
+        let mono_mix_buf = &mut self.mono_mix_buf;
+        let is_one_to_two = model_l.in_channels() == 1 && model_l.num_output_channels() == 2;
         let mut offset = 0usize;
         while offset < n_samples {
             let end = (offset + max_chunk).min(n_samples);
@@ -286,15 +324,40 @@ impl CabNamSlot {
                 &mut out_l[offset..end],
                 &mut out_r[offset..end],
                 |ml_in, mr_in, ml_out, mr_out| {
-                    model_l.process(ml_in, ml_out);
-                    if !process_mono {
-                        if let Some(mr) = model_r.as_mut() {
-                            mr.process(mr_in, mr_out);
+                    let n_mod = ml_out.len();
+                    if is_one_to_two {
+                        let in_ptr = if process_mono {
+                            ml_in.as_ptr()
+                        } else {
+                            let mix_n = n_mod
+                                .min(ml_in.len())
+                                .min(mr_in.len())
+                                .min(mono_mix_buf.len());
+                            for i in 0..mix_n {
+                                mono_mix_buf[i] = 0.5 * (ml_in[i] + mr_in[i]);
+                            }
+                            mono_mix_buf.as_ptr()
+                        };
+                        let in_ptrs = [in_ptr];
+                        let out_ptrs = [ml_out.as_mut_ptr(), mr_out.as_mut_ptr()];
+                        // SAFETY: `in_ptrs` holds 1 valid mono buffer and `out_ptrs` holds
+                        // 2 disjoint writable stereo planes covering `n_mod` frames.
+                        unsafe {
+                            model_l.process_raw(in_ptrs.as_ptr(), out_ptrs.as_ptr(), n_mod);
+                        }
+                    } else {
+                        model_l.process(ml_in, ml_out);
+                        if !process_mono {
+                            if let Some(mr) = model_r.as_mut() {
+                                mr.process(mr_in, mr_out);
+                            } else {
+                                mr_out.copy_from_slice(ml_out);
+                            }
                         } else {
                             mr_out.copy_from_slice(ml_out);
                         }
                     }
-                    ml_out.len()
+                    n_mod
                 },
             );
             offset = end;
@@ -515,19 +578,30 @@ pub fn build_cab_nam_from_bytes(
                 .message("Cabinet NAM build returned empty left model"),
         )
     })?;
-    let mut model_r = loaded.model_r;
-
-    if let Err((in_ch, out_ch)) = validate_single_channel_model(&model_l) {
-        return Err(Box::new(
+    let (cab_in_ch, cab_out_ch) = validate_supported_host_model_geometry(&model_l).map_err(|(in_ch, out_ch)| {
+        Box::new(
             NamDiagnostic::new(NamErrorCode::InvalidModelTopology, sys)
                 .message(format!(
-                    "Cabinet NAM model must be strictly 1-in/1-out (got {in_ch}-in/{out_ch}-out)"
+                    "Cabinet NAM model must be 1-in/1-out or 1-in/2-out (got {in_ch}-in/{out_ch}-out)"
                 ))
-                .hint("Multi-channel or stereo-coupled models are not supported in the single cabinet slot."),
-        ));
-    }
-    if let Some(ref mr) = model_r
-        && let Err((in_ch, out_ch)) = validate_single_channel_model(mr)
+                .hint("Multi-input, >2-channel, or inconsistent container models are not supported in the cabinet slot."),
+        )
+    })?;
+    let mut model_r = if cab_out_ch == 2 {
+        None
+    } else {
+        loaded.model_r
+    };
+    if cab_out_ch == 1
+        && let Some(ref mr) = model_r
+        && let Err((in_ch, out_ch)) =
+            validate_supported_host_model_geometry(mr).and_then(|(ri, ro)| {
+                if ri == cab_in_ch && ro == cab_out_ch {
+                    Ok((ri, ro))
+                } else {
+                    Err((ri, ro))
+                }
+            })
     {
         return Err(Box::new(
             NamDiagnostic::new(NamErrorCode::InvalidModelTopology, sys).message(format!(
@@ -594,10 +668,17 @@ pub fn build_cab_nam_from_bytes(
         memory_bytes: mem_bytes,
     };
 
+    let mono_mix_buf = if cab_out_ch == 2 {
+        vec![0.0f32; max_model_block].into_boxed_slice()
+    } else {
+        Box::new([])
+    };
+
     let slot = CabNamSlot {
         model_l,
         model_r,
         stream,
+        mono_mix_buf,
         model_rate,
         host_rate: safe_host_rate,
         latency_samples,

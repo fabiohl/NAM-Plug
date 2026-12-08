@@ -813,10 +813,14 @@ if [ "$DO_STRICT" -eq 1 ]; then
     RECEIPT_ARGS+=("--strict")
 fi
 
+set +e
 "$RECEIPT_BIN" build-receipt "${RECEIPT_ARGS[@]}" 2>&1 | tee "$RECEIPT_LOG"
-RC=${PIPESTATUS[0]}
+pipestatus=("${PIPESTATUS[@]}")
+set -e
+RC=${pipestatus[0]}
+TRC=${pipestatus[1]}
 
-if [ "$RC" -eq 0 ]; then
+if [ "$RC" -eq 0 ] && [ "$TRC" -eq 0 ]; then
     # The long audit reuses this id so build and long receipts reconcile even
     # when the three commands run as independent processes.
     printf '%s\n' "$NAM_RUN_ID" > "$LOG_DIR/build-run-id"
@@ -839,9 +843,12 @@ if [ "$RC" -eq 0 ]; then
     fi
     emit "PHASE: build_receipt PASS log=$RECEIPT_LOG"
 else
+    [ "$RC" -eq 0 ] && RC="$TRC"
     rm -f "$BUILD_RECEIPT"
     FAILS+=("build_receipt")
     emit "PHASE: build_receipt FAIL rc=$RC log=$RECEIPT_LOG"
+    finish
+    exit 1
 fi
 
 finish

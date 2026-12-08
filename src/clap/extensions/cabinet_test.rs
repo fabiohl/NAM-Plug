@@ -163,6 +163,77 @@ fn ux_metadata_disambiguation_and_all_gear_tags_accepted() {
     assert_eq!(CabAssetKind::detect_from_path(Path::new("a.txt")), None);
 }
 
+#[test]
+fn accepts_1to2_neural_cab_and_averages_stereo_input_while_rejecting_mimo() {
+    let sys = SystemSnapshot::capture();
+
+    // 1->2 Linear cab: ch0 weight=0.5, ch1 weight=-0.25 (bias-free).
+    let cab_1x2 = r#"{
+        "version":"0.6.0",
+        "architecture":"Linear",
+        "sample_rate":48000,
+        "config":{"receptive_field":1,"bias":false,"in_channels":1,"out_channels":2},
+        "weights":[0.5, -0.25]
+    }"#;
+    let (mut slot, meta) = build_cab_nam_from_bytes(
+        cab_1x2.as_bytes(),
+        CabAssetKind::NamModel,
+        Path::new("/tmp/cab_1x2.nam"),
+        48_000,
+        64,
+        true,
+        &sys,
+    )
+    .expect("1->2 cabinet must be accepted");
+    assert_eq!(meta.architecture, "Linear");
+    assert!(slot.is_stereo_out());
+    assert!(
+        slot.model_r.is_none(),
+        "coupled 1->2 slot does not need model_r"
+    );
+
+    // Stereo input (0.6, -0.2) averages to 0.2 -> L=0.1, R=-0.05 (C++ DAW & Standalone rule).
+    let in_l = [0.6f32; 8];
+    let in_r = [-0.2f32; 8];
+    let mut out_l = [0.0f32; 8];
+    let mut out_r = [0.0f32; 8];
+    slot.process_block(&in_l, &in_r, &mut out_l, &mut out_r, 8, false);
+    assert!((out_l[7] - 0.1).abs() < 1e-6, "got L={}", out_l[7]);
+    assert!((out_r[7] + 0.05).abs() < 1e-6, "got R={}", out_r[7]);
+
+    // Mono input (process_mono=true) takes in_l directly (0.6) -> L=0.3, R=-0.15.
+    slot.process_block(&in_l, &in_r, &mut out_l, &mut out_r, 8, true);
+    assert!((out_l[7] - 0.3).abs() < 1e-6, "mono L={}", out_l[7]);
+    assert!((out_r[7] + 0.15).abs() < 1e-6, "mono R={}", out_r[7]);
+
+    // Fail-closed: 2->1, 2->2, 1->3, and Container submodel mismatches must return InvalidModelTopology.
+    let bad_2x1 = r#"{"version":"0.6.0","architecture":"Linear","sample_rate":48000,"config":{"receptive_field":1,"bias":false,"in_channels":2,"out_channels":1},"weights":[0.5,-0.5]}"#;
+    let bad_2x2 = r#"{"version":"0.6.0","architecture":"Linear","sample_rate":48000,"config":{"receptive_field":1,"bias":false,"in_channels":2,"out_channels":2},"weights":[0.5]}"#;
+    let bad_1x3 = r#"{"version":"0.6.0","architecture":"Linear","sample_rate":48000,"config":{"receptive_field":1,"bias":false,"in_channels":1,"out_channels":3},"weights":[0.5,-0.25,0.1]}"#;
+    let bad_container = r#"{
+        "version":"0.6.0","architecture":"SlimmableContainer","sample_rate":48000,
+        "config":{"submodels":[
+            {"max_value":0.5,"model":{"version":"0.6.0","architecture":"Linear","sample_rate":48000,"config":{"receptive_field":1,"bias":false,"in_channels":1,"out_channels":1},"weights":[0.5]}},
+            {"max_value":1.0,"model":{"version":"0.6.0","architecture":"Linear","sample_rate":48000,"config":{"receptive_field":1,"bias":false,"in_channels":1,"out_channels":2},"weights":[0.5,-0.25]}}
+        ]},"weights":[]
+    }"#;
+    for bad in [bad_2x1, bad_2x2, bad_1x3, bad_container] {
+        assert!(
+            build_cab_nam_from_bytes(
+                bad.as_bytes(),
+                CabAssetKind::NamModel,
+                Path::new("/tmp/cab_bad.nam"),
+                48_000,
+                64,
+                true,
+                &sys,
+            )
+            .is_err(),
+            "unsupported cab topology must fail closed"
+        );
+    }
+}
+
 #[cfg(feature = "testing")]
 #[path = "cabinet_test/off_rt_rebuild.rs"]
 mod off_rt_rebuild;

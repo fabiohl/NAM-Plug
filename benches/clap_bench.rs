@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
+#[path = "clap_harness.rs"]
+mod clap_harness;
 mod common;
+
+use clap_harness::{BenchAudio, BenchHost, create_and_activate_bench_plugin};
 
 use clack_common::events::Pckn;
 use clack_common::events::event_types::ParamValueEvent;
 use clack_common::utils::ClapId;
-use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
-use clack_extensions::state::PluginState;
 use clack_host::prelude::*;
 use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, Throughput, criterion_group, criterion_main};
 use nam_plug::clap::extensions::params::{PARAM_BYPASS, PARAM_CAB_BYPASS, PARAM_INPUT_GAIN};
-use nam_plug::clap::plugin::NamClapPlugin;
 use nam_plug::clap::plugin::shared::{CONFIG_ID_MONO, CONFIG_ID_STEREO};
 use nam_plug::clap::test_util::{TempCleanupGuard, asset_hash};
 use neural_amp_modeler_rs::common::params::{ProcessingParams, RtProcessingParams};
@@ -23,144 +24,6 @@ const MICRO_BATCH: usize = 64;
 const BLOCK_SIZE: usize = 64;
 const SPSC_UPDATE_BURST: usize = 64;
 const SPSC_PREFLIGHT_CYCLES: usize = 64;
-
-struct BenchHostShared;
-
-impl SharedHandler<'_> for BenchHostShared {
-    fn request_restart(&self) {}
-    fn request_process(&self) {}
-    fn request_callback(&self) {}
-}
-
-struct BenchHost;
-
-impl HostHandlers for BenchHost {
-    type Shared<'a> = BenchHostShared;
-    type MainThread<'a> = ();
-    type AudioProcessor<'a> = ();
-}
-
-struct BenchAudio {
-    in_l: Vec<f32>,
-    in_r: Vec<f32>,
-    out_l: Vec<f32>,
-    out_r: Vec<f32>,
-    input_ports: AudioPorts,
-    output_ports: AudioPorts,
-    output_events: EventBuffer,
-}
-
-impl BenchAudio {
-    fn new(in_l: Vec<f32>, in_r: Vec<f32>) -> Self {
-        let block_size = in_l.len();
-        assert_eq!(in_r.len(), block_size);
-        Self {
-            in_l,
-            in_r,
-            out_l: vec![0.0; block_size],
-            out_r: vec![0.0; block_size],
-            input_ports: AudioPorts::with_capacity(2, 1),
-            output_ports: AudioPorts::with_capacity(2, 1),
-            output_events: EventBuffer::with_capacity(10),
-        }
-    }
-
-    fn stereo_sine(block_size: usize) -> Self {
-        let (in_l, in_r) = common::generate_stereo_sine_440hz(block_size);
-        Self::new(in_l, in_r)
-    }
-
-    fn process(
-        &mut self,
-        started: &mut StartedPluginAudioProcessor<BenchHost>,
-        input_events_buffer: &EventBuffer,
-    ) -> ProcessStatus {
-        let input_events = InputEvents::from_buffer(input_events_buffer);
-        let mut output_events = OutputEvents::from_buffer(&mut self.output_events);
-        let mut input_channels = [self.in_l.as_mut_slice(), self.in_r.as_mut_slice()];
-        let input_audio = self.input_ports.with_input_buffers([AudioPortBuffer {
-            latency: 0,
-            channels: AudioPortBufferType::f32_input_only(
-                input_channels.iter_mut().map(InputChannel::constant),
-            ),
-        }]);
-        let output_channels = [self.out_l.as_mut_slice(), self.out_r.as_mut_slice()];
-        let mut output_audio = self.output_ports.with_output_buffers([AudioPortBuffer {
-            latency: 0,
-            channels: AudioPortBufferType::f32_output_only(output_channels.into_iter()),
-        }]);
-        started
-            .process(
-                &input_audio,
-                &mut output_audio,
-                &input_events,
-                &mut output_events,
-                None,
-                None,
-            )
-            .expect("CLAP process failed")
-    }
-}
-
-fn create_and_activate_bench_plugin(
-    block_size: usize,
-    params: &ProcessingParams,
-    port_config: u32,
-) -> (
-    PluginInstance<BenchHost>,
-    StoppedPluginAudioProcessor<BenchHost>,
-) {
-    let entry =
-        PluginEntry::load_from_clack::<clack_plugin::entry::SinglePluginEntry<NamClapPlugin>>(
-            c"/bench",
-        )
-        .expect("Failed to load PluginEntry");
-    let host_info = HostInfo::new(
-        "NAM-Plug Bench Host",
-        "NAM-Plug",
-        "https://github.com/fabiohl/NAM-Plug",
-        "0.1.0",
-    )
-    .expect("Failed to create host info");
-    let mut plugin_instance = PluginInstance::<BenchHost>::new(
-        |_| BenchHostShared,
-        |_| (),
-        &entry,
-        c"br.eti.fabiolima.nam-plug",
-        &host_info,
-    )
-    .expect("Failed to create plugin instance");
-
-    let handle = plugin_instance.plugin_handle();
-    if let Some(config_ext) = handle.get_extension::<PluginAudioPortsConfig>() {
-        config_ext
-            .select(&handle, ClapId::new(port_config))
-            .expect("Failed to select audio port configuration");
-    }
-
-    let state_ext = plugin_instance
-        .plugin_handle()
-        .get_extension::<PluginState>()
-        .expect("State extension not found");
-    let state_bytes = serde_json::to_vec(params).expect("Failed to serialize ProcessingParams");
-    let handle = plugin_instance.plugin_handle();
-    state_ext
-        .load(&handle, &mut state_bytes.as_slice())
-        .expect("Failed to load plugin state");
-    if params.model_path.is_some() {
-        nam_plug::clap::test_util::bench_drain_async_model_loading(&mut plugin_instance);
-    }
-
-    let audio_config = PluginAudioConfiguration {
-        sample_rate: SAMPLE_RATE,
-        min_frames_count: block_size as u32,
-        max_frames_count: block_size as u32,
-    };
-    let stopped_processor = plugin_instance
-        .activate(|_, _| (), audio_config)
-        .expect("Failed to activate plugin");
-    (plugin_instance, stopped_processor)
-}
 
 fn model_params(filename: &str) -> ProcessingParams {
     let path = common::model_path(filename);

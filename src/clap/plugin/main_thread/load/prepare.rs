@@ -63,12 +63,11 @@ impl<'a> NamClapMainThread<'a> {
         #[cfg(test)]
         run_test_mid_load_hook(path);
 
-        if model_pair.model_l.is_none() {
-            return Err(Box::new(
-                NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)
-                    .message(format!("Failed to build model: {:?}", path)),
-            ));
-        }
+        crate::clap::extensions::state_transaction::validate_amp_model_pair_geometry(
+            &model_pair,
+            path,
+            sys,
+        )?;
 
         let host_rate = if host_rate == 0 { 48000 } else { host_rate };
         let model_rate = model_pair.sample_rate;
@@ -132,7 +131,14 @@ impl<'a> NamClapMainThread<'a> {
         let model_bytes = model_pair.model_memory_bytes().unwrap_or(0);
 
         let mut model_l = model_pair.model_l;
-        let mut model_r = model_pair.model_r;
+        let is_coupled_stereo_out = model_l
+            .as_deref()
+            .is_some_and(|m| m.num_output_channels() > 1);
+        let mut model_r = if is_coupled_stereo_out {
+            None
+        } else {
+            model_pair.model_r
+        };
 
         // Derive full WaveNet weights for main-thread slimmable rebuild. This is
         // the same helper used in state_transaction.rs.
@@ -159,8 +165,13 @@ impl<'a> NamClapMainThread<'a> {
                 })?,
             ));
 
+            let max_amp_frames = crate::clap::extensions::state_transaction::validate::compute_amp_model_max_buffer_size(
+                buffer_size,
+                host_rate,
+                model_rate,
+            );
             if let Some(ref mut model) = model_l
-                && let Err(e) = model.set_max_buffer_size(buffer_size)
+                && let Err(e) = model.set_max_buffer_size(max_amp_frames)
             {
                 return Err(Box::new(
                     NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)
@@ -169,7 +180,7 @@ impl<'a> NamClapMainThread<'a> {
                 ));
             }
             if let Some(ref mut model) = model_r
-                && let Err(e) = model.set_max_buffer_size(buffer_size)
+                && let Err(e) = model.set_max_buffer_size(max_amp_frames)
             {
                 return Err(Box::new(
                     NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)

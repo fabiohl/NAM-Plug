@@ -488,6 +488,7 @@ fn t02_pre_calibration_detector_and_pre_ir_natural_tail() {
     let _ = std::fs::remove_file(&ir_path);
 }
 
+#[cfg(feature = "dual-mono")]
 #[test]
 fn t03_threshold_off_at_minus_90_and_stereo_channel_independence() {
     let model = test_util::model_path("lstm.nam");
@@ -657,6 +658,7 @@ fn t04_live_clap_automation_mode_switch_and_state_migration() {
 }
 
 #[cfg(feature = "heap-audit")]
+#[cfg(feature = "dual-mono")]
 #[test]
 fn t05_musical_gate_rt_zero_alloc_proof() {
     use neural_amp_modeler_rs::common::alloc_audit::{

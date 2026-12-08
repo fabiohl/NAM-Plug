@@ -1017,6 +1017,13 @@ fn cmd_build_receipt(args: &[String]) {
         &bolt_proof,
     );
 
+    // Strict parity with the sibling consumer's release gate: a path-patched
+    // engine must resolve to the pinned commit (clean tree) or the receipt
+    // is not trustworthy for release.
+    if !engine_provenance.is_pinned() {
+        gaps.push("engine_unpinned".to_string());
+    }
+
     gaps.sort();
     gaps.dedup();
 

@@ -343,8 +343,14 @@ impl<'a> NamClapMainThread<'a> {
                 }
             };
 
+        let max_amp_frames =
+            crate::clap::extensions::state_transaction::validate::compute_amp_model_max_buffer_size(
+                buffer_size,
+                sample_rate,
+                model_rate,
+            );
         if let Some(ref mut model) = model_l
-            && let Err(e) = model.set_max_buffer_size(buffer_size)
+            && let Err(e) = model.set_max_buffer_size(max_amp_frames)
         {
             restore.pending = Some(PendingModel {
                 generation,
@@ -367,7 +373,7 @@ impl<'a> NamClapMainThread<'a> {
         }
 
         if let Some(ref mut model) = model_r
-            && let Err(e) = model.set_max_buffer_size(buffer_size)
+            && let Err(e) = model.set_max_buffer_size(max_amp_frames)
         {
             restore.pending = Some(PendingModel {
                 generation,

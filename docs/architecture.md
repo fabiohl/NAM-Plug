@@ -443,10 +443,11 @@ To ensure strict separation of concerns, the real-time audio processor lifecycle
 4. **Input Gain, IN Metering & Stage:** Applies user input gain (SIMD + `ParamSmoother`), records post-trim/pre-model IN peak and EWMA RMS telemetry, injects anti-subnormal dither (`-220 dBFS`), evaluates the Noise Gate FSM, and applies input calibration (`smoother_cal_in`).
 5. **Neural Inference (`run_inference()`):**
    - Upsamples host sample rate to native 48 kHz via minimum-phase polyphase `NamResampler` (bypassed if host rate is 48 kHz).
-   - Runs `NamModel::process()` (with optional 2x/4x oversampling around neural activations).
+   - Accepts validated `1→1` (mono / dual-mono `model_l`/`model_r`) and coupled `1→2` (mono-in / stereo-out `model_l`) external amp models (with optional 2x/4x oversampling; off-RT buffer pre-sizing via `compute_amp_model_max_buffer_size` covers resampling + 4× OS). `Sequential` chains with multichannel interior stages remain accepted; MIMO (`>=2` in), `>2` out, `0`-ch, and inconsistent `Container` submodels are rejected fail-closed off-RT (`InvalidModelTopology` / `E1305`).
+   - **DAW Routing Policy (`NeuralAmpModeler.cpp:393,780,877`):** `1→1` preserves independent L/R dual-mono; `1→2` averages stereo host inputs `0.5 * (L + R)` before Stage 1, triggers `MusicalNoiseGate` coherently (`apply_shared_gain_stereo`), and emits stereo L/R; mono host output buses (`out_r` absent) downmix stereo signals `0.5 * (L + R)` (`NeuralAmpModeler.cpp:906`), including stereo dry bypass.
    - Downsamples 48 kHz back to host sample rate.
 6. **Output Stage & Degradation Check:** Compensates dither, applies `Silence` gate fade ramps or `Musical` downward-expander gain, applies output calibration/normalization (`smoother_cal_out`), and checks block deadlines for `AdaptiveCompute` CPU fallback.
-7. **Cabinet Stage (Optional Single Exclusive Slot):** Executes either Uniform-Partitioned Overlap-Save (UPOLS) frequency-domain convolution (`WavIr` via `ConvEngine::process()`) for `.wav` IRs **or** a dedicated 1-in/1-out neural cabinet model (`NamModel` dual-mono `model_l`/`model_r` with dedicated `StreamingResampleBuffer`, off-RT dirty/generation rebuilds on sample-rate/oversampling changes, strict unity gain isolated from amp calibration and `IrLevelPolicy`, and fail-closed WaveNet post-stack `head` rejection scoped strictly to the cabinet slot). Independent `PARAM_CAB_BYPASS` (13) routes the cabinet stage through a latency-aligned `DryDelayLine`, 64-sample cosine crossfade, lazy `reset()` on re-engagement, and steady-state DSP skip while preserving constant host PDC.
+7. **Cabinet Stage (Optional Single Exclusive Slot):** Executes either Uniform-Partitioned Overlap-Save (UPOLS) frequency-domain convolution (`WavIr` via `ConvEngine::process()`) for `.wav` IRs **or** a dedicated `1→1` or `1→2` neural cabinet model (`CabNamSlot` with dedicated `StreamingResampleBuffer`, off-RT dirty/generation rebuilds on sample-rate/oversampling changes, averaging `0.5 * (amp_L + amp_R)` when feeding stereo amp output into a `1→2` cabinet, strict unity gain isolated from amp calibration and `IrLevelPolicy`). Compatible WaveNet post-stack heads are supported by the engine; MIMO/`>2`-ch/inconsistent `Container` models fail closed. Independent `PARAM_CAB_BYPASS` (13) routes the cabinet stage through a latency-aligned `DryDelayLine`, 64-sample cosine crossfade, lazy `reset()` on re-engagement, and steady-state DSP skip while preserving constant host PDC.
 8. **Output Gain, Clipping & OUT Metering:** Applies output gain (SIMD + `ParamSmoother`), enforces hard clipping at `+0 dBFS` if configured, and updates OUT peak and EWMA RMS telemetry atomics.
 
 ### 6.2 Branchless FMA Bypass Crossfader (`process_crossfade_sub_block`)
@@ -545,7 +546,7 @@ To reconcile CLAP synchronous reset requirements with hard real-time deadlines:
 
 1. **Phase Zero (Synchronous `reset()`):** Calls `NamModel::prewarm_reset()` in-place for active models (`model_l` and `model_r`), clearing filter/delay-line histories, phases, FIFOs, and smoothers without heap allocations. Rate/buffer bookkeeping is preserved. For LSTM and WaveNet A1, phase-zero runtime is < 50 µs, fully satisfying the universal real-time callback budget (p99 ≤ 1.33 ms @ 48 kHz). For WaveNet A2 cascade, the frozen engine structure requires ~2.1 ms p50 for phase zero (~3.2 ms total mono / ~6.4 ms total stereo dual-mono), which inherently breaches the universal 1.33 ms RT budget. This is formally classified as an architectural GAP (GAP-RESET-A2-ENVELOPE), with documented risk of xruns during seek/reset on quantum ≤ 64 frames @ 48 kHz (or ≤ 128 @ 96 kHz). Relaxing the budget to manufacture a PASS is prohibited.
 2. **Phase One (Proportional Prewarm Amortization):** The stabilization zero feed is amortized across subsequent audio callbacks using `compute_prewarm_step()`. The step scales dynamically with callback frame count and is strictly bounded by the callback period safety margin (75% budget minus overhead). In dual-mono mode (`chains = 2`), the sample step budget is scaled by active chains so that stepping both models never exceeds the real-time deadline.
-3. **Liveness & Zero-Budget Starvation Fallback:** When host callbacks are too small to fit even a single sample without breaching RT deadlines (`available_ns < step_cost_ns`), prewarm work is deferred (`step = 0`) to preserve the audio deadline and output remains strictly on the latency-compensated dry path (`process_dry_contained_block`). If zero-budget callbacks persist, upon reaching `PREWARM_ZERO_BUDGET_STARVATION_LIMIT` (64 callbacks), the transition triggers a single host callback request (`host.request_callback()`) and increments `prewarm_starvation_epoch` telemetry. Subsequent zero-budget callbacks do NOT re-request host callbacks, preventing callback storms. Any elevated EWMA sample cost is cleared to retry against conservative table costs. When the host resumes standard quantum, prewarm converges deterministically and wet processing commences with bit-exact parity matching a fresh instance.
+3. **Liveness & Zero-Budget Starvation Fallback:** When host callbacks are too small to fit even a single sample without breaching RT deadlines (`available_ns < step_cost_ns`), prewarm work is deferred (`step = 0`) to preserve the audio deadline and output remains strictly on the latency-compensated dry path (`process_dry_contained_block`). If zero-budget callbacks persist, upon reaching `PREWARM_ZERO_BUDGET_STARVATION_LIMIT` (64 callbacks), the transition triggers a single host callback request (`host.request_callback()`) and increments `prewarm_starvation_epoch` telemetry. Subsequent zero-budget callbacks do NOT re-request host callbacks, preventing callback storms. Any elevated EWMA sample cost is cleared to retry against conservative table costs. When the host resumes standard quantum, prewarm converges deterministically and wet processing commences with deterministic parity matching a fresh instance.
 
 ---
 
@@ -848,7 +849,32 @@ flatpak uninstall --user org.freedesktop.LinuxAudio.Plugins.NAMPlug
 
 ---
 
-## 11. References
+## 11. Support, Evidence & Provenance Matrix (Sprint 6)
+
+The DAW host owns the routing policy; the engine remains host-agnostic. The
+table below is the release-facing summary for the Gateway 1.1 / Plugin 0.8.0
+campaign. "Verified" means a test in this repository actually ran in debug or
+release; it does not imply universal model parity.
+
+| Area | Behavior | Evidence | Limits / GAP |
+|:--- |:--- |:--- |:--- |
+| Amp `1→1` | Independent L/R dual-mono, mono preserved | `tests/clap/clap_parity_multi_sr.rs`, `tests/cabinet_slot_and_bypass_test.rs`, C++/`f64` oracle suites | Near-bit-exact only on covered fixtures; non-zero ESR. |
+| Amp `1→2` | Stereo host inputs averaged `0.5*(L+R)` before inference; stereo L/R output | `tests/cabinet_slot_and_bypass_test.rs::t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit`; `benches/multichannel_clap.rs` | Formal artifact certification requires Sprint 5/6 operator gates. |
+| Amp `2→1`, `2→2`, `>=2`-in, `>2`-out, inconsistent `Container` | Fail-closed off-RT `InvalidModelTopology` (`E1305`), previous model/state preserved | `tests/cabinet_slot_and_bypass_test.rs` fail-closed guards; state-transaction tests | Arbitrary MIMO is not a host contract. |
+| Cabinet WAV IR | UPOLS convolution, independent latency-aligned bypass | `tests/cabinet_slot_and_bypass_test.rs`, `tests/ir_level_policy_test.rs` | — |
+| Neural cabinet `1→1` / `1→2` | Unity gain, isolated from amp calibration/`IrLevelPolicy`; `1→2` fed by stereo amp averages `0.5*(L+R)` | `tests/cabinet_slot_and_bypass_test.rs`; C++/`f64` oracle parity | — |
+| WaveNet post-stack `config.head` cabinet | Accepted when well-formed (`1→1`); unbuildable head weight streams fail closed | `t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected` (valid head accepted + broken-weight rejection) | Earlier fixture was malformed and masked this behavior; corrected in Sprint 6. |
+| `Sequential 1→2→1` interior | Accepted as external `1→1`; fail-closed for broken links/containers | `tests/cabinet_slot_and_bypass_test.rs` | — |
+| Host bypass / gate / PDC | 64-sample crossfade, constant latency, mono downmix on mono buses | `tests/processor_bypass_test.rs`, `tests/cabinet_slot_and_bypass_test.rs`, `heap-audit` | — |
+| RT safety | Zero allocation/deallocation/locks/panic in callback | `heap-audit` phase; static RT allocation lints | Planar `1→2` deadline/jitter under contention remains a Sprint 5 GAP. |
+| Engine provenance | `ENGINE_COMMIT` pin `380e06e` (published `origin/main`); `[patch.crates-io]` points at the local sibling tree | `target/dist/build-receipt.json`: `pinned_commit=380e06e`, `resolved_commit` = local dev HEAD, `gaps=["engine_unpinned"]`, `status=FAILED` (strict) | Not release-certifiable until the engine dev commits are published and the pin/lock are updated by the release flow (operator authorization). |
+| Platform | Ubuntu Linux x86-64-v3 (AVX2/FMA) reference | CI + local gates | macOS/ARM/Windows native execution is not evidenced here. |
+
+---
+
+## 12. References
+
+
 
 - [`NeuralAmpModeler-rs`](https://github.com/fabiohl/NeuralAmpModeler-rs) — Neural Amp Modeler DSP engine library.
 - [CLAP (CLever Audio Plug-in) Specification](https://cleveraudio.org/) — Official CLAP plugin specification.

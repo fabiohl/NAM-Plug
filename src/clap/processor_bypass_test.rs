@@ -3,21 +3,30 @@
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "dual-mono")]
     use crate::clap::extensions::params::PARAM_BYPASS;
+    #[cfg(feature = "dual-mono")]
     use crate::clap::plugin::shared::CONFIG_ID_STEREO;
     use crate::clap::test_util::{self, StereoTestBuffers};
+    #[cfg(feature = "dual-mono")]
     use clack_common::events::Pckn;
+    #[cfg(feature = "dual-mono")]
     use clack_common::events::event_types::ParamValueEvent;
+    #[cfg(feature = "dual-mono")]
     use clack_common::utils::ClapId;
+    #[cfg(feature = "dual-mono")]
     use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
     use clack_host::prelude::*;
+    #[cfg(feature = "dual-mono")]
     use neural_amp_modeler_rs::testing::metrics::max_abs_diff;
 
+    #[cfg(feature = "dual-mono")]
     struct ProcessedStereo {
         out_l: Vec<f32>,
         out_r: Vec<f32>,
     }
 
+    #[cfg(feature = "dual-mono")]
     fn run_stereo_block(bypass: bool, in_l: &[f32], in_r: &[f32]) -> ProcessedStereo {
         let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
 
@@ -82,6 +91,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_zero_alloc_process_bypass() {
         let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
@@ -155,6 +165,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_bypass_preserves_independent_stereo_channels() {
         let n = 512;
@@ -177,6 +188,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_bypass_preserves_phase_opposition_cancellation() {
         let n = 512;
@@ -202,6 +214,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_bypass_r_only_impulse_stays_on_r() {
         let n = 512;
@@ -225,6 +238,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_wet_path_dual_mono_independence() {
         let n = 512;
@@ -247,6 +261,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_in_place_stereo_no_aliasing_corruption() {
         // Host re-uses the same buffers for input and output (CLAP in-place
@@ -337,6 +352,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_wet_path_r_only_impulse_stays_on_r() {
         let n = 512;

@@ -298,6 +298,92 @@ pub(crate) fn canonical_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Validates that a constructed amp `LoadedModelPair` exposes `1 -> 1` (mono or
+/// dual-mono) or `1 -> 2` (mono-in / stereo-out) external channel geometry.
+///
+/// Composite chains (`Sequential`) whose external interface is `1 -> 1` or `1 -> 2`
+/// remain accepted even when intermediate stages expand to multiple internal channels;
+/// MIMO (`>= 2 in`), `> 2` output channels, `0`-channel, and `Container`
+/// submodels with mismatched geometry are rejected fail-closed off-RT before any
+/// state or SPSC publication.
+pub(crate) fn validate_amp_model_pair_geometry(
+    pair: &neural_amp_modeler_rs::loader::LoadedModelPair,
+    path: &Path,
+    sys: &neural_amp_modeler_rs::common::diagnostics::SystemSnapshot,
+) -> Result<(), Box<NamDiagnostic>> {
+    let Some(ref model_l) = pair.model_l else {
+        return Err(Box::new(
+            NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)
+                .message(format!("Failed to build model: {:?}", path)),
+        ));
+    };
+
+    let (l_in, l_out) =
+        crate::clap::extensions::cabinet::validate_supported_host_model_geometry(model_l).map_err(
+            |(in_ch, out_ch)| {
+                Box::new(
+                    NamDiagnostic::new(NamErrorCode::InvalidModelTopology, sys)
+                        .message(format!(
+                            "Unsupported amp model channel geometry (left: {in_ch}-in/{out_ch}-out) in {:?}",
+                            path
+                        ))
+                        .hint(
+                            "This host supports 1-in/1-out and 1-in/2-out external amp models; multi-input, >2-channel, or mismatched container models are rejected before activation.",
+                        )
+                        .param("in_channels", in_ch.to_string())
+                        .param("out_channels", out_ch.to_string()),
+                )
+            },
+        )?;
+
+    if l_out == 1
+        && let Some(model_r) = pair.model_r.as_deref()
+        && let Err((in_ch, out_ch)) =
+            crate::clap::extensions::cabinet::validate_supported_host_model_geometry(model_r)
+                .and_then(|(ri, ro)| {
+                    if ri == l_in && ro == l_out {
+                        Ok((ri, ro))
+                    } else {
+                        Err((ri, ro))
+                    }
+                })
+    {
+        return Err(Box::new(
+            NamDiagnostic::new(NamErrorCode::InvalidModelTopology, sys)
+                .message(format!(
+                    "Unsupported amp model channel geometry (right: {in_ch}-in/{out_ch}-out) in {:?}",
+                    path
+                ))
+                .hint(
+                    "Right dual-mono amp instance must match left 1-in/1-out geometry.",
+                )
+                .param("in_channels", in_ch.to_string())
+                .param("out_channels", out_ch.to_string()),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Computes worst-case neural-rate buffer capacity for off-RT `set_max_buffer_size`,
+/// accounting for host->model resampling expansion and up to 4x oversampling.
+pub(crate) fn compute_amp_model_max_buffer_size(
+    host_buffer_size: usize,
+    host_rate: u32,
+    model_rate: u32,
+) -> usize {
+    const MAX_RESAMP: usize = neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
+    let resamp_max = if host_buffer_size == 0 {
+        MAX_RESAMP
+    } else {
+        let clamped_host = u64::from(host_rate.clamp(4_000, 384_000));
+        let safe_model = u64::from(model_rate.max(1));
+        let capped_block = host_buffer_size.min(MAX_RESAMP) as u64;
+        ((capped_block * safe_model).div_ceil(clamped_host) as usize + 64).min(MAX_RESAMP)
+    };
+    resamp_max.saturating_mul(4)
+}
+
 /// Builds a model pair + resampler from already-read, hash-verified bytes
 /// (anti-TOCTOU single-read path).
 pub(crate) fn build_model_resources_from_bytes(
@@ -324,12 +410,7 @@ pub(crate) fn build_model_resources_from_bytes(
         )
     })?;
 
-    if model_pair.model_l.is_none() {
-        return Err(Box::new(
-            NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)
-                .message(format!("Failed to build model: {:?}", path)),
-        ));
-    }
+    validate_amp_model_pair_geometry(&model_pair, path, sys)?;
 
     let model_rate = model_pair.sample_rate;
     if host_rate != model_rate {
@@ -347,14 +428,23 @@ pub(crate) fn build_model_resources_from_bytes(
     let topology = model_pair.topology.clone();
 
     let mut model_l = model_pair.model_l;
-    let mut model_r = model_pair.model_r;
+    let is_coupled_stereo_out = model_l
+        .as_deref()
+        .is_some_and(|m| m.num_output_channels() > 1);
+    let mut model_r = if is_coupled_stereo_out {
+        None
+    } else {
+        model_pair.model_r
+    };
     let input_mult_adj = model_pair.input_mult_adj;
     let output_mult_adj = model_pair.output_mult_adj;
+    let max_amp_frames =
+        compute_amp_model_max_buffer_size(buffer_size as usize, host_rate, model_rate);
 
     // Pre-size model if buffer size is known (borrow ends before model_l is moved)
     if buffer_size > 0
         && let Some(ref mut model) = model_l
-        && let Err(e) = model.set_max_buffer_size(buffer_size as usize)
+        && let Err(e) = model.set_max_buffer_size(max_amp_frames)
     {
         return Err(Box::new(
             NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)
@@ -366,7 +456,7 @@ pub(crate) fn build_model_resources_from_bytes(
 
     if buffer_size > 0
         && let Some(ref mut model) = model_r
-        && let Err(e) = model.set_max_buffer_size(buffer_size as usize)
+        && let Err(e) = model.set_max_buffer_size(max_amp_frames)
     {
         return Err(Box::new(
             NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)

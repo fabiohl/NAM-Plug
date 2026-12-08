@@ -53,6 +53,10 @@ fn apply_dc_blocker(
     }
 }
 
+/// Runs the optional cabinet slot and post-cabinet DC blocker.
+///
+/// Returns `true` if the signal after the cabinet stage is still effectively mono
+/// (`process_mono` input and not expanded by an active `1 -> 2` neural cabinet).
 #[inline(never)]
 pub(super) fn process_cabinet_stage(
     cab: &mut CabinetStage<'_>,
@@ -61,15 +65,16 @@ pub(super) fn process_cabinet_stage(
     n_out: usize,
     process_mono: bool,
     rt_status: &RtStatusFlags,
-) {
+) -> bool {
     if n_out == 0 {
-        return;
+        return process_mono;
     }
     let Some(ref mut slot) = *cab.cab_slot else {
         cab.cab_bypass_xfade.active = false;
         apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, process_mono);
-        return;
+        return process_mono;
     };
+    let cab_is_stereo_out = matches!(slot, CabSlotDsp::NamModel(nam) if nam.is_stereo_out());
     cab.cab_dry_delay.process_block(
         &buf_out_l[..n_out],
         &buf_out_r[..n_out],
@@ -87,7 +92,7 @@ pub(super) fn process_cabinet_stage(
             buf_out_r[..n_out].copy_from_slice(&cab.buf_cab_dry_r[..n_out]);
         }
         apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, process_mono);
-        return;
+        return process_mono;
     }
     if *cab.cab_needs_reset && (!cab.cab_bypass || !cab.cab_bypass_xfade.target) {
         match slot {
@@ -113,7 +118,7 @@ pub(super) fn process_cabinet_stage(
                     buf_out_r[..n_out].copy_from_slice(&cab.buf_cab_dry_r[..n_out]);
                 }
                 apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, process_mono);
-                return;
+                return process_mono;
             }
         }
     }
@@ -151,7 +156,11 @@ pub(super) fn process_cabinet_stage(
             *cab.cab_nam_dirty = true;
         }
     }
+    let out_mono = process_mono && !cab_is_stereo_out;
     if cab.cab_bypass_xfade.active {
+        if cab_is_stereo_out && process_mono {
+            cab.buf_cab_dry_r[..n_out].copy_from_slice(&cab.buf_cab_dry_l[..n_out]);
+        }
         blend_cabinet_crossfade(
             cab.cab_bypass_xfade,
             &cab.buf_cab_dry_l[..n_out],
@@ -159,7 +168,7 @@ pub(super) fn process_cabinet_stage(
             &mut buf_out_l[..n_out],
             &mut buf_out_r[..n_out],
             n_out,
-            process_mono,
+            out_mono,
         );
         if !cab.cab_bypass_xfade.active
             && cab.cab_bypass
@@ -168,7 +177,8 @@ pub(super) fn process_cabinet_stage(
             *cab.cab_needs_reset = true;
         }
     }
-    apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, process_mono);
+    apply_dc_blocker(cab, buf_out_l, buf_out_r, n_out, out_mono);
+    out_mono
 }
 
 #[cold]

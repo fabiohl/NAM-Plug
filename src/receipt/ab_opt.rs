@@ -922,7 +922,7 @@ pub fn evaluate_ceremony(
         if !regressed.is_empty() {
             verdict_reason = "bolt_tail_regression".to_string();
             rollback = format!(
-                "BOLT regressed p99 or max tail (> {BOLT_MAX_TAIL_REGRESSION_PCT:.1}%) on topology ({}); PGO-only is the explicit fallback.",
+                "BOLT regressed p99 (> 0.0%) or max tail (> {BOLT_MAX_TAIL_REGRESSION_PCT:.1}%) on topology ({}); PGO-only is the explicit fallback.",
                 regressed.join(", ")
             );
         } else {

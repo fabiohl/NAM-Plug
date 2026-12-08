@@ -136,24 +136,35 @@ pub(super) fn drain_tail_into(
         cab.cab_bypass_xfade.active = false;
         return 0;
     };
+    let amp_is_stereo_out = ctx
+        .active_model_l
+        .as_deref()
+        .is_some_and(|m| m.num_output_channels() > 1);
+    let drain_mono = process_mono && !amp_is_stereo_out;
+    let cab_is_stereo_out = matches!(slot, CabSlotDsp::NamModel(nam) if nam.is_stereo_out());
+    let tail_out_mono = drain_mono && !cab_is_stereo_out;
     cab.cab_dry_delay.process_block(
         &cab.buf_cab_zero_l[..n_samples],
         &cab.buf_cab_zero_r[..n_samples],
         &mut cab.buf_cab_dry_l[..n_samples],
         &mut cab.buf_cab_dry_r[..n_samples],
         n_samples,
-        process_mono,
+        drain_mono,
     );
     if cab.cab_bypass && !cab.cab_bypass_xfade.active {
         *cab.cab_needs_reset = true;
         return 0;
     }
-    let drain = n_samples.min(slot.remaining_tail_samples(process_mono));
+    let drain = n_samples.min(slot.remaining_tail_samples(drain_mono));
 
     if drain > 0 {
+        buf_out_l[..drain].fill(0.0);
+        if !tail_out_mono {
+            buf_out_r[..drain].fill(0.0);
+        }
         match slot {
             CabSlotDsp::WavIr(pair) => {
-                if !process_mono {
+                if !drain_mono {
                     pair.drain_tail_stereo(
                         &mut buf_out_l[..drain],
                         &mut buf_out_r[..drain],
@@ -171,7 +182,7 @@ pub(super) fn drain_tail_into(
                     &mut buf_out_l[..drain],
                     &mut buf_out_r[..drain],
                     drain,
-                    process_mono,
+                    drain_mono,
                 );
             }
         }
@@ -183,7 +194,7 @@ pub(super) fn drain_tail_into(
                 &mut buf_out_l[..drain],
                 &mut buf_out_r[..drain],
                 drain,
-                process_mono,
+                tail_out_mono,
             );
             if !cab.cab_bypass_xfade.active && cab.cab_bypass {
                 *cab.cab_needs_reset = true;
@@ -196,7 +207,7 @@ pub(super) fn drain_tail_into(
             smoother_cal_out,
             &mut DynamicHysteresis::new(),
             ctx.rt_status,
-            *ctx.process_mono,
+            tail_out_mono,
             ctx.adaptive,
             shared_sample_rate,
         );
@@ -213,7 +224,7 @@ pub(super) fn drain_tail_into(
             false,
             false,
             &mut false,
-            process_mono,
+            tail_out_mono,
         );
     } else {
         advance_smoother_if_active(smoother_cal_out, n_samples);
@@ -227,7 +238,7 @@ pub(super) fn drain_tail_into(
             false,
             false,
             &mut false,
-            process_mono,
+            tail_out_mono,
         );
     }
 
@@ -259,6 +270,13 @@ pub(super) fn process_tail_drain(
     shared_sample_rate: u32,
     gain_steps: &[GainStep],
 ) -> (f32, f32, f32, f32) {
+    let amp_is_stereo_out = ctx
+        .active_model_l
+        .as_deref()
+        .is_some_and(|m| m.num_output_channels() > 1);
+    let cab_is_stereo_out =
+        matches!(*cab.cab_slot, Some(CabSlotDsp::NamModel(ref nam)) if nam.is_stereo_out());
+    let tail_out_mono = process_mono && !amp_is_stereo_out && !cab_is_stereo_out;
     let drained = drain_tail_into(
         n_samples,
         ctx,
@@ -298,6 +316,6 @@ pub(super) fn process_tail_drain(
         buf_out_r,
         n_samples,
         output_offset,
-        process_mono,
+        tail_out_mono,
     )
 }
