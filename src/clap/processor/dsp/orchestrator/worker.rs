@@ -425,28 +425,50 @@ impl<'p> ParamTarget<'p> {
             PARAM_DC_BLOCKER => {
                 let on = bypass_f32_to_bool(val);
                 if publish {
-                    self.ui_to_rt
+                    let prev = self
+                        .ui_to_rt
                         .param_dc_blocker
-                        .store(u32::from(on), Ordering::Relaxed);
+                        .swap(u32::from(on), Ordering::Relaxed);
+                    if prev != u32::from(on) {
+                        // The conditioning cache is refreshed from this atomic
+                        // on the next generation check; publish a generation
+                        // bump so a host event applied mid-process is not
+                        // delayed until some unrelated GUI interaction.
+                        self.ui_to_rt
+                            .gui_param_generation
+                            .fetch_add(1, Ordering::Release);
+                    }
                 }
                 None
             }
             PARAM_GATE_ACTIVE => {
                 let on = bypass_f32_to_bool(val);
                 if publish {
-                    self.ui_to_rt
+                    let prev = self
+                        .ui_to_rt
                         .param_gate_active
-                        .store(u32::from(on), Ordering::Relaxed);
+                        .swap(u32::from(on), Ordering::Relaxed);
+                    if prev != u32::from(on) {
+                        self.ui_to_rt
+                            .gui_param_generation
+                            .fetch_add(1, Ordering::Release);
+                    }
                 }
                 None
             }
             PARAM_OUTPUT_LIMIT => {
                 let idx = val.round().clamp(0.0, 2.0) as u8;
+                let encoded = output_limit_to_u8(output_limit_from_u8(idx));
                 if publish {
-                    self.ui_to_rt.param_output_limit.store(
-                        output_limit_to_u8(output_limit_from_u8(idx)),
-                        Ordering::Relaxed,
-                    );
+                    let prev = self
+                        .ui_to_rt
+                        .param_output_limit
+                        .swap(encoded, Ordering::Relaxed);
+                    if prev != encoded {
+                        self.ui_to_rt
+                            .gui_param_generation
+                            .fetch_add(1, Ordering::Release);
+                    }
                 }
                 None
             }

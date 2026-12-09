@@ -35,6 +35,7 @@ use neural_amp_modeler_rs::common::alloc_audit::{
     TrackingGuard, get_alloc_count, get_dealloc_count, get_realloc_count,
 };
 use neural_amp_modeler_rs::common::params::ProcessingParams;
+use neural_amp_modeler_rs::dsp::oversample::OversampleFactor;
 use neural_amp_modeler_rs::loader::nam_json::{WeightsLayout, parse_nam_json};
 use neural_amp_modeler_rs::loader::namb_encoder::encode_namb;
 use neural_amp_modeler_rs::testing::reference_oracle::{PrecisionConfig, oracle_forward};
@@ -242,6 +243,15 @@ fn cab_kind_str(path: &Path) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Sets `params.oversample` in an already serialised v1+ state envelope.
+fn with_oversample_4x(state: Vec<u8>) -> Vec<u8> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&state).expect("state envelope must be JSON");
+    value["params"]["oversample"] =
+        serde_json::to_value(OversampleFactor::X4).expect("serialize oversample factor");
+    serde_json::to_vec(&value).expect("serialize patched state envelope")
 }
 
 fn make_v2_state(
@@ -999,16 +1009,19 @@ fn t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit() {
         }"#,
     );
 
-    let state_1x2 = make_v2_state(
+    let state_1x2 = with_oversample_4x(make_v2_state(
         Some(&seq_1x2_amp),
         Some(&cab_1x2_path),
         "peak-normalized",
         CalibrationConfig::default(),
         false,
-    );
+    ));
     load_state(&mut instance, &state_1x2).expect("1->2 amp + 1->2 cab state must load");
 
-    // Host 44.1 kHz != Model 48 kHz + 4x oversampling toggled on block 0 -> full stereo pipeline zero-alloc!
+    // 4x oversampling is requested through the persisted state before
+    // activation, so activate() builds the X4 engines for the whole run
+    // (a request made after activation would only take effect after a host
+    // restart; see `t08_5_...` for that lifecycle).
     let mut proc = activate_with_block(&mut instance, 44_100.0, BLOCK);
     let sig_l = vec![0.4f32; BLOCK * 10];
     let sig_r = vec![0.2f32; BLOCK * 10];
@@ -1019,15 +1032,14 @@ fn t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit() {
         BLOCK,
         false,
         |blk, ev| {
-            if blk == 0 {
-                push_u32_param(ev, 8, 2); // PARAM_OVERSAMPLE = 2 (X4)
-            } else if blk == 6 {
+            if blk == 6 {
                 push_bool_param(ev, PARAM_CAB_BYPASS, true);
             }
         },
         |_, _, _| {},
     );
-    // Warm up then verify zero-alloc across active, 4x OS, and cab bypass blocks!
+    // Warm up, then exercise the active DSP path. Zero-alloc is only asserted
+    // by `heap-audit` builds; this test always checks the audio matrix.
     let warm_l = vec![0.3f32; BLOCK * 4];
     let warm_r = vec![-0.1f32; BLOCK * 4];
     let (audit_l, audit_r) = process_blocks_impl_with_post(
@@ -1101,4 +1113,149 @@ fn t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit() {
     for p in [seq_1x2_amp, cab_1x2_path, amp_1x1] {
         let _ = std::fs::remove_file(p);
     }
+}
+
+/// The historical test sent `PARAM_ACTIVATION` (ID 8) with value `2`
+/// while claiming to request 4× oversampling. This test fixes the evidence:
+/// ID 8 must not alter the oversampling factor, and the named
+/// `PARAM_OVERSAMPLE` must only change the *applied* engine after the real
+/// CLAP restart lifecycle (`stop_processing → deactivate → activate →
+/// start_processing`). The applied factor is proven by the reported latency
+/// (X4 half-band delay = 12 + 6 = 18 samples at the host rate).
+#[test]
+fn t08_5_oversample_requires_named_param_and_restart_lifecycle() {
+    use clack_extensions::params::PluginParams;
+    use nam_plug::clap::extensions::params::{PARAM_ACTIVATION, PARAM_OVERSAMPLE};
+
+    let (_entry, _host, mut instance) = test_util::make_test_plugin();
+    let amp = write_text_asset(
+        "os_amp_1x1",
+        "nam",
+        &linear_cab_json(1.0, 48_000, Some("Amp"), false),
+    );
+    let state_off = make_v2_state(
+        Some(&amp),
+        None,
+        "peak-normalized",
+        CalibrationConfig::default(),
+        false,
+    );
+    load_state(&mut instance, &state_off).expect("Off state must load");
+
+    let get_value = |instance: &mut PluginInstance<TestHost>, id: u32| {
+        let params_ext = instance
+            .plugin_handle()
+            .get_extension::<PluginParams>()
+            .expect("PluginParams");
+        let handle = instance.plugin_handle();
+        params_ext.get_value(&handle, ClapId::new(id))
+    };
+    let latency = |instance: &mut PluginInstance<TestHost>| {
+        let handle = instance.plugin_handle();
+        let lat_ext = handle
+            .get_extension::<PluginLatency>()
+            .expect("PluginLatency");
+        lat_ext.get(&handle)
+    };
+
+    let mut proc = activate_with_block(&mut instance, 48_000.0, BLOCK);
+    instance.call_on_main_thread_callback();
+    let latency_off = latency(&mut instance);
+    assert_eq!(
+        get_value(&mut instance, PARAM_OVERSAMPLE),
+        Some(0.0),
+        "fresh Off state must report oversampling Off"
+    );
+
+    let sig = vec![0.2f32; BLOCK * 4];
+
+    // Legacy/incorrect control: ID 8 is PARAM_ACTIVATION, not oversampling.
+    process_blocks(&mut proc, &sig, &sig, BLOCK, |blk, ev| {
+        if blk == 0 {
+            push_u32_param(ev, 8, 2);
+        }
+    });
+    assert_eq!(
+        get_value(&mut instance, PARAM_OVERSAMPLE),
+        Some(0.0),
+        "ID 8 must never request oversampling"
+    );
+    assert_eq!(
+        get_value(&mut instance, PARAM_ACTIVATION),
+        Some(1.0),
+        "ID 8 is Activation Precision (2 sanitizes to Standard = 1)"
+    );
+    instance.call_on_main_thread_callback();
+    assert_eq!(
+        latency(&mut instance),
+        latency_off,
+        "ID 8 must not change the applied oversampling latency"
+    );
+
+    // Named request after activation: requested value updates, applied
+    // engines do not change until the host restart completes.
+    process_blocks(&mut proc, &sig, &sig, BLOCK, |blk, ev| {
+        if blk == 0 {
+            push_u32_param(ev, PARAM_OVERSAMPLE, 2);
+        }
+    });
+    assert_eq!(
+        get_value(&mut instance, PARAM_OVERSAMPLE),
+        Some(2.0),
+        "PARAM_OVERSAMPLE = 2 must be visible as requested 4x"
+    );
+    instance.call_on_main_thread_callback();
+    assert_eq!(
+        latency(&mut instance),
+        latency_off,
+        "a pending X4 request must not change the applied latency before restart"
+    );
+
+    // Real CLAP restart lifecycle.
+    instance.deactivate(proc.stop_processing());
+    let mut proc = activate_with_block(&mut instance, 48_000.0, BLOCK);
+    instance.call_on_main_thread_callback();
+    let latency_x4 = latency(&mut instance);
+    assert_eq!(
+        latency_x4,
+        latency_off + 18,
+        "X4 must be applied: reported latency must include 12+6 half-band samples"
+    );
+
+    // The restarted X4 engine must process real audio finitely.
+    let (out_l, out_r) = process_blocks(&mut proc, &sig, &sig, BLOCK, |_, _| {});
+    assert!(out_l.iter().chain(out_r.iter()).all(|x| x.is_finite()));
+    assert_eq!(
+        get_value(&mut instance, PARAM_OVERSAMPLE),
+        Some(2.0),
+        "the applied factor must remain the requested X4 after restart"
+    );
+    instance.deactivate(proc.stop_processing());
+
+    // Negative controls: X2 and Off follow the same restart contract and
+    // report the expected applied latency (12 and 0 half-band samples).
+    for (requested, expected_delta) in [(1u32, 12u32), (0u32, 0u32)] {
+        let mut proc = activate_with_block(&mut instance, 48_000.0, BLOCK);
+        process_blocks(&mut proc, &sig, &sig, BLOCK, |blk, ev| {
+            if blk == 0 {
+                push_u32_param(ev, PARAM_OVERSAMPLE, requested);
+            }
+        });
+        assert_eq!(
+            get_value(&mut instance, PARAM_OVERSAMPLE),
+            Some(requested as f64)
+        );
+        instance.deactivate(proc.stop_processing());
+
+        let proc = activate_with_block(&mut instance, 48_000.0, BLOCK);
+        instance.call_on_main_thread_callback();
+        assert_eq!(
+            latency(&mut instance),
+            latency_off + expected_delta,
+            "requested factor {requested} must be applied after restart"
+        );
+        instance.deactivate(proc.stop_processing());
+    }
+
+    let _ = std::fs::remove_file(amp);
 }

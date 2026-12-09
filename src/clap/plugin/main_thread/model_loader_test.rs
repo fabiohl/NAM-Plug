@@ -7,7 +7,10 @@ use crate::clap::host_harness::{
     extract_plugin_main_thread, extract_plugin_shared, make_harness_audio_processor,
     make_test_plugin_with_harness,
 };
-use crate::clap::plugin::main_thread::load::{clear_test_mid_load_hook, set_test_mid_load_hook};
+use crate::clap::plugin::main_thread::load::{
+    clear_test_mid_load_hook, clear_test_mid_load_hook_for_instance, set_test_mid_load_hook,
+    set_test_mid_load_hook_for_instance,
+};
 use crate::clap::plugin::shared::{
     MAX_PENDING_MODEL_REQUESTS, ModelRequestOrigin, PendingModelRequest, PresetLocationOrigin,
 };
@@ -735,6 +738,105 @@ fn test_mid_load_hook_is_confined_to_the_target_instance() {
     clear_hook(&valid_model);
     let _ = std::fs::remove_file(&panic_model);
     let _ = std::fs::remove_file(&valid_model);
+}
+
+/// Two live instances loading the **same path** must receive their
+/// own hooks. Before scope-keying, the registry kept a single entry per path
+/// and the second registration replaced the first. Here the sibling is
+/// released first (reverse of dispatch order) and succeeds, while the target
+/// panics, surfaces the typed worker error and recovers on a later load.
+#[test]
+fn test_mid_load_hook_same_path_is_instance_scoped() {
+    let (_entry_a, _host_info_a, mut instance_a, _state_a) = make_test_plugin_with_harness();
+    let (_entry_b, _host_info_b, mut instance_b, _state_b) = make_test_plugin_with_harness();
+    // SAFETY: `extract_plugin_shared` returns a pointer into each live plugin instance owned by this test; the instances are kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
+    let shared_a = unsafe { &*extract_plugin_shared(&mut instance_a) };
+    // SAFETY: the second instance is equally live and unmoved for the borrow; the pointer is obtained from its own wrapper and no `&mut` to its shared state is alive.
+    let shared_b = unsafe { &*extract_plugin_shared(&mut instance_b) };
+    let id_a = shared_a.cold.instance_id;
+    let id_b = shared_b.cold.instance_id;
+    assert_ne!(id_a, id_b, "harness instances must have distinct ids");
+
+    // One shared file: the exact same path for both loads.
+    let shared_path = temp_model("a2_example.nam");
+    let expected_name = basename(&shared_path);
+
+    let (a_hook_tx, a_hook_rx) = mpsc::channel::<PathBuf>();
+    let (b_hook_tx, b_hook_rx) = mpsc::channel::<PathBuf>();
+    let (release_a_tx, release_a_rx) = mpsc::channel::<()>();
+    let (release_b_tx, release_b_rx) = mpsc::channel::<()>();
+
+    set_test_mid_load_hook_for_instance(id_a, &shared_path, move |path: &Path| {
+        let _ = a_hook_tx.send(path.to_path_buf());
+        let _ = release_a_rx.recv_timeout(Duration::from_secs(10));
+        panic!("simulated panic confined to instance A");
+    });
+    set_test_mid_load_hook_for_instance(id_b, &shared_path, move |path: &Path| {
+        let _ = b_hook_tx.send(path.to_path_buf());
+        let _ = release_b_rx.recv_timeout(Duration::from_secs(10));
+    });
+
+    // Both registrations must coexist even though the path is identical.
+    push_gui(shared_a, &shared_path);
+    push_gui(shared_b, &shared_path);
+    instance_a.call_on_main_thread_callback();
+    instance_b.call_on_main_thread_callback();
+
+    assert_eq!(
+        a_hook_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("instance A did not reach its own same-path hook"),
+        shared_path
+    );
+    assert_eq!(
+        b_hook_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("instance B did not reach its own same-path hook"),
+        shared_path
+    );
+
+    // Reverse order: release the sibling first while A is still stalled.
+    release_b_tx.send(()).expect("release sibling");
+    test_util::drain_async_model_loading(&mut instance_b, shared_b);
+    assert!(
+        !shared_b.cold.ui_load_error.load(Ordering::Relaxed),
+        "the sibling must not receive A's injection"
+    );
+    assert_eq!(
+        *shared_b.cold.ui_model_name.lock().unwrap(),
+        expected_name,
+        "the sibling's same-path load must succeed"
+    );
+
+    release_a_tx.send(()).expect("release target");
+    test_util::drain_async_model_loading(&mut instance_a, shared_a);
+    assert!(
+        shared_a.cold.ui_load_error.load(Ordering::Relaxed),
+        "the target must surface its own injected panic"
+    );
+    assert!(
+        shared_a
+            .cold
+            .ui_load_error_msg
+            .lock()
+            .unwrap()
+            .contains(crate::clap::plugin::errors::model_loader::WORKER_PANIC),
+        "the target must publish the typed WORKER_PANIC error"
+    );
+
+    // A scoped hook is consumed one-shot and the target recovers without it.
+    push_gui(shared_a, &shared_path);
+    instance_a.call_on_main_thread_callback();
+    test_util::drain_async_model_loading(&mut instance_a, shared_a);
+    assert!(
+        !shared_a.cold.ui_load_error.load(Ordering::Relaxed),
+        "the target must recover after its hook was consumed"
+    );
+    assert_eq!(*shared_a.cold.ui_model_name.lock().unwrap(), expected_name);
+
+    clear_test_mid_load_hook_for_instance(id_a, &shared_path);
+    clear_test_mid_load_hook_for_instance(id_b, &shared_path);
+    let _ = std::fs::remove_file(&shared_path);
 }
 
 /// T-07.1 / F-PLUG-03: Audio epoch revalidation.

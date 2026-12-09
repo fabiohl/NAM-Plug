@@ -560,7 +560,7 @@ The graphical interface is built using Slint (v1.19) under `src/clap/gui/`.
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  5-Zone UI Layout (main.slint)                                              │
 │    Zone 1: Identity Bar (Brand, SIMD badge, ModelCard, IrCard)              │
-│    Zone 2: Gain & Gate Stages (INPUT/OUTPUT/GATE knobs, Sil/Mus, Gate LED)  │
+│    Zone 2: Gain & Gate Stages (INPUT/OUTPUT/GATE knobs, Gate ON/OFF, Sil/Mus, Gate LED) │
 │            + Oversample (Off/2×/4×), Precision (Std/Fast),                  │
 │            + Calibration (CAL IN, dBu stepper) & Out (Raw/Norm/Cal)         │
 │    Zone 3: Meters Section (Dual IN/OUT VuMeter: Mono/Stereo, RMS, Clip)     │
@@ -849,30 +849,31 @@ flatpak uninstall --user org.freedesktop.LinuxAudio.Plugins.NAMPlug
 
 ---
 
-## 11. Support, Evidence & Provenance Matrix (Sprint 6)
+## 11. Support, Evidence & Provenance Matrix
 
 The DAW host owns the routing policy; the engine remains host-agnostic. The
-table below is the release-facing summary for the Gateway 1.1 / Plugin 0.8.0
-campaign. "Verified" means a test in this repository actually ran in debug or
-release; it does not imply universal model parity.
+table below summarizes implemented behavior and the scope of available evidence.
+A passing test covers its recorded configuration, not universal model parity.
 
 ### Reference comparison and limits
 
-The comparison targets NeuralAmpModelerPlugin `v0.8.0` and Core `v0.6.1`. Both the reference plugin and NAM-Plug provide WAV and NAM cabinet loading and mono-to-stereo model routing; the table below documents this host's narrower external channel contract. The reference plugin includes a tone stack, while this plugin intentionally omits it. Default IR leveling, gate, DC blocking and other optional stages can also differ; compare matched configurations rather than assuming identical output. The CLAP artifact's NAMCore comparisons exercise the engine and host path, not the complete C++ plugin, its state format or its UI. Historical engine results against Core `v0.6.0` do not certify the current `v0.6.1` pin. The upstream author describes these model building blocks in [Gateway v1.1](https://www.neuralampmodeler.com/post/gateway-v1-1-is-released).
+New instances start with the gate disabled. The center panel exposes a dedicated `Gate Active` ON/OFF enable (keyboard reachable, independent from the attenuation LED) that maps to the CLAP parameter; hosts that do not display the custom GUI can still enable it from their generic parameter controls or automation. The gate indicator reports attenuation, not the enable state.
+
+The comparison targets NeuralAmpModelerPlugin `v0.8.1` (commit `635c4ad3a88d4542fcecdc7b82707f68af49b126`) and Core `v0.6.1` (commit `91d7a1391d01f7081c055560393658828ba825ce`); the plugin's Core gitlink matches that release. Both the reference plugin and NAM-Plug provide WAV and NAM cabinet loading and mono-to-stereo model routing; the table below documents this host's narrower external channel contract. For a mono-input model, the reference DAW plugin averages its input channels before inference, whereas NAM-Plug's stereo configuration offers independent dual-mono processing: asymmetric stereo signals therefore need not produce equivalent output. The reference plugin includes a tone stack, while this plugin intentionally omits it. Default IR leveling, gate, DC blocking and other optional stages can also differ; compare matched configurations rather than assuming identical output. The CLAP artifact's NAMCore comparisons exercise selected engine and host paths, not the complete C++ plugin, its state format or its UI. Historical engine results against Core `v0.6.0` do not certify the current `v0.6.1` pin. The upstream author describes these model building blocks in [Gateway v1.1](https://www.neuralampmodeler.com/post/gateway-v1-1-is-released).
 
 | Area | Behavior | Evidence | Limits / GAP |
 |:--- |:--- |:--- |:--- |
 | Amp `1→1` | Independent L/R dual-mono, mono preserved | `tests/clap/clap_parity_multi_sr.rs`, `tests/cabinet_slot_and_bypass_test.rs`, C++/`f64` oracle suites | Near-bit-exact only on covered fixtures; non-zero ESR. |
-| Amp `1→2` | Stereo host inputs averaged `0.5*(L+R)` before inference; stereo L/R output | `tests/cabinet_slot_and_bypass_test.rs::t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit`; `benches/multichannel_clap.rs` | Formal artifact certification requires Sprint 5/6 operator gates. |
+| Amp `1→2` | Stereo host inputs averaged `0.5*(L+R)` before inference; stereo L/R output | `tests/cabinet_slot_and_bypass_test.rs::t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit`; `benches/multichannel_clap.rs` | Formal artifact certification requires operator performance and RT gates. |
 | Amp `2→1`, `2→2`, `>=2`-in, `>2`-out, inconsistent `Container` | Fail-closed off-RT `InvalidModelTopology` (`E1305`), previous model/state preserved | `tests/cabinet_slot_and_bypass_test.rs` fail-closed guards; state-transaction tests | Arbitrary MIMO is not a host contract. |
 | Cabinet WAV IR | UPOLS convolution, independent latency-aligned bypass | `tests/cabinet_slot_and_bypass_test.rs`, `tests/ir_level_policy_test.rs` | — |
 | Neural cabinet `1→1` / `1→2` | Unity gain, isolated from amp calibration/`IrLevelPolicy`; `1→2` fed by stereo amp averages `0.5*(L+R)` | `tests/cabinet_slot_and_bypass_test.rs`; C++/`f64` oracle parity | — |
 | WaveNet post-stack `config.head` cabinet | Accepted when well-formed (`1→1`); unbuildable head weight streams fail closed | `t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected` (valid head accepted + broken-weight rejection) | Earlier fixture was malformed and masked this behavior; corrected in Sprint 6. |
 | `Sequential 1→2→1` interior | Accepted as external `1→1`; fail-closed for broken links/containers | `tests/cabinet_slot_and_bypass_test.rs` | — |
 | Host bypass / gate / PDC | 64-sample crossfade, constant latency, mono downmix on mono buses | `tests/processor_bypass_test.rs`, `tests/cabinet_slot_and_bypass_test.rs`, `heap-audit` | — |
-| RT safety | Zero allocation/deallocation/locks/panic in callback | `heap-audit` phase; static RT allocation lints | Planar `1→2` deadline/jitter under contention remains a Sprint 5 GAP. |
-| Engine provenance | `ENGINE_COMMIT` pin `380e06e` (published `origin/main`); `[patch.crates-io]` points at the local sibling tree | `target/dist/build-receipt.json`: `pinned_commit=380e06e`, `resolved_commit` = local dev HEAD, `gaps=["engine_unpinned"]`, `status=FAILED` (strict) | Not release-certifiable until the engine dev commits are published and the pin/lock are updated by the release flow (operator authorization). |
-| Platform | Ubuntu Linux x86-64-v3 (AVX2/FMA) reference | CI + local gates | macOS/ARM/Windows native execution is not evidenced here. |
+| RT safety | Zero allocation/deallocation/locks/panic in callback | `heap-audit` phase; static RT allocation lints | Planar `1→2` deadline/jitter under contention remains a GAP. |
+| Engine provenance | `variables.env` declares the intended `ENGINE_COMMIT`; `[patch.crates-io]` selects the local sibling tree | Compare `variables.env`, the sibling checkout and the build receipt for each run | A matching checkout alone does not bind the engine source to the resulting binary; previously recorded receipts may be stale. Independent clone requires a published compatible engine or an approved alternative. |
+| Platform | Ubuntu Linux x86-64-v3 (AVX2/FMA) reference | Linux x86-64 and ARM64 CI; local gates | CI success is not isolated-host RT certification. Other platforms require evidence for each claimed configuration. |
 
 ---
 

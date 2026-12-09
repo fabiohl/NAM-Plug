@@ -401,6 +401,7 @@ fn arms_gesture(shared: &NamClapShared, param_id: u32, value: f32) {
         9 => (&shared.ui_to_rt.param_calibrate_input, false),
         10 => (&shared.ui_to_rt.param_input_calibration_level, true),
         11 => (&shared.ui_to_rt.param_output_mode, false),
+        16 => (&shared.ui_to_rt.param_gate_active, false),
         _ => unreachable!("unexpected param id {param_id}"),
     };
     let encoded = if is_f32_bits {
@@ -619,6 +620,37 @@ fn test_gui_events_no_orphan_end_on_retry() {
     assert_eq!(rest.len(), 2);
     assert_eq!(rest[0].kind, EvKind::Value);
     assert_eq!(rest[1].kind, EvKind::End);
+}
+
+#[test]
+fn test_gui_gate_active_emits_begin_value_end() {
+    let shared = make_test_shared();
+
+    arms_gesture(&shared, 16, 1.0);
+
+    let mut mock = LimitedOutput::new(8);
+    {
+        let mut out = OutputEvents::from_buffer(&mut mock);
+        shared.write_gui_events(&mut out);
+    }
+    let records = record_events(&mock.inner);
+
+    assert_eq!(
+        records.len(),
+        3,
+        "PARAM_GATE_ACTIVE must emit begin, value and end"
+    );
+    assert_eq!(records[0].kind, EvKind::Begin);
+    assert_eq!(records[0].param, 16);
+    assert_eq!(records[1].kind, EvKind::Value);
+    assert_eq!(records[1].param, 16);
+    assert_eq!(records[1].value, Some(1.0));
+    assert_eq!(records[2].kind, EvKind::End);
+    assert_eq!(records[2].param, 16);
+    assert!(
+        gesture_flags_clear(&shared),
+        "gate enable gesture flags must be fully drained"
+    );
 }
 
 #[test]

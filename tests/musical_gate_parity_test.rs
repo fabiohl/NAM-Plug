@@ -26,6 +26,8 @@ use clack_host::events::event_types::ParamValueEvent;
 use clack_host::prelude::*;
 use nam_plug::clap::extensions::calibration::{CalibrationConfig, OutputMode};
 use nam_plug::clap::extensions::gate_mode::GateMode;
+#[cfg(feature = "dual-mono")]
+use nam_plug::clap::extensions::params::PARAM_GATE_ACTIVE;
 use nam_plug::clap::extensions::params::{PARAM_GATE_MODE, PARAM_GATE_THRESH};
 use nam_plug::clap::plugin::shared::CONFIG_ID_STEREO;
 use nam_plug::clap::test_util::{self, TestHost};
@@ -550,6 +552,70 @@ fn t03_threshold_off_at_minus_90_and_stereo_channel_independence() {
     assert!(
         rms_l > 1e-3 && rms_r < rms_l * 0.01,
         "L channel active ({rms_l:e}) must not open R channel ({rms_r:e}) in stereo mode"
+    );
+}
+
+#[cfg(feature = "dual-mono")]
+#[test]
+fn t03b_gate_active_enable_controls_expansion_and_host_value() {
+    let model = test_util::model_path("lstm.nam");
+    let raw_cal = CalibrationConfig {
+        calibrate_input: false,
+        input_calibration_level_dbu: 12.0,
+        output_mode: OutputMode::Raw,
+    };
+
+    // Quiet tone well below the -40 dB threshold and loud tone above it.
+    let quiet = sine_wave(BLOCK * 16, 220.0, 0.001, 48_000.0); // ~ -60 dBFS
+    let loud = sine_wave(BLOCK * 16, 220.0, 0.1, 48_000.0); // ~ -20 dBFS
+
+    let run = |stim: &[f32], disable_gate: bool| {
+        let (_e, _h, instance, mut proc) = setup_plugin(
+            &model,
+            None,
+            raw_cal,
+            GateMode::Musical,
+            -40.0,
+            48_000.0,
+            false,
+        );
+        let (out, _) = process_stereo_with_events(&mut proc, stim, stim, |blk, ev| {
+            if disable_gate && blk == 0 {
+                ev.push(&param_value_event(PARAM_GATE_ACTIVE, 0.0));
+            }
+        });
+        (instance, out)
+    };
+
+    // Below threshold: enabled gate expands, disabled gate passes through.
+    let (_disabled_q, quiet_disabled) = run(&quiet, true);
+    let (_enabled_q, quiet_enabled) = run(&quiet, false);
+    let rms_disabled = rms(&quiet_disabled[BLOCK * 8..]);
+    let rms_enabled = rms(&quiet_enabled[BLOCK * 8..]);
+    assert!(
+        rms_enabled < rms_disabled * 0.05,
+        "disabled gate must pass the below-threshold tone (on={rms_enabled:e}, off={rms_disabled:e})"
+    );
+
+    // Above threshold both configurations are open: enable must not colour it.
+    let (mut disabled_loud_instance, loud_disabled) = run(&loud, true);
+    let (_enabled_l, loud_enabled) = run(&loud, false);
+    let esr_loud = compute_esr(&loud_enabled[BLOCK * 8..], &loud_disabled[BLOCK * 8..]);
+    assert!(
+        esr_loud < 1e-4,
+        "above-threshold audio must not depend on Gate Active (ESR={esr_loud:e})"
+    );
+
+    // Host observes the applied parameter value after the processing event.
+    let params_ext = disabled_loud_instance
+        .plugin_handle()
+        .get_extension::<PluginParams>()
+        .expect("PluginParams");
+    let handle = disabled_loud_instance.plugin_handle();
+    assert_eq!(
+        params_ext.get_value(&handle, ClapId::new(PARAM_GATE_ACTIVE)),
+        Some(0.0),
+        "host get_value must reflect the Gate Active event applied in process()"
     );
 }
 

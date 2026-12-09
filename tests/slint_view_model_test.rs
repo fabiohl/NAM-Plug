@@ -44,6 +44,12 @@ fn test_slint_view_model_full_lifecycle() {
         .ui_to_rt
         .param_gate_thresh
         .store((-35.0f32).to_bits(), Ordering::Relaxed);
+    // `cfg!(test)` defaults enable the gate; emulate the production
+    // new-instance default (Gate Active = off) so the GUI must reflect it.
+    shared
+        .ui_to_rt
+        .param_gate_active
+        .store(0, Ordering::Relaxed);
     shared.ui_to_rt.param_bypass.store(1, Ordering::Relaxed);
     shared.ui_to_rt.param_oversample.store(2, Ordering::Relaxed); // 4x (Exp.)
     shared.ui_to_rt.param_activation.store(1, Ordering::Relaxed); // Standard
@@ -57,6 +63,10 @@ fn test_slint_view_model_full_lifecycle() {
     assert_eq!(window.get_output_gain_text(), "+2.0 dB");
     assert_eq!(window.get_gate_thresh_db(), -35.0);
     assert_eq!(window.get_gate_thresh_text(), "-35 dB");
+    assert!(
+        !window.get_gate_enabled(),
+        "a new instance must expose Gate Active = off"
+    );
     assert!(window.get_bypass_active());
     assert_eq!(window.get_oversample_mode(), 2);
     assert_eq!(window.get_oversample_text(), "4x (Exp.)");
@@ -124,6 +134,37 @@ fn test_slint_view_model_full_lifecycle() {
     let val_gate = f32::from_bits(shared.ui_to_rt.param_gate_thresh.load(Ordering::Relaxed));
     assert_eq!(val_gate, -55.0);
 
+    // Dedicated Gate Active enable (PARAM_GATE_ACTIVE = 16), distinct from the
+    // attenuation LED (`gate_active`) and from the threshold knob.
+    assert_eq!(shared.ui_to_rt.param_gate_active.load(Ordering::Relaxed), 0);
+    window.invoke_toggle_gate_enabled();
+    assert_eq!(shared.ui_to_rt.param_gate_active.load(Ordering::Relaxed), 1);
+    assert!(window.get_gate_enabled());
+    let gate_index = 16u32 * GESTURE_BITS_PER_PARAM;
+    assert_ne!(
+        shared.ui_to_rt.gesture_flags.load(Ordering::Relaxed)
+            & (1 << (gate_index + GESTURE_CHANGED_SHIFT)),
+        0,
+        "Gate Active change must mark the CLAP parameter as changed"
+    );
+    assert_ne!(
+        shared.ui_to_rt.gesture_flags.load(Ordering::Relaxed)
+            & (1 << (gate_index + GESTURE_BEGIN_SHIFT)),
+        0,
+        "Gate Active toggle must emit a begin gesture"
+    );
+    assert_ne!(
+        shared.ui_to_rt.gesture_flags.load(Ordering::Relaxed)
+            & (1 << (gate_index + GESTURE_END_SHIFT)),
+        0,
+        "Gate Active toggle must emit an end gesture"
+    );
+    window.invoke_toggle_gate_enabled();
+    assert_eq!(shared.ui_to_rt.param_gate_active.load(Ordering::Relaxed), 0);
+    assert!(!window.get_gate_enabled());
+    window.invoke_toggle_gate_enabled();
+    assert!(window.get_gate_enabled());
+
     // Bypass toggle
     window.invoke_toggle_bypass(); // currently 1 -> toggles to 0
     assert_eq!(shared.ui_to_rt.param_bypass.load(Ordering::Relaxed), 0);
@@ -167,6 +208,10 @@ fn test_slint_view_model_full_lifecycle() {
     shared.ui_to_rt.param_bypass.store(0, Ordering::Relaxed);
     shared.ui_to_rt.param_oversample.store(2, Ordering::Relaxed);
     shared.ui_to_rt.param_activation.store(1, Ordering::Relaxed);
+    shared
+        .ui_to_rt
+        .param_gate_active
+        .store(0, Ordering::Relaxed);
 
     // Explicit telemetry tick
     vm.tick_telemetry();
@@ -181,6 +226,10 @@ fn test_slint_view_model_full_lifecycle() {
     assert_eq!(window.get_oversample_mode(), 2);
     assert_eq!(window.get_oversample_text(), "4x (Exp.)");
     assert_eq!(window.get_activation_mode(), 1);
+    assert!(
+        !window.get_gate_enabled(),
+        "host/automation gate enable must sync into the GUI without echo"
+    );
 
     // Ensure NO gestures were triggered by external host sync (echo prevention)
     assert_eq!(
@@ -211,6 +260,10 @@ fn test_slint_view_model_full_lifecycle() {
 
     assert!(window.get_clip_active(), "Clip LED must be active");
     assert!(window.get_gate_active(), "Gate LED must be active");
+    assert!(
+        !window.get_gate_enabled(),
+        "the attenuation LED must never be reinterpreted as the enable state"
+    );
 
     let frac_0db = amp_to_meter_frac(1.0);
     let frac_neg6db = amp_to_meter_frac(0.5);

@@ -152,6 +152,8 @@ All configurations pass the uniform gate `ESR < 1e-8, SNR > 80 dB`. The definiti
 
 ### 3.3 Additional Automated Test Suites
 
+Some unit-test defaults intentionally differ from production defaults for gate mode, IR level, DC blocker and gate activation. Their passing results do not alone establish behavior of a newly instantiated production artifact. A direct non-strict parity invocation may also return normally when the C++ renderer is unavailable; consult the aggregate typed GAP status rather than interpreting a libtest PASS as an executed comparison.
+
 - **Regression Containment ([`tests/clap_e0_containment_test.rs`](../tests/clap_e0_containment_test.rs)):** Guards against architectural regressions (CabSim participation, parameter fidelity, reset semantics, sample rate negotiation, corrupt state recovery).
 - **Host Quiescence & Teardown Safety ([`tests/clap_quiescence_test.rs`](../tests/clap_quiescence_test.rs)):** Verifies host call quiescence (`HostCallQuiescence`), ensuring teardown waits for in-flight callbacks and rejects subsequent dispatches to eliminate Use-After-Free (UAF). Uses explicit synchronization to prove a real in-flight host call finished before `destroy()` returned. The teardown follows the quarantine policy: after the grace-period diagnostic the wait remains, and plugin resources are never freed while the host may still access them (see [architecture §5.10](./architecture.md#510-host-log--host-call-quiescence-and-teardown-protocol)). The RT heap-audit region pre-allocates `AudioPorts`/`EventBuffer` outside the counted section.
 - **Stereo CabSim Asymmetry ([`tests/clap_cabsim_stereo_asymmetric_test.rs`](../tests/clap_cabsim_stereo_asymmetric_test.rs)):** Proves that the dual-mono `CabSimPair` processes L and R independently (no channel duplication or crosstalk).
@@ -160,11 +162,11 @@ All configurations pass the uniform gate `ESR < 1e-8, SNR > 80 dB`. The definiti
 - **Fault Containment & Poisoning ([`src/clap/processor_poisoning_test.rs`](../src/clap/processor_poisoning_test.rs)):** Ensures audio-thread panics latch `poisoned = true`, silence output via an $O(1)$ zero-alloc branch, raise `RT_STATUS_PROCESSOR_POISONED`, and safely trigger host restarts without crashing the DAW.
 - **Fixtures Freshness Gate ([`tests/fixtures_freshness.rs`](../tests/fixtures_freshness.rs)):** Validates schema versions and cryptographic hashes of test models and audio fixtures.
 - **Runtime Heap Audit ([`tests/heap_audit.rs`](../tests/heap_audit.rs)):** Enforces zero dynamic memory allocations during active processing.
-- **Slint UI View Model, Widgets & Telemetry ([`tests/slint_view_model_test.rs`](../tests/slint_view_model_test.rs), [`tests/slint_widgets_test.rs`](../tests/slint_widgets_test.rs), [`tests/slint_telemetry_test.rs`](../tests/slint_telemetry_test.rs), [`tests/slint_alert_pill_test.rs`](../tests/slint_alert_pill_test.rs)):** Verifies declarative Slint view models, VU meter ballistics and synchronization, status-bar telemetry formatting, the alert pill, and headless widget rendering.
-- **Exclusive Cabinet Slot & Bypass ([`tests/cabinet_slot_and_bypass_test.rs`](../tests/cabinet_slot_and_bypass_test.rs)):** Verifies `.wav` IR and `1→1`/`1→2` `.nam`/`.namb` neural cabinet loading, fail-closed MIMO/`>2`-ch/inconsistent-container rejection, `1→2` DAW amp/cab matrix (`0.5*(L+R)` downmix, dual-mono `1→1` to `1→2` cab averaging, mono output downmix, hot-swap, bypass), amp calibration isolation, C++/`f64` oracle parity, latency-aligned `PARAM_CAB_BYPASS` 64-sample cosine crossfade, `StateEnvelope` roundtrip, and zero-alloc `heap-audit` coverage (`44.1 kHz → 48 kHz` + `4×` oversampling).
+- **Slint UI View Model, Widgets & Telemetry ([`tests/slint_view_model_test.rs`](../tests/slint_view_model_test.rs), [`tests/slint_widgets_test.rs`](../tests/slint_widgets_test.rs), [`tests/slint_telemetry_test.rs`](../tests/slint_telemetry_test.rs), [`tests/slint_alert_pill_test.rs`](../tests/slint_alert_pill_test.rs)):** Verifies declarative Slint view models, VU meter ballistics and synchronization, status-bar telemetry formatting, the alert pill, headless widget rendering, and the dedicated `Gate Active` enable control (distinct from the attenuation LED, with CLAP gesture/value/end emission and host→GUI sync without echo).
+- **Exclusive Cabinet Slot & Bypass ([`tests/cabinet_slot_and_bypass_test.rs`](../tests/cabinet_slot_and_bypass_test.rs)):** Exercises `.wav` IR and `1→1`/`1→2` neural cabinet loading, topology guards, routing, amp calibration isolation, selected f64 and C++ Core comparisons, bypass crossfade and state roundtrip. The `44.1 kHz → 48 kHz` case configures `4×` through the persisted state **before** activation, so the engines really run X4; `t08_5_oversample_requires_named_param_and_restart_lifecycle` proves that the historical `ID 8` event is `Activation Precision` (not oversampling) and that the named `PARAM_OVERSAMPLE` only changes the applied factor after the real `stop_processing → deactivate → activate → start_processing` lifecycle, verified by the reported latency (Off/0, 2×/12, 4×/18 half-band samples). Zero-allocation assertions for this scenario remain valid only in `heap-audit` builds; the audio-matrix assertions run in every build.
 - **IR Level Policy ([`tests/ir_level_policy_test.rs`](../tests/ir_level_policy_test.rs)):** Verifies `PeakNormalized`, `Preserved`, and `LegacyNamPlugin` IR scaling policies, backwards-compatible state persistence, and off-RT rebuilds.
 - **Calibration & Output Modes ([`tests/calibration_modes_test.rs`](../tests/calibration_modes_test.rs)):** Verifies `Calibrate Input`, `Input Cal Level`, and `Raw`/`Normalized`/`Calibrated` output modes, extreme dBu ranges, pre-nonlinearity saturation, and `v0`/`v1`/`v2` state migration.
-- **Musical Noise Gate Parity ([`tests/musical_gate_parity_test.rs`](../tests/musical_gate_parity_test.rs)):** Verifies `MusicalNoiseGate` parity against C++ `AudioDSPTools/dsp/NoiseGate` across 44.1/48/96 kHz, pre-calibration detector placement, post-model/pre-cabinet decay, envelope ceiling, and RT zero-allocation proof.
+- **Musical Noise Gate Parity ([`tests/musical_gate_parity_test.rs`](../tests/musical_gate_parity_test.rs)):** Compares selected gate cases against an f64 transcription of the C++ `AudioDSPTools/dsp/NoiseGate` equation across 44.1/48/96 kHz, with pre-calibration detector placement, post-model/pre-cabinet decay, envelope ceiling, and RT zero-allocation checks. `t03b` additionally drives `PARAM_GATE_ACTIVE` through `process()` and proves that disabling the gate passes below-threshold audio while above-threshold audio is unchanged, with the host `get_value` reflecting the applied event. It does not execute the complete C++ plugin or prove equivalence under different input calibration and routing.
 - **Dual IN/OUT Metering Contract ([`tests/metering_contract_test.rs`](../tests/metering_contract_test.rs)):** Verifies lock-free input/output peak and EWMA RMS metering contracts, channel independence, and clip latching.
 
 ---
@@ -386,10 +388,12 @@ NAM_REQUIRE_CPP_ORACLE=1 cargo test --features testing --release --test clap \
 
 When running in an isolated environment without a sibling checkout of `NeuralAmpModeler-rs`, the parity oracle resolves the NAMCore C++ render binary in the following priority order:
 
-1. `NAM_CORE_RENDER_BIN` environment variable (authoritative contract).
+1. `NAM_CORE_RENDER_BIN` environment variable (authoritative contract). When set, it is used exclusively: an explicit value that does not point at a file fails closed in every mode — it never falls back to a discovered binary.
 2. Local build directory: `build/namcore_render`.
 3. Linked library path: `neural_amp_modeler_rs::testing::fixtures::render_bin_path()`.
 4. Workspace sibling checkout: `../NeuralAmpModeler-rs/build/namcore_render`.
+
+Each oracle run prints `ORACLE_SOURCE[cpp]=<source> path=<path>` (one of `env-override`, `repo-local-build`, `engine-fixture`, `sibling-build`) and `ORACLE_SHA256[cpp]=<hash>` to the log. The hash identifies the executed bytes; it is not, by itself, an attestation of provenance — the source tag is. A renderer that exists but fails its probe is a hard failure (present-but-broken renderer), distinct from a missing renderer (typed `SKIP_CAPABILITY` gap, which `--strict` escalates).
 
 For standalone CI/CD:
 
@@ -444,7 +448,7 @@ The canonical release workflow strictly decouples artifact compilation, long-aud
 
 1. **Symbol & SONAME Validation:** Verifies export table hygiene.
 2. **External `clap-validator`:** Validates protocol conformance against the distributed binary.
-3. **NAMCore Float Parity:** Multi-rate parity, oversampling, and CabSim convolution against the C++ oracle.
+3. **NAMCore Float Parity:** Selected multi-rate and oversampling comparisons use the C++ Core oracle; the CabSim convolution comparison uses an independent direct FIR, not the C++ plugin.
 4. **CabSim IR Artifact Test:** Confirms impulse responses alter output audio as expected.
 5. **Performance Certification:** Invokes `nam_perf_guard certify` with affinity applied and verified in-process, a paired reference series, and no `environment_degraded` reason; p99 execution must stay below **85% of the audio block budget**.
 

@@ -98,23 +98,60 @@ fn project_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn render_bin() -> PathBuf {
-    // Self-contained sibling resolution. Search order:
-    //   1. Formal environment contract NAM_CORE_RENDER_BIN.
-    //   2. This repo's own `build/namcore_render` (self-contained clone).
-    //   3. The `neural_amp_modeler_rs` testing fixture helper, which resolves
-    //      the sibling build dir when the dependency is linked as a local path.
-    //   4. Sibling `../NeuralAmpModeler-rs/build/namcore_render` — pure
-    //      development convenience for the local monorepo workspace. This is
-    //      NOT a structural assumption: standalone clones MUST use
-    //      NAM_CORE_RENDER_BIN or their own build/namcore_render; when the
-    //      sibling is absent this probe is skipped silently.
-    if let Ok(val) = std::env::var("NAM_CORE_RENDER_BIN") {
-        let p = PathBuf::from(val);
-        if p.exists() {
-            return p;
+/// Where the oracle binary came from. Recorded next to every oracle run so a
+/// receipt can distinguish an explicit operator override from a discovered
+/// build without treating the hash alone as an attestation of origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OracleSource {
+    /// `NAM_CORE_RENDER_BIN` — explicit operator/CI selection (authoritative).
+    EnvOverride,
+    /// This repo's own `build/namcore_render` build tree.
+    RepoLocalBuild,
+    /// The `neural_amp_modeler_rs` testing fixture helper (engine checkout).
+    EngineFixture,
+    /// Sibling `../NeuralAmpModeler-rs/build/namcore_render` convenience probe.
+    SiblingBuild,
+    /// Neither env override nor any known build location produced a file.
+    Missing,
+}
+
+impl OracleSource {
+    fn tag(self) -> &'static str {
+        match self {
+            OracleSource::EnvOverride => "env-override",
+            OracleSource::RepoLocalBuild => "repo-local-build",
+            OracleSource::EngineFixture => "engine-fixture",
+            OracleSource::SiblingBuild => "sibling-build",
+            OracleSource::Missing => "missing",
         }
-        eprintln!("WARN: NAM_CORE_RENDER_BIN is set but path does not exist: {p:?}");
+    }
+}
+
+/// Resolves the NAMCore C++ render binary and its provenance.
+///
+/// Resolution order:
+///   1. `NAM_CORE_RENDER_BIN` — explicit contract; when set it is authoritative.
+///      An explicit value that does not point at an existing file is a hard
+///      error in every mode (never a silent fall-through to a fallback).
+///   2. This repo's own `build/namcore_render`.
+///   3. The engine testing-fixture helper (sibling checkout via path dependency).
+///   4. Sibling `../NeuralAmpModeler-rs/build/namcore_render` — development
+///      convenience only; never used when (1) is set.
+///
+/// Returns the path regardless of existence; callers decide how to fail.
+fn resolve_oracle_bin() -> (PathBuf, OracleSource) {
+    if let Ok(val) = std::env::var("NAM_CORE_RENDER_BIN") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return (p, OracleSource::EnvOverride);
+            }
+            panic!(
+                "NAM_CORE_RENDER_BIN is set but does not point at a file: {p:?}. \
+                 Refusing to fall back to a discovered binary; fix or unset the variable."
+            );
+        }
     }
 
     let root = project_root();
@@ -124,8 +161,8 @@ fn render_bin() -> PathBuf {
         "build/namcore_render/Debug/render",
     ] {
         let p = root.join(candidate);
-        if p.exists() {
-            return p;
+        if p.is_file() {
+            return (p, OracleSource::RepoLocalBuild);
         }
     }
     let build = root.join("build/namcore_render");
@@ -134,30 +171,24 @@ fn render_bin() -> PathBuf {
             let p = entry.path();
             if p.is_dir() {
                 let c = p.join("render");
-                if c.exists() {
-                    return c;
+                if c.is_file() {
+                    return (c, OracleSource::RepoLocalBuild);
                 }
             }
         }
     }
 
-    // Local path dependency helper: resolves the sibling repo's build dir when
-    // neural_amp_modeler_rs is linked as a path dependency (monorepo workspace).
     let core_path = neural_amp_modeler_rs::testing::fixtures::render_bin_path();
-    if core_path.exists() {
-        return core_path;
+    if core_path.is_file() {
+        return (core_path, OracleSource::EngineFixture);
     }
 
-    // Sibling-repo fallback — development convenience only. When the dependency
-    // is the crates.io registry copy (no build dir shipped) but the sibling repo
-    // is present as a local checkout, the helper above cannot find the binary;
-    // this last-resort probe recovers it without any structural assumption.
     let sibling_build = root.join("../NeuralAmpModeler-rs/build/namcore_render");
     if sibling_build.exists() {
         for candidate in &["tools/render", "Release/render", "Debug/render"] {
             let p = sibling_build.join(candidate);
-            if p.exists() {
-                return p;
+            if p.is_file() {
+                return (p, OracleSource::SiblingBuild);
             }
         }
         for entry in std::fs::read_dir(&sibling_build)
@@ -168,14 +199,42 @@ fn render_bin() -> PathBuf {
             let p = entry.path();
             if p.is_dir() {
                 let c = p.join("render");
-                if c.exists() {
-                    return c;
+                if c.is_file() {
+                    return (c, OracleSource::SiblingBuild);
                 }
             }
         }
     }
 
-    root.join("build/namcore_render/tools/render")
+    (
+        root.join("build/namcore_render/tools/render"),
+        OracleSource::Missing,
+    )
+}
+
+/// Prints the provenance of the oracle binary selected for this run. The hash
+/// identifies the bytes that were executed; it does not by itself attest how
+/// they were produced — the source tag and caller context do that.
+fn log_oracle_provenance(bin: &Path, source: OracleSource) {
+    println!("ORACLE_SOURCE[cpp]={} path={}", source.tag(), bin.display());
+    println!(
+        "ORACLE_SHA256[cpp]={}",
+        super::artifact_validator::compute_sha256(bin)
+    );
+}
+
+/// Resolves the oracle binary, failing closed when it is absent.
+///
+/// Returns `None` only in non-strict mode with no binary anywhere (a typed,
+/// tracked capability gap); panics otherwise. Prints provenance when present.
+fn oracle_bin_or_gap() -> Option<(PathBuf, OracleSource)> {
+    let (bin, source) = resolve_oracle_bin();
+    if source != OracleSource::Missing && bin.exists() {
+        log_oracle_provenance(&bin, source);
+        return Some((bin, source));
+    }
+    oracle_fail_loud(&bin);
+    None
 }
 
 fn oracle_required() -> bool {
@@ -191,12 +250,15 @@ fn oracle_fail_loud(bin: &Path) {
                 "NAM_REQUIRE_CPP_ORACLE=1: NAMCore C++ render binary not found at {bin:?}. \
                  Set NAM_CORE_RENDER_BIN or build via golden_gen_build.sh."
             );
-        } else {
-            eprintln!(
-                "SKIP: NAMCore render binary not found at {bin:?}. \
-                 Set NAM_CORE_RENDER_BIN or set NAM_REQUIRE_CPP_ORACLE=1 to fail loud."
-            );
         }
+        eprintln!(
+            "[STATUS] SKIP_CAPABILITY reason=\"cpp_render_unavailable:{}\"",
+            bin.display()
+        );
+        eprintln!(
+            "SKIP: NAMCore render binary not found at {bin:?}. \
+             Set NAM_CORE_RENDER_BIN or set NAM_REQUIRE_CPP_ORACLE=1 to fail loud."
+        );
     }
 }
 
@@ -233,7 +295,7 @@ fn generate_stress_signal(sample_rate: f64, duration_secs: f64) -> Vec<f32> {
 /// of a hard panic).
 fn try_run_cpp_render(model_path: &Path, wav_in: &Path, wav_out: &Path) -> Result<(), String> {
     std::fs::create_dir_all(wav_out.parent().unwrap()).ok();
-    let bin = render_bin();
+    let (bin, _source) = resolve_oracle_bin();
     if !bin.exists() {
         return Err(format!("render binary not found at {bin:?}"));
     }
@@ -623,11 +685,9 @@ fn run_multi_rate_parity(
     host_rates: &[f64],
     stress_duration: f64,
 ) -> ParityOutcome {
-    let bin = render_bin();
-    if !bin.exists() {
-        oracle_fail_loud(&bin);
+    let Some((_bin, _source)) = oracle_bin_or_gap() else {
         return ParityOutcome::OracleUnsupported;
-    }
+    };
 
     let model_path = crate::common::fixtures::model_path(model_name);
 
@@ -660,8 +720,11 @@ fn run_multi_rate_parity(
     let probe_out = tmp_dir.join(format!("oracle_probe_{model_name}_out.wav"));
     write_wav_mono(&probe_in, &[0.0f32; 64], model_sr);
     if let Err(err) = try_run_cpp_render(&model_path, &probe_in, &probe_out) {
-        eprintln!("GAP: oracle_unsupported:{model_name} ({err})");
-        return ParityOutcome::OracleUnsupported;
+        panic!(
+            "NAMCore render failed for {model_name} while it is present on disk: {err}. \
+             A renderer that cannot process a supported topology is broken, \
+             not an absent capability — fix or replace the binary (NAM_CORE_RENDER_BIN)."
+        );
     }
 
     let mut all_passed = true;
@@ -836,11 +899,9 @@ const PARITY_FIXTURES: &[&str] = &["wavenet_a1_standard.nam", "a2_example.nam", 
 #[test]
 #[ignore = "requires NAMCore C++ render + release CLAP .so"]
 fn test_clap_parity_multi_rate() {
-    let bin = render_bin();
-    if !bin.exists() {
-        oracle_fail_loud(&bin);
+    let Some((_bin, _source)) = oracle_bin_or_gap() else {
         return;
-    }
+    };
 
     let mut gaps = Vec::new();
     for &fixture in PARITY_FIXTURES {
@@ -914,11 +975,9 @@ fn os_downsample_all(
 /// // Measured: (2026-10-22, wavenet_a1_standard @ 48 kHz) — see the test log.
 /// // Gate: ESR < 1e-8, SNR > 80 dB (same cross-implementation floor as native).
 fn run_oversample_parity(model_name: &str, factor: OversampleFactor) {
-    let bin = render_bin();
-    if !bin.exists() {
-        oracle_fail_loud(&bin);
+    let Some((_bin, _source)) = oracle_bin_or_gap() else {
         return;
-    }
+    };
 
     let model_path = crate::common::fixtures::model_path(model_name);
     let model_sr = get_model_sample_rate(&model_path);
@@ -1267,11 +1326,9 @@ fn test_clap_parity_asymmetric_stereo() {
     const DURATION: f64 = 0.5;
     const MODEL_NAME: &str = "wavenet_a1_standard.nam";
 
-    let bin = render_bin();
-    if !bin.exists() {
-        oracle_fail_loud(&bin);
+    let Some((_bin, _source)) = oracle_bin_or_gap() else {
         return;
-    }
+    };
 
     let model_path = crate::common::fixtures::model_path(MODEL_NAME);
     let model_sr = get_model_sample_rate(&model_path);

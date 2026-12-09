@@ -44,7 +44,8 @@ export component MainWindow inherits Window {
     in-out property <string> input_gain_text: "0.0 dB";
     in-out property <string> output_gain_text: "0.0 dB";
     in-out property <string> gate_thresh_text: "OFF";
-    in-out property <bool> gate_active: false;
+    in-out property <bool> gate_active: false; // attenuation LED (RT telemetry)
+    in-out property <bool> gate_enabled: false; // PARAM_GATE_ACTIVE enable state
     in-out property <int> gate_mode: 1; // 0: Silence, 1: Musical
     in-out property <int> oversample_mode: 0; // 0: Off, 1: 2x, 2: 4x
     in-out property <int> activation_mode: 1; // 1: Standard, 0: Fast
@@ -117,6 +118,7 @@ export component MainWindow inherits Window {
     callback gate_thresh_gesture_begin();
     callback gate_thresh_gesture_end();
     callback gate_mode_changed(int);
+    callback toggle_gate_enabled();
     callback oversample_changed(int);
     callback activation_changed(int);
     callback cycle_oversample();
@@ -244,8 +246,51 @@ export component MainWindow inherits Window {
                         }
 
                         HorizontalLayout {
-                            spacing: 2px;
+                            spacing: 3px;
                             alignment: end;
+                            // Gate enable (PARAM_GATE_ACTIVE) is independent from
+                            // the attenuation LED above: the LED reports audio
+                            // attenuation, this control reports/controls the
+                            // dedicated enable parameter. Keyboard reachable.
+                            gate_enable_focus := FocusScope {
+                                width: 30px;
+                                height: 16px;
+                                accessible-role: checkbox;
+                                accessible-label: "Gate enabled";
+                                accessible-checked: root.gate_enabled;
+                                key-pressed(event) => {
+                                    if (event.text == " ") {
+                                        root.gate_enabled = !root.gate_enabled;
+                                        root.toggle_gate_enabled();
+                                        accept
+                                    } else {
+                                        reject
+                                    }
+                                }
+                                gate_enable_touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.gate_enabled = !root.gate_enabled;
+                                        root.toggle_gate_enabled();
+                                    }
+                                    Rectangle {
+                                        height: 16px;
+                                        border-radius: 2px;
+                                        background: root.gate_enabled ? #43E97B : (gate_enable_touch.has-hover ? #2e3440 : #1a1d23);
+                                        border-width: 0.5px;
+                                        border-color: root.gate_enabled ? #43E97B : #2E3440;
+                                        Text {
+                                            text: root.gate_enabled ? "ON" : "OFF";
+                                            font-size: 8px;
+                                            font-weight: 700;
+                                            color: root.gate_enabled ? #121315 : #8fa1b3;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
                             TouchArea {
                                 width: 24px;
                                 mouse-cursor: pointer;

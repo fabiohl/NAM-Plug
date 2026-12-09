@@ -10,8 +10,9 @@ use crate::clap::extensions::calibration::{CalibrationConfig, OutputMode};
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::params::{
     PARAM_ACTIVATION, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
-    PARAM_CALIBRATE_INPUT, PARAM_GATE_MODE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL,
-    PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
+    PARAM_CALIBRATE_INPUT, PARAM_GATE_ACTIVE, PARAM_GATE_MODE, PARAM_GATE_THRESH,
+    PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE,
+    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
 };
 use clack_plugin::events::event_types::{
     ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent,
@@ -224,7 +225,7 @@ impl GuiSharedState {
             return;
         }
 
-        let params: [(u32, &AtomicU32, bool); 13] = [
+        let params: [(u32, &AtomicU32, bool); 14] = [
             (PARAM_INPUT_GAIN, &self.ui_to_rt.param_input_gain, true),
             (PARAM_OUTPUT_GAIN, &self.ui_to_rt.param_output_gain, true),
             (PARAM_GATE_THRESH, &self.ui_to_rt.param_gate_thresh, true),
@@ -254,6 +255,7 @@ impl GuiSharedState {
             (PARAM_OUTPUT_MODE, &self.ui_to_rt.param_output_mode, false),
             (PARAM_GATE_MODE, &self.ui_to_rt.param_gate_mode, false),
             (PARAM_CAB_BYPASS, &self.ui_to_rt.param_cab_bypass, false),
+            (PARAM_GATE_ACTIVE, &self.ui_to_rt.param_gate_active, false),
         ];
 
         for &(param_id, value_atomic, is_f32_bits) in &params {

@@ -107,6 +107,7 @@ pub(crate) struct SlintViewModelInner {
     pub(super) last_output_gain: f32,
     pub(super) last_gate_thresh: f32,
     pub(super) last_gate_mode: u32,
+    pub(super) last_gate_enabled: bool,
     pub(super) last_bypass: bool,
     pub(super) last_cab_bypass: bool,
     pub(super) last_oversampling: u32,
@@ -366,6 +367,18 @@ impl SlintViewModelInner {
         if gate_mode != self.last_gate_mode || gate_mode as i32 != self.window.get_gate_mode() {
             self.last_gate_mode = gate_mode;
             self.window.set_gate_mode(gate_mode as i32);
+        }
+
+        let gate_enabled = self
+            .shared
+            .ui_to_rt
+            .param_gate_active
+            .load(Ordering::Relaxed)
+            != 0;
+        if gate_enabled != self.last_gate_enabled || gate_enabled != self.window.get_gate_enabled()
+        {
+            self.last_gate_enabled = gate_enabled;
+            self.window.set_gate_enabled(gate_enabled);
         }
 
         let bypass = self.shared.ui_to_rt.param_bypass.load(Ordering::Relaxed) != 0;

@@ -191,6 +191,7 @@ impl SlintViewModel {
         let initial_gate_th =
             f32::from_bits(shared.ui_to_rt.param_gate_thresh.load(Ordering::Relaxed));
         let initial_gate_mode = shared.gate_mode().to_u32();
+        let initial_gate_enabled = shared.ui_to_rt.param_gate_active.load(Ordering::Relaxed) != 0;
         let initial_bypass = shared.ui_to_rt.param_bypass.load(Ordering::Relaxed) != 0;
         let initial_os = shared.ui_to_rt.param_oversample.load(Ordering::Relaxed);
         let initial_act = shared.ui_to_rt.param_activation.load(Ordering::Relaxed);
@@ -202,6 +203,7 @@ impl SlintViewModel {
         window.set_gate_thresh_db(initial_gate_th);
         window.set_gate_thresh_text(format_gate_text(initial_gate_th).into());
         window.set_gate_mode(initial_gate_mode as i32);
+        window.set_gate_enabled(initial_gate_enabled);
         window.set_bypass_active(initial_bypass);
         window.set_oversample_mode(initial_os as i32);
         window.set_oversample_text(format_oversample_text(initial_os).into());
@@ -247,6 +249,7 @@ impl SlintViewModel {
             last_output_gain: initial_out_gain,
             last_gate_thresh: initial_gate_th,
             last_gate_mode: initial_gate_mode,
+            last_gate_enabled: initial_gate_enabled,
             last_bypass: initial_bypass,
             last_cab_bypass: initial_cab_bypass,
             last_oversampling: initial_os,

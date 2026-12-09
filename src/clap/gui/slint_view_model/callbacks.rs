@@ -15,9 +15,9 @@ use crate::clap::extensions::cabinet::CabAssetKind;
 use crate::clap::extensions::calibration::{OutputMode, sanitize_calibration_level_dbu};
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::params::{
-    PARAM_ACTIVATION, PARAM_BYPASS, PARAM_CAB_BYPASS, PARAM_CALIBRATE_INPUT, PARAM_GATE_MODE,
-    PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_IR_LEVEL_POLICY,
-    PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE,
+    PARAM_ACTIVATION, PARAM_BYPASS, PARAM_CAB_BYPASS, PARAM_CALIBRATE_INPUT, PARAM_GATE_ACTIVE,
+    PARAM_GATE_MODE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN,
+    PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE,
 };
 use crate::clap::gui::GuiHostBridge;
 use crate::clap::gui::file_dialogs::{spawn_file_dialog, spawn_ir_file_dialog};
@@ -152,6 +152,23 @@ fn bind_gain_and_gate_callbacks(
         window.on_gate_thresh_gesture_end(move || {
             shared.end_gesture(PARAM_GATE_THRESH);
             flush_params(host.as_ref(), &shared);
+        });
+    }
+
+    {
+        let shared = Arc::clone(shared);
+        let window_weak = window.as_weak();
+        window.on_toggle_gate_enabled(move || {
+            let prev = shared.ui_to_rt.param_gate_active.load(Ordering::Relaxed) != 0;
+            let next = !prev;
+            shared
+                .ui_to_rt
+                .param_gate_active
+                .store(u32::from(next), Ordering::Relaxed);
+            commit_gui_param(host.as_ref(), &shared, PARAM_GATE_ACTIVE);
+            if let Some(w) = window_weak.upgrade() {
+                w.set_gate_enabled(next);
+            }
         });
     }
 
