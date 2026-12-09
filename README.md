@@ -15,7 +15,7 @@ Whether tracking live guitar with sub-millisecond roundtrip latency or producing
 
 ## 🌟 Why Choose NAM-Plug?
 
-* **Pristine Tone & Proven Parity:** Validated in the core engine against canonical C++ NAMCore (`v0.6.0`) and double-precision $f64$ oracles on covered fixtures ($136.4\text{ dB}$ SNR for WaveNet Standard, $150.3\text{ dB}$ for ConvNet ReLU, $110.0\text{–}121.0\text{ dB}$ for covered LSTM captures; see the engine [`cpp_parity_map.md`](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/cpp_parity_map.md) for scope and exclusions such as LSTM 192 kHz and post-tag Core commits).
+* **Pristine Tone & Proven Parity:** Validated in the core engine against canonical C++ NAMCore (`v0.6.0`) and double-precision $f64$ oracles on covered fixtures ($136.4\text{ dB}$ SNR for WaveNet Standard, $150.3\text{ dB}$ for ConvNet ReLU, $110.0\text{–}121.0\text{ dB}$ for covered LSTM captures; see the engine [`cpp_parity_map.md`](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/cpp_parity_map.md) for scope and exclusions such as LSTM 192 kHz; the current Core pin is `v0.6.1` and historical results do not themselves certify it).
 * **Hard Real-Time Determinism:** Zero heap allocations, zero locks, and zero blocking syscalls on the audio thread. No dropouts, audio glitches, or xruns.
 * **Modern Linux DAW Native:** Native CLAP 1.2+ implementation featuring a hardware-accelerated Slint GUI with **native X11 XEmbed host panel embedding**, sample-accurate automation, dynamic latency compensation (PDC), and zero-friction Flatpak extension support.
 
@@ -92,7 +92,7 @@ Whether tracking live guitar with sub-millisecond roundtrip latency or producing
 
 Accuracy is tracked in the core engine against two co-equal reference oracles across 35 fidelity baselines (defined in [`quality-contract_x86_zen3_laptop.json`](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/quality-contract_x86_zen3_laptop.json)), separate from host CLAP integration checks (`tests/clap/clap_parity_multi_sr.rs`):
 
-1. **Canonical C++ NAMCore Reference (`v0.6.0`, $f32$):** Verifies tolerance-bounded behavioral parity (non-zero ESR) on covered WaveNet, LSTM, ConvNet, and Linear fixtures. Excludes LSTM at 192 kHz and post-tag plugin/Core commits (such as NAMCore PR #352).
+1. **Canonical C++ NAMCore Reference (`v0.6.0`, $f32$):** Verifies tolerance-bounded behavioral parity (non-zero ESR) on covered WaveNet, LSTM, ConvNet, and Linear fixtures. The historical baseline excludes LSTM at 192 kHz; it does not by itself certify the current Core `v0.6.1` pin or plugin behavior.
 2. **Double-Precision Reference ($f64$):** Quantifies numerical ideality and isolates floating-point rounding divergence where supported by the `f64` oracle.
 
 | Covered Baseline Fixture | Error-to-Signal Ratio (ESR) | Signal-to-Noise Ratio (SNR) | Multi-Resolution STFT  |
@@ -103,7 +103,7 @@ Accuracy is tracked in the core engine against two co-equal reference oracles ac
 | **`lstm` (Official 1×3)**| $7.86 \times 10^{-13}$      | $121.0\text{ dB}$           | $3.08 \times 10^{-5}$  |
 | **`BossLSTM-1×16`**      | $8.51 \times 10^{-12}$      | $110.7\text{ dB}$           | $2.82 \times 10^{-5}$  |
 
-*Covered baseline fixtures satisfy spectral convergence and LUFS loudness constancy tolerances within floating-point precision; this does not constitute a claim of zero-ESR bit identity, universal parity across all community topologies, or equivalence against post-`v0.6.0` Core commits.*
+*Covered baseline fixtures satisfy spectral convergence and LUFS loudness constancy tolerances within floating-point precision; this does not establish zero-ESR bit identity, universal parity across community topologies, or equivalence to Core `v0.6.1` or the complete reference plugin.*
 
 ### 1. Isolated DSP Engine Microbenchmarks (`NeuralAmpModeler-rs`)
 
@@ -300,7 +300,7 @@ flatpak uninstall --user org.freedesktop.LinuxAudio.Plugins.NAMPlug
 > On systems with constrained RAM, configure `CARGO_BUILD_JOBS` in your host shell profile (e.g. `~/.bashrc`) to prevent memory exhaustion during parallel codegen.
 >
 > [!NOTE]
-> **Engine Dependency & Optional C++ Parity Checkout:** NAM-Plug consumes `NeuralAmpModeler-rs` (`4.1.0`) directly from crates.io via `Cargo.toml`. No sibling checkout is needed to build or run `cargo test --features testing`. When running full C++ NAMCore parity tests (`utils/tests-long.sh`) without an external `NAM_CORE_RENDER_BIN`, clone the engine next to this repository at the commit pinned in `variables.env` (`ENGINE_COMMIT`):
+> **Engine Dependency & C++ Parity Checkout:** `Cargo.toml` currently patches the `NeuralAmpModeler-rs` dependency to `../NeuralAmpModeler-rs`; this sibling checkout is required for the build as well as for local parity tooling. The engine revision expected by release tooling is pinned in `variables.env` (`ENGINE_COMMIT`):
 >
 > ```bash
 > git clone https://github.com/fabiohl/NeuralAmpModeler-rs ../NeuralAmpModeler-rs

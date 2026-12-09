@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering;
 mod test_hooks;
 #[cfg(test)]
 pub(crate) use test_hooks::{
-    run_test_mid_load_hook, set_test_mid_load_hook, test_mid_load_hook_lock,
+    clear_test_mid_load_hook, run_test_mid_load_hook, set_test_mid_load_hook,
 };
 mod offthread;
 pub(crate) use offthread::prepare_model_offthread;

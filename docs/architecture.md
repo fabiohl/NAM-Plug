@@ -856,6 +856,10 @@ table below is the release-facing summary for the Gateway 1.1 / Plugin 0.8.0
 campaign. "Verified" means a test in this repository actually ran in debug or
 release; it does not imply universal model parity.
 
+### Reference comparison and limits
+
+The comparison targets NeuralAmpModelerPlugin `v0.8.0` and Core `v0.6.1`. Both the reference plugin and NAM-Plug provide WAV and NAM cabinet loading and mono-to-stereo model routing; the table below documents this host's narrower external channel contract. The reference plugin includes a tone stack, while this plugin intentionally omits it. Default IR leveling, gate, DC blocking and other optional stages can also differ; compare matched configurations rather than assuming identical output. The CLAP artifact's NAMCore comparisons exercise the engine and host path, not the complete C++ plugin, its state format or its UI. Historical engine results against Core `v0.6.0` do not certify the current `v0.6.1` pin. The upstream author describes these model building blocks in [Gateway v1.1](https://www.neuralampmodeler.com/post/gateway-v1-1-is-released).
+
 | Area | Behavior | Evidence | Limits / GAP |
 |:--- |:--- |:--- |:--- |
 | Amp `1→1` | Independent L/R dual-mono, mono preserved | `tests/clap/clap_parity_multi_sr.rs`, `tests/cabinet_slot_and_bypass_test.rs`, C++/`f64` oracle suites | Near-bit-exact only on covered fixtures; non-zero ESR. |

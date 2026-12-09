@@ -285,7 +285,7 @@ impl HostHandlers for ParityHost {
 }
 
 /// Processes `input` through CLAP plugin at `sample_rate` Hz using the given
-/// host block sizes, returns output samples.
+/// host block sizes, returns the left-channel output samples.
 ///
 /// `oversample` and `ir_path` exercise the artifact's production DSP branches
 /// (half-band oversampling and CabSim convolution); the default matrix uses
@@ -298,6 +298,37 @@ fn process_through_clap(
     ir_path: Option<&Path>,
     block_sizes: &[usize],
 ) -> Vec<f32> {
+    process_through_clap_stereo(
+        model_path,
+        input,
+        input,
+        sample_rate,
+        oversample,
+        ir_path,
+        block_sizes,
+        false,
+    )
+    .0
+}
+
+/// As [`process_through_clap`], but feeds `input_l`/`input_r` as the two
+/// channels and returns both output channels. Used by the asymmetric-stereo
+/// parity test, where feeding identical L/R would not exercise the per-channel
+/// dual-mono path independently.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors process_through_clap plus the right-channel inputs and stereo select flag"
+)]
+fn process_through_clap_stereo(
+    model_path: &Path,
+    input_l: &[f32],
+    input_r: &[f32],
+    sample_rate: f64,
+    oversample: OversampleFactor,
+    ir_path: Option<&Path>,
+    block_sizes: &[usize],
+    select_stereo: bool,
+) -> (Vec<f32>, Vec<f32>) {
     let artifact = super::artifact_validator::TestedArtifact::resolve_and_hash();
     // SAFETY: `PluginEntry::load` dynamically loads the just-built CLAP artifact and initializes its entry point; the test host keeps the artifact path and returned entry alive for the plugin lifetime and only calls through that validated entry.
     let entry = unsafe { PluginEntry::load(&artifact.path).expect("Failed to load CLAP plugin") };
@@ -318,6 +349,23 @@ fn process_through_clap(
         &host_info,
     )
     .expect("Failed to create CLAP instance");
+
+    // Stereo parity requires the plugin's dual-mono port config: with the
+    // default mono config the right channel is a dry passthrough by design.
+    #[cfg(not(feature = "dual-mono"))]
+    let _ = select_stereo;
+    #[cfg(feature = "dual-mono")]
+    if select_stereo {
+        use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
+        let handle = instance.plugin_handle();
+        if let Some(cfg) = handle.get_extension::<PluginAudioPortsConfig>() {
+            cfg.select(
+                &handle,
+                clack_common::utils::ClapId::new(nam_plug::clap::plugin::CONFIG_ID_STEREO),
+            )
+            .expect("select stereo port config");
+        }
+    }
 
     // Load model via state
     {
@@ -358,22 +406,25 @@ fn process_through_clap(
         .start_processing()
         .expect("Failed to start processing");
 
+    assert_eq!(input_l.len(), input_r.len(), "stereo input length mismatch");
+
     // Process in the caller-provided host block pattern
-    let mut output = vec![0.0f32; input.len()];
+    let mut output = vec![0.0f32; input_l.len()];
+    let mut output_r = vec![0.0f32; input_r.len()];
     let mut pos = 0;
     assert!(!block_sizes.is_empty(), "block_sizes must not be empty");
     let mut block_idx = 0;
     let mut event_buffer = EventBuffer::with_capacity(10);
 
-    while pos < input.len() {
+    while pos < input_l.len() {
         let block = block_sizes[block_idx % block_sizes.len()];
-        let end = (pos + block).min(input.len());
+        let end = (pos + block).min(input_l.len());
         let n = end - pos;
 
         let mut in_l = vec![0.0f32; n];
         let mut in_r = vec![0.0f32; n];
-        in_l.copy_from_slice(&input[pos..end]);
-        in_r.copy_from_slice(&input[pos..end]);
+        in_l.copy_from_slice(&input_l[pos..end]);
+        in_r.copy_from_slice(&input_r[pos..end]);
         let mut out_l = vec![0.0f32; n];
         let mut out_r = vec![0.0f32; n];
 
@@ -406,6 +457,7 @@ fn process_through_clap(
             .expect("process() failed");
 
         output[pos..end].copy_from_slice(&out_l[..n]);
+        output_r[pos..end].copy_from_slice(&out_r[..n]);
 
         pos = end;
         block_idx += 1;
@@ -414,7 +466,7 @@ fn process_through_clap(
     let stopped = started.stop_processing();
     instance.deactivate(stopped);
 
-    output
+    (output, output_r)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1172,4 +1224,125 @@ fn test_clap_parity_smoke() {
         "  ✓ CLAP smoke: {} samples, output is finite and non-trivial.",
         output.len()
     );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Asymmetric stereo parity (dual-mono independence)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Deterministic, content-distinct signal for the right channel: a reversed
+/// sweep (2 kHz → 20 Hz) with a different harmonic mix, so the two channels
+/// never carry the same waveform.
+#[cfg(feature = "dual-mono")]
+fn generate_stress_signal_right(sample_rate: f64, duration_secs: f64) -> Vec<f32> {
+    let n = (sample_rate * duration_secs) as usize;
+    let mut signal = Vec::with_capacity(n);
+    let mut phase = 0.0f64;
+    let two_pi = std::f64::consts::TAU;
+    for i in 0..n {
+        let t = i as f64 / sample_rate;
+        let freq = 2000.0 - 1980.0 * (t / duration_secs);
+        phase += two_pi * freq / sample_rate;
+        let sweep = (phase.sin() * 0.3) as f32;
+        let h2 = ((phase * 2.0).sin() * 0.2) as f32;
+        let envelope = (1.0 - (t / duration_secs) * 0.5) as f32;
+        signal.push(((sweep + h2) * envelope).clamp(-0.95, 0.95));
+    }
+    signal
+}
+
+/// Asymmetric stereo parity at the native rate: the plugin must process the
+/// two channels of a dual-mono model independently, so each output channel
+/// must match a NAMCore render of *its own* input — not of the shared
+/// zero-difference signal the identical-channel matrix uses.
+///
+/// This closes the matrix gap where L≡R input cannot distinguish per-channel
+/// processing from a duplicated mono path (e.g. an accidental L→R copy or a
+/// cross-wired channel swap would pass the identical-input tests).
+#[cfg(feature = "dual-mono")]
+#[test]
+#[ignore = "requires NAMCore C++ render + release CLAP .so"]
+fn test_clap_parity_asymmetric_stereo() {
+    const HOST_SR: f64 = 48_000.0;
+    const DURATION: f64 = 0.5;
+    const MODEL_NAME: &str = "wavenet_a1_standard.nam";
+
+    let bin = render_bin();
+    if !bin.exists() {
+        oracle_fail_loud(&bin);
+        return;
+    }
+
+    let model_path = crate::common::fixtures::model_path(MODEL_NAME);
+    let model_sr = get_model_sample_rate(&model_path);
+    assert_eq!(
+        model_sr, HOST_SR as u32,
+        "native-rate test expects 48 kHz model"
+    );
+
+    let (input_mult_adj, output_mult_adj) =
+        neural_amp_modeler_rs::testing::fixtures::calibration_multipliers_from_model_json(
+            &model_path,
+        );
+
+    let left = generate_stress_signal(HOST_SR, DURATION);
+    let right = generate_stress_signal_right(HOST_SR, DURATION);
+    assert_eq!(left.len(), right.len());
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let tmp_dir =
+        std::env::temp_dir().join(format!("nam_plug_clap_parity_asym_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).ok();
+    let _tmp_dir_guard = TempDirGuard(tmp_dir.clone());
+
+    let render_side = |label: &str, samples: &[f32]| -> Vec<f32> {
+        let scaled: Vec<f32> = samples.iter().map(|s| s * input_mult_adj).collect();
+        let raw = render_oracle(&model_path, model_sr, &scaled, &tmp_dir, label);
+        raw.iter().map(|s| s * output_mult_adj).collect()
+    };
+    let expected_l = render_side("asym_l", &left);
+    let expected_r = render_side("asym_r", &right);
+
+    let (out_l, out_r) = process_through_clap_stereo(
+        &model_path,
+        &left,
+        &right,
+        HOST_SR,
+        OversampleFactor::Off,
+        None,
+        IRREGULAR_BLOCK_SIZES,
+        true,
+    );
+
+    const EDGE_GUARD: usize = 16;
+    const ESR_MAX: f64 = 1e-8;
+    const SNR_MIN_DB: f64 = 80.0;
+    let mut all_passed = true;
+    for (label, expected, produced) in [("L", &expected_l, &out_l), ("R", &expected_r, &out_r)] {
+        let common = expected
+            .len()
+            .min(produced.len())
+            .saturating_sub(EDGE_GUARD * 2);
+        assert!(
+            common > 64,
+            "comparison window too small for channel {label}"
+        );
+        let exp = &expected[EDGE_GUARD..EDGE_GUARD + common];
+        let got = &produced[EDGE_GUARD..EDGE_GUARD + common];
+        let esr = compute_esr(exp, got);
+        let snr = compute_snr_db(exp, got);
+        let pass = esr < ESR_MAX && snr > SNR_MIN_DB;
+        all_passed &= pass;
+        eprintln!(
+            "  asymmetric {label}: ESR={esr:.2e} (gate < {ESR_MAX:.0e})  SNR={snr:.1} dB (gate > {SNR_MIN_DB})  {}",
+            if pass { "PASS" } else { "FAIL" }
+        );
+    }
+
+    assert!(all_passed, "asymmetric stereo parity failed");
 }

@@ -7,7 +7,7 @@ use crate::clap::host_harness::{
     extract_plugin_main_thread, extract_plugin_shared, make_harness_audio_processor,
     make_test_plugin_with_harness,
 };
-use crate::clap::plugin::main_thread::load::{set_test_mid_load_hook, test_mid_load_hook_lock};
+use crate::clap::plugin::main_thread::load::{clear_test_mid_load_hook, set_test_mid_load_hook};
 use crate::clap::plugin::shared::{
     MAX_PENDING_MODEL_REQUESTS, ModelRequestOrigin, PendingModelRequest, PresetLocationOrigin,
 };
@@ -20,21 +20,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Copies a fixture model to a uniquely named temporary file so the shared
-/// `TEST_MID_LOAD_HOOK` (a process-global) can be targeted at one load without
-/// interfering with other tests loading the same fixture.
+/// Copies a fixture model to a process-unique temporary file so a mid-load
+/// hook can target one load without colliding with another test loading the
+/// same fixture.
 fn temp_model(name: &str) -> PathBuf {
     let src = test_util::model_path(name);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dst = std::env::temp_dir().join(format!(
-        "nam_loader_test_{}_{}_{}",
-        std::process::id(),
-        nanos,
-        name
-    ));
+    let dst = test_util::tmp_path(&format!("model_{name}"));
     std::fs::copy(&src, &dst).expect("copy model fixture");
     dst
 }
@@ -51,8 +42,8 @@ fn push_gui(shared: &crate::clap::plugin::NamClapShared, path: &Path) {
         });
 }
 
-fn clear_hook() {
-    set_test_mid_load_hook::<fn(&Path)>(None);
+fn clear_hook(path: &Path) {
+    clear_test_mid_load_hook(path);
 }
 
 /// Basename of a path as the loader publishes it in `ui_model_name`.
@@ -64,7 +55,6 @@ fn basename(path: &Path) -> String {
 /// B invalidates A so its result is discarded, and B becomes the active model.
 #[test]
 fn test_rapid_gui_loads_last_wins_only_b_installed() {
-    let _hook_guard = test_mid_load_hook_lock();
     let (_entry, _host_info, mut instance, _state) = make_test_plugin_with_harness();
     // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
     let shared = unsafe { &*extract_plugin_shared(&mut instance) };
@@ -75,13 +65,10 @@ fn test_rapid_gui_loads_last_wins_only_b_installed() {
 
     let (started_tx, started_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
-    let a_for_hook = a.clone();
-    set_test_mid_load_hook(Some(move |path: &Path| {
-        if path == a_for_hook.as_path() {
-            let _ = started_tx.send(());
-            let _ = release_rx.recv_timeout(Duration::from_secs(10));
-        }
-    }));
+    set_test_mid_load_hook(&a, move |_| {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+    });
 
     // Accept A and dispatch it; the worker stalls inside `prepare_model`.
     push_gui(shared, &a);
@@ -97,7 +84,7 @@ fn test_rapid_gui_loads_last_wins_only_b_installed() {
     // Let A finish; its superseded result must be discarded.
     release_tx.send(()).expect("release A");
     test_util::drain_async_model_loading(&mut instance, shared);
-    clear_hook();
+    clear_hook(&a);
 
     assert_eq!(
         *shared.cold.ui_model_name.lock().unwrap(),
@@ -118,7 +105,6 @@ fn test_rapid_gui_loads_last_wins_only_b_installed() {
 /// worker is busy, and an evicted preset is reported to the host.
 #[test]
 fn test_secondary_queue_stays_bounded() {
-    let _hook_guard = test_mid_load_hook_lock();
     let (_entry, _host_info, mut instance, _state) = make_test_plugin_with_harness();
     // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
     let shared = unsafe { &*extract_plugin_shared(&mut instance) };
@@ -129,13 +115,10 @@ fn test_secondary_queue_stays_bounded() {
     let stall = temp_model("a2_example.nam");
     let (started_tx, started_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
-    let stall_for_hook = stall.clone();
-    set_test_mid_load_hook(Some(move |path: &Path| {
-        if path == stall_for_hook.as_path() {
-            let _ = started_tx.send(());
-            let _ = release_rx.recv_timeout(Duration::from_secs(10));
-        }
-    }));
+    set_test_mid_load_hook(&stall, move |_| {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+    });
 
     push_gui(shared, &stall);
     instance.call_on_main_thread_callback();
@@ -169,7 +152,7 @@ fn test_secondary_queue_stays_bounded() {
 
     release_tx.send(()).expect("release stalled load");
     test_util::drain_async_model_loading(&mut instance, shared);
-    clear_hook();
+    clear_hook(&stall);
     let _ = std::fs::remove_file(&stall);
 }
 
@@ -182,14 +165,7 @@ fn test_error_then_success_keeps_success() {
     // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
     let shared = unsafe { &*extract_plugin_shared(&mut instance) };
 
-    let bad = std::env::temp_dir().join(format!(
-        "nam_loader_bad_{}_{}.nam",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let bad = test_util::tmp_path("invalid.nam");
     write_invalid_model_fixture(&bad);
     let good = temp_model("lstm.nam");
     let good_name = basename(&good);
@@ -251,14 +227,7 @@ fn test_loading_state_transitions() {
     assert!(!shared.cold.ui_load_error.load(Ordering::Relaxed));
 
     // Failure path: dialog_open → loading → error.
-    let bad = std::env::temp_dir().join(format!(
-        "nam_loader_bad2_{}_{}.nam",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let bad = test_util::tmp_path("invalid2.nam");
     write_invalid_model_fixture(&bad);
     shared.cold.ui_dialog_open.store(true, Ordering::Relaxed);
     push_gui(shared, &bad);
@@ -281,7 +250,6 @@ fn test_loading_state_transitions() {
 /// fence-gated; teardown uses a bounded join).
 #[test]
 fn test_destroy_during_in_flight_prepare_is_safe() {
-    let _hook_guard = test_mid_load_hook_lock();
     let (_entry, _host_info, mut instance, _state) = make_test_plugin_with_harness();
     // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
     let shared = unsafe { &*extract_plugin_shared(&mut instance) };
@@ -289,17 +257,14 @@ fn test_destroy_during_in_flight_prepare_is_safe() {
 
     let a = temp_model("lstm.nam");
     let (started_tx, started_rx) = mpsc::channel::<()>();
-    let a_for_hook = a.clone();
-    set_test_mid_load_hook(Some(move |path: &Path| {
-        if path == a_for_hook.as_path() {
-            let _ = started_tx.send(());
-            // Hold the worker inside `prepare_model` until the instance starts
-            // destroying itself (fence lowered).
-            while fence.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+    set_test_mid_load_hook(&a, move |_| {
+        let _ = started_tx.send(());
+        // Hold the worker inside `prepare_model` until the instance starts
+        // destroying itself (fence lowered).
+        while fence.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(1));
         }
-    }));
+    });
 
     push_gui(shared, &a);
     instance.call_on_main_thread_callback();
@@ -311,7 +276,7 @@ fn test_destroy_during_in_flight_prepare_is_safe() {
     // without panicking; the fence aborting the worker keeps the join bounded.
     drop(instance);
 
-    clear_hook();
+    clear_hook(&a);
     let _ = std::fs::remove_file(&a);
 }
 
@@ -589,7 +554,6 @@ fn test_adaptive_worker_polling_reduces_idle_wakeups_by_at_least_10x_and_preserv
 /// clears `model_worker_busy` and `ui_loading`, and allows subsequent loads to succeed.
 #[test]
 fn test_model_loader_worker_panic_contained_and_recovers() {
-    let _hook_guard = test_mid_load_hook_lock();
     let (_entry, _host_info, mut instance, _state) = make_test_plugin_with_harness();
     // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
     let shared = unsafe { &*extract_plugin_shared(&mut instance) };
@@ -601,19 +565,14 @@ fn test_model_loader_worker_panic_contained_and_recovers() {
     // Install hook that panics during preparation
     let panic_triggered = Arc::new(AtomicBool::new(false));
     let panic_triggered_clone = Arc::clone(&panic_triggered);
-    let panic_path = panic_model.clone();
-    set_test_mid_load_hook(Some(move |path: &Path| {
-        if path == panic_path.as_path() {
-            let _suppress =
-                neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread(
-                );
-            let _suppress =
-                neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread(
-                );
-            panic_triggered_clone.store(true, Ordering::Release);
-            panic!("simulated panic in model loader worker");
-        }
-    }));
+    set_test_mid_load_hook(&panic_model, move |_| {
+        let _suppress =
+            neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread();
+        let _suppress =
+            neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread();
+        panic_triggered_clone.store(true, Ordering::Release);
+        panic!("simulated panic in model loader worker");
+    });
 
     // 1. Dispatch the model that triggers a panic
     push_gui(shared, &panic_model);
@@ -652,7 +611,7 @@ fn test_model_loader_worker_panic_contained_and_recovers() {
     );
 
     // 2. Clear hook and verify the worker is STILL ALIVE and can load subsequent models
-    clear_hook();
+    clear_hook(&panic_model);
 
     push_gui(shared, &valid_model);
     instance.call_on_main_thread_callback();
@@ -676,6 +635,108 @@ fn test_model_loader_worker_panic_contained_and_recovers() {
     let _ = std::fs::remove_file(&valid_model);
 }
 
+/// F7: hooks are keyed by the exact model path, so two live instances can be
+/// stalled at their own hook point simultaneously. A panic injected into one
+/// instance must not leak into the other instance's valid load, and the target
+/// instance must recover on the next load.
+#[test]
+fn test_mid_load_hook_is_confined_to_the_target_instance() {
+    let (_entry_a, _host_info_a, mut instance_a, _state_a) = make_test_plugin_with_harness();
+    let (_entry_b, _host_info_b, mut instance_b, _state_b) = make_test_plugin_with_harness();
+    // SAFETY: `extract_plugin_shared` returns a pointer into each live plugin instance owned by this test; the instances are kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
+    let shared_a = unsafe { &*extract_plugin_shared(&mut instance_a) };
+    // SAFETY: the second instance is equally live and unmoved for the borrow; the pointer is obtained from its own wrapper and no `&mut` to its shared state is alive.
+    let shared_b = unsafe { &*extract_plugin_shared(&mut instance_b) };
+
+    let panic_model = temp_model("lstm.nam");
+    let valid_model = temp_model("a2_example.nam");
+    let valid_name = basename(&valid_model);
+
+    let (a_hook_tx, a_hook_rx) = mpsc::channel::<PathBuf>();
+    let (b_hook_tx, b_hook_rx) = mpsc::channel::<PathBuf>();
+    let (release_a_tx, release_a_rx) = mpsc::channel::<()>();
+    let (release_b_tx, release_b_rx) = mpsc::channel::<()>();
+
+    set_test_mid_load_hook(&panic_model, move |path: &Path| {
+        let _ = a_hook_tx.send(path.to_path_buf());
+        let _ = release_a_rx.recv_timeout(Duration::from_secs(10));
+        panic!("simulated panic confined to the target instance");
+    });
+    set_test_mid_load_hook(&valid_model, move |path: &Path| {
+        let _ = b_hook_tx.send(path.to_path_buf());
+        let _ = release_b_rx.recv_timeout(Duration::from_secs(10));
+    });
+
+    // Dispatch both loads before releasing either hook so the two instances are
+    // stalled inside their own `prepare_model` at the same time.
+    push_gui(shared_a, &panic_model);
+    push_gui(shared_b, &valid_model);
+    instance_a.call_on_main_thread_callback();
+    instance_b.call_on_main_thread_callback();
+
+    let a_observed = a_hook_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the target instance did not reach its own hook");
+    assert_eq!(
+        a_observed, panic_model,
+        "the target instance must observe only its own hook"
+    );
+    let b_observed = b_hook_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the sibling instance did not reach its own hook");
+    assert_eq!(
+        b_observed, valid_model,
+        "the sibling instance must observe only its own hook"
+    );
+
+    // The sibling completes while the target is still stalled mid-load.
+    release_b_tx.send(()).expect("release sibling");
+    test_util::drain_async_model_loading(&mut instance_b, shared_b);
+    assert!(
+        !shared_b.cold.ui_load_error.load(Ordering::Relaxed),
+        "the sibling instance must not receive the target's injected panic"
+    );
+    assert_eq!(
+        *shared_b.cold.ui_model_name.lock().unwrap(),
+        valid_name,
+        "the sibling load must succeed while the target is still in flight"
+    );
+    assert!(!shared_b.cold.ui_loading.load(Ordering::Relaxed));
+
+    // The target panics, surfaces the typed error, and then recovers.
+    release_a_tx.send(()).expect("release target");
+    test_util::drain_async_model_loading(&mut instance_a, shared_a);
+    assert!(
+        shared_a.cold.ui_load_error.load(Ordering::Relaxed),
+        "the target instance must surface the injected worker panic"
+    );
+    assert!(
+        shared_a
+            .cold
+            .ui_load_error_msg
+            .lock()
+            .unwrap()
+            .contains(crate::clap::plugin::errors::model_loader::WORKER_PANIC),
+        "the target instance must publish the typed WORKER_PANIC error"
+    );
+    assert!(!shared_a.cold.ui_loading.load(Ordering::Relaxed));
+
+    push_gui(shared_a, &valid_model);
+    instance_a.call_on_main_thread_callback();
+    test_util::drain_async_model_loading(&mut instance_a, shared_a);
+    assert!(
+        !shared_a.cold.ui_load_error.load(Ordering::Relaxed),
+        "the target instance must recover on a subsequent load"
+    );
+    assert_eq!(*shared_a.cold.ui_model_name.lock().unwrap(), valid_name);
+    assert!(!shared_a.cold.ui_loading.load(Ordering::Relaxed));
+
+    clear_hook(&panic_model);
+    clear_hook(&valid_model);
+    let _ = std::fs::remove_file(&panic_model);
+    let _ = std::fs::remove_file(&valid_model);
+}
+
 /// T-07.1 / F-PLUG-03: Audio epoch revalidation.
 /// Interleaving:
 /// 1. Plugin activated at 48 kHz / 128 frames.
@@ -686,7 +747,6 @@ fn test_model_loader_worker_panic_contained_and_recovers() {
 /// 6. Audio processing operates with the adapted resource matching the current 96 kHz / 256 config.
 #[test]
 fn test_async_load_interleaved_with_audio_renegotiation_adapts_to_current_config() {
-    let _hook_guard = test_mid_load_hook_lock();
     let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
     // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
     let shared = unsafe { &*extract_plugin_shared(&mut instance) };
@@ -703,17 +763,14 @@ fn test_async_load_interleaved_with_audio_renegotiation_adapts_to_current_config
     let started = stopped.start_processing().expect("start processing");
 
     let model_file = temp_model("lstm.nam");
-    let model_for_hook = model_file.clone();
     let expected_name = basename(&model_file);
 
     let (stall_tx, stall_rx) = mpsc::channel();
     let (resume_tx, resume_rx) = mpsc::channel();
-    set_test_mid_load_hook(Some(move |path: &Path| {
-        if path == model_for_hook.as_path() {
-            let _ = stall_tx.send(());
-            let _ = resume_rx.recv();
-        }
-    }));
+    set_test_mid_load_hook(&model_file, move |_| {
+        let _ = stall_tx.send(());
+        let _ = resume_rx.recv();
+    });
 
     // 2. Dispatch model load while active at 48k / 128
     push_gui(shared, &model_file);
@@ -740,7 +797,7 @@ fn test_async_load_interleaved_with_audio_renegotiation_adapts_to_current_config
 
     // 4. Worker resumes and completes prepare
     let _ = resume_tx.send(());
-    clear_hook();
+    clear_hook(&model_file);
 
     // 5. Drain async loading (calls on_main_thread to poll outcome and commit)
     test_util::drain_async_model_loading(&mut instance, shared);

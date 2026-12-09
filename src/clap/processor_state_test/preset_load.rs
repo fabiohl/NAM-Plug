@@ -468,8 +468,6 @@ fn test_preset_load_from_plugin_location_error_notifies_plugin_location() {
 
 #[test]
 fn test_toctou_rejection_on_file_modification_during_load() {
-    // Serialise against other tests that install the global mid-load hook.
-    let _hook_guard = crate::clap::plugin::main_thread::load::test_mid_load_hook_lock();
     let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
     // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
     let shared = unsafe { &*extract_plugin_shared(&mut instance) };
@@ -481,33 +479,23 @@ fn test_toctou_rejection_on_file_modification_during_load() {
 
     // Copy lstm.nam to a temporary file
     let src_model = test_util::model_path("lstm.nam");
-    let temp_dir = std::env::temp_dir();
-    let temp_file = temp_dir.join(format!(
-        "toctou_test_{}_{}.nam",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let temp_file = test_util::tmp_path("toctou.nam");
     std::fs::copy(&src_model, &temp_file).expect("copy test model");
 
     // Hook: append extra bytes to the file right after load_and_build_model, before hash calculation
-    let target_path = temp_file.clone();
-    crate::clap::plugin::main_thread::load::set_test_mid_load_hook(Some(
+    crate::clap::plugin::main_thread::load::set_test_mid_load_hook(
+        &temp_file,
         move |path: &std::path::Path| {
-            if path == target_path {
-                use std::io::Write;
-                let mut f = std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(path)
-                    .expect("open temp file in hook");
-                f.write_all(b"\n// modified during load")
-                    .expect("write in hook");
-                f.sync_all().expect("sync hook");
-            }
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .expect("open temp file in hook");
+            f.write_all(b"\n// modified during load")
+                .expect("write in hook");
+            f.sync_all().expect("sync hook");
         },
-    ));
+    );
 
     let temp_c = CString::new(temp_file.to_str().unwrap()).unwrap();
     let k = CString::new("toctou-key").unwrap();
@@ -521,7 +509,7 @@ fn test_toctou_rejection_on_file_modification_during_load() {
     test_util::drain_async_model_loading(&mut instance, shared);
 
     // Reset hook and clean up temp file
-    crate::clap::plugin::main_thread::load::set_test_mid_load_hook::<fn(&std::path::Path)>(None);
+    crate::clap::plugin::main_thread::load::clear_test_mid_load_hook(&temp_file);
     let _ = std::fs::remove_file(&temp_file);
 
     // Verify error state
