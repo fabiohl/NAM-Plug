@@ -527,7 +527,7 @@ This prevents "15 tests passed" from being read as "15 tests ran against the shi
 
 ### 5.5 Deterministic Benchmark Execution & CPU Core Isolation (`NAM_BENCH_CORE`)
 
-Criterion measurements are developer diagnostics; scheduler activity, frequency scaling, and interrupts can distort local comparisons. Run the functional smoke under the repository memory guard, but run performance comparisons directly on the operator's isolated CPU without `mem-guard.sh`.
+Criterion measurements are developer diagnostics; scheduler activity, frequency scaling, and interrupts can distort local comparisons. Functional smoke checks can run under memory-containment cgroups, whereas performance comparisons must run directly on the operator's isolated CPU without memory-throttling wrappers.
 
 ```bash
 : "${NAM_BENCH_CORE:?Set this to an operator-selected isolated CPU ID}"

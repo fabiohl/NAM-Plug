@@ -202,6 +202,7 @@ subcase_count() {
     case "$1" in
         *test_clap_parity_multi_rate) echo 9 ;;   # 3 fixtures x 3 host rates
         *test_clap_parity_oversample) echo 2 ;;   # X2 + X4
+        *test_clap_parity_asymmetric_stereo) echo 2 ;; # L + R independent renders
         *) echo 1 ;;
     esac
 }
@@ -288,6 +289,7 @@ if should_run "artifact"; then
         [ "$oracle_ok" = 1 ] && ARTIFACT_TESTS+=(
             clap_parity_multi_sr::test_clap_parity_multi_rate
             clap_parity_multi_sr::test_clap_parity_oversample
+            clap_parity_multi_sr::test_clap_parity_asymmetric_stereo
         )
         # Pre-compile `--test clap` outside the per-test execution timeout
         # (cold `--release` ThinLTO builds exceed the 400s run budget).
