@@ -78,7 +78,7 @@ To ensure comprehensive testing without unnecessary friction, this guide is orga
   *Expected:* The active value arc tracks the cursor. Double-clicking instantly returns the parameter to its defined GUI default (`0.0 dB` for INPUT, `-3.0 dB` for OUTPUT, `-90.0 dB` for GATE).
 - [ ] **2B.3 Discrete Selectors (Oversampling & Precision):** Click `"Off"`, `"2×"`, `"4×"` under Oversample, and `"Std"`, `"Fast"` under Precision.
   *Expected:* Active option highlights crisply with distinct background color. Changes dispatch discrete CLAP parameter events to host and update DSP state instantly without audio glitches.
-- [ ] **2B.4 Dual IN/OUT VU Peak Hold, RMS Core & Clipping:** Feed a high-gain signal to induce input clipping and/or output digital clipping (≥0.0 dBFS) → stop audio → click the red **`IN CLIP`** and/or **`OUT CLIP`** indicator bar(s).
+- [ ] **2B.4 Dual IN/OUT VU Peak Hold, RMS Core & Clipping:** Feed a high-gain signal to induce input clipping and/or output digital clipping (magnitude strictly above 0.0 dBFS; exact ±1.0 does not latch) → stop audio → click the red **`IN CLIP`** and/or **`OUT CLIP`** indicator bar(s).
   *Expected:* Outer quasi-peak bars and inner solid EWMA RMS cores track IN (post-trim/pre-model) and OUT (post-gain) stages independently. Peak hold markers pause ~2.0s before decaying smoothly. Red `IN CLIP` and `OUT CLIP` indicators latch independently at top until clicked to reset.
 - [ ] **2B.5 VU Meter L/R Channel Independence (`[Stereo Track]`):** On a stereo track (Config 1), test 4 signal scenarios:
   - (a) Signal **only on L** (hard-pan L) → only the L bars (IN L and OUT L) move; R bars remain at minimum.

@@ -115,6 +115,7 @@ pub(super) fn build_cab_sim_from_raw_samples(
         l: Box::new(l),
         r: Box::new(r),
         sample_rate: host_rate,
+        ir_is_mono: true, // both adapters built from the same resolved kernel
     })))
 }
 

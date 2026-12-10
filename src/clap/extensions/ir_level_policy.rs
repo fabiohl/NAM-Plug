@@ -84,6 +84,7 @@ pub(crate) fn build_cabsim_pair_from_raw(
         l: Box::new(l),
         r: Box::new(r),
         sample_rate: host_rate,
+        ir_is_mono: true, // both adapters built from the same leveled kernel
     })
 }
 

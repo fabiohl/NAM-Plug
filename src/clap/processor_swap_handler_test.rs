@@ -149,6 +149,7 @@ mod tests {
             l,
             r,
             sample_rate: 48000,
+            ir_is_mono: true,
         })
     }
 

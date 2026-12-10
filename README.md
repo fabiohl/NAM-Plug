@@ -184,7 +184,7 @@ In guitar production, an authentic recorded amp tone consists of two distinct co
    * Hold **`Shift`** while dragging or scrolling any knob for `0.1×` fine-tuning, and double-click a knob to reset it to its default.
    * Toggle **`CAL IN`** and step the **`dBu`** reference (`-60.0` to `+60.0 dBu`, default `12.0 dBu`) to align your audio interface's 0 dBFS headroom with model metadata, and choose **`Out`** (`Raw`, `Norm` default, or `Cal`).
    * Watch the dual IN/OUT tricolor meters and click either **`IN CLIP`** or **`OUT CLIP`** indicator to reset it if digital clipping occurs.
-5. **Set the Noise Gate:** New instances start with the gate inactive, threshold `-70 dB`, and **Musical** mode selected. Enable the CLAP **`Gate Active`** parameter through the host's parameter controls or automation, then adjust the threshold to reduce pickup hum or high-gain hiss. The plugin's current graphical interface exposes threshold and mode, but not the enable parameter; its gate indicator reports attenuation rather than the enable state. Musical mode applies continuous downward expansion post-model / pre-CabSim IR; Silence mode provides CPU-skipping shutoff.
+5. **Set the Noise Gate:** New instances start with the gate inactive, threshold `-70 dB`, and **Musical** mode selected. Enable **`Gate Active`** in the GUI or through the host's parameter controls or automation, then adjust the threshold to reduce pickup hum or high-gain hiss. The gate indicator reports attenuation rather than the enable state. Musical mode applies continuous downward expansion post-model / pre-CabSim IR; Silence mode provides CPU-skipping shutoff.
 6. **Choose Oversampling:**
    * **`Off` (Live Mode):** Pure zero added latency, perfect for real-time tracking and monitoring.
    * **`2×` / `4×` (Experimental):** Attenuates non-linear aliasing foldover, but fixed-rate models shift timbre until Sample-Rate-Independent (SRI) oversampling is delivered.
@@ -217,7 +217,7 @@ NAM-Plug features a dual-stage input and output metering system designed for pre
   * **Peak Bar:** Quasi-peak level with responsive exponential release (`BALLISTICS_DECAY_RATE = 0.962` at 60 Hz, ≈ 20 dB decay in ~1.0 s, tuned from IEC 60268-10 Type I ballistics), rendered as a semi-transparent outer bar.
   * **RMS Core:** Continuous energy level smoothed via a single-pole leaky EWMA integrator with $\tau = 300\text{ ms}$ (matching `IPeakAvgSender` ballistics), rendered as a solid high-contrast inner bar.
   * **Peak Hold:** 2-second (120 frames at 60 Hz) floating marker with instant attack and smooth linear drop.
-  * **Digital Clip Indicators:** Separate, latching `IN CLIP` and `OUT CLIP` warning buttons lighting up at $\ge 0.0\text{ dBFS}$ with touch/click reset.
+  * **Digital Clip Indicators:** Separate, latching `IN CLIP` and `OUT CLIP` warning buttons with touch/click reset. Both detect magnitudes strictly above 1.0 (0 dBFS): an exact ±1.0 does not trigger either indicator; the next representable `f32` above 1.0 does. `IN CLIP` taps the post-trim input (pre-model); `OUT CLIP` taps the post-gain output peak.
 
 ---
 

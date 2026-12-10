@@ -235,6 +235,7 @@ mod tests {
                 l: Box::new(l),
                 r: Box::new(r),
                 sample_rate: 48000,
+                ir_is_mono: true,
             }
         };
         let pair_a = make_test_pair(&ir_a);
@@ -513,6 +514,7 @@ mod tests {
                 l: Box::new(adapter_l),
                 r: Box::new(adapter_r),
                 sample_rate: HOST_RATE,
+                ir_is_mono: true,
             })
         };
         let build_model = |name: &str| -> (

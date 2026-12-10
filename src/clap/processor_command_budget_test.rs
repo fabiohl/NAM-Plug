@@ -130,6 +130,7 @@ fn make_pair(ir_len: usize) -> Box<CabSimPair> {
         l,
         r,
         sample_rate: 48000,
+        ir_is_mono: true,
     })
 }
 

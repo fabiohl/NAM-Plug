@@ -517,3 +517,207 @@ fn test_input_clip_does_not_latch_output_clip_led() {
         "output clip indicator must stay clear"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Clip boundary contract (Sprint S2 / T2.1)
+//
+// IN CLIP semantics: `ui_in_clipped` / `ui_in_clip_indicator` latch only for
+// magnitudes *strictly greater* than 1.0 (0 dBFS). An exact +/-1.0 sample does
+// not clip; the next f32 above 1.0 does. `0.99999994` (the f32 immediately
+// below 1.0) does not clip. The same `> 1.0` rule is applied by the settled
+// (SIMD fast path, engine `apply_gain_and_detect_clipping_*`) and by the ramp
+// (per-sample IIR follower) gain paths, and is verified here end-to-end
+// through the public CLAP host interface.
+// ---------------------------------------------------------------------------
+
+const F32_ABOVE_ONE: f32 = 1.0000001; // nextafter(1.0f32) == f32::from_bits(0x3F80_0001)
+const F32_BELOW_ONE: f32 = 0.99999994; // f32::from_bits(0x3F7F_FFFF)
+
+fn run_boundary_case_settled(sample: f32) -> (bool, bool) {
+    let n = 256;
+    let (_entry, _host_info, mut processor, shared) = make_activated_plugin(48000.0, n as u32);
+
+    shared
+        .rt_to_ui
+        .ui_in_clipped
+        .store(false, Ordering::Relaxed);
+    shared
+        .rt_to_ui
+        .ui_in_clip_indicator
+        .store(false, Ordering::Relaxed);
+
+    let mut in_l = vec![sample; n];
+    let mut in_r = vec![sample; n];
+    let mut out_l = vec![0.0f32; n];
+    let mut out_r = vec![0.0f32; n];
+
+    process_stereo(&mut processor, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+
+    (
+        shared.rt_to_ui.ui_in_clipped.load(Ordering::Relaxed),
+        shared.rt_to_ui.ui_in_clip_indicator.load(Ordering::Relaxed),
+    )
+}
+
+/// Ramp-from-below variant: the plugin starts with the input gain settled at
+/// `start_gain_db`, then a `ParamValueEvent` at t=0 of the first block ramps it
+/// to 0 dB. The smoother approaches unity from below and snaps to exactly 1.0,
+/// so every per-sample gain is `<= 1.0`; the boundary outcome must match the
+/// settled-at-0 dB case exactly.
+fn run_boundary_case_ramp(sample: f32, start_gain_db: f64) -> (bool, bool) {
+    use clack_common::events::Pckn;
+    use clack_common::events::event_types::ParamValueEvent;
+    use clack_common::utils::ClapId;
+    use nam_plug::clap::extensions::params::PARAM_INPUT_GAIN;
+
+    let n = 256;
+    let mut params = ProcessingParams::default();
+    params.input_gain_db = start_gain_db as f32;
+    params.gate_threshold_db = -90.0;
+    let (_entry, _host_info, mut processor, shared) =
+        make_activated_plugin_with_params(48000.0, n as u32, params);
+
+    shared
+        .rt_to_ui
+        .ui_in_clipped
+        .store(false, Ordering::Relaxed);
+    shared
+        .rt_to_ui
+        .ui_in_clip_indicator
+        .store(false, Ordering::Relaxed);
+
+    let in_l = vec![sample; n];
+    let in_r = vec![sample; n];
+
+    // Long enough for the 20 Hz smoother to snap to the 0 dB target
+    // (settle tolerance is 1e-6 relative; ~350 ms of blocks is ample).
+    for block in 0..64 {
+        let mut input_events_buffer = EventBuffer::new();
+        if block == 0 {
+            input_events_buffer.push(&ParamValueEvent::new(
+                0,
+                ClapId::new(PARAM_INPUT_GAIN),
+                Pckn::match_all(),
+                0.0f64,
+            ));
+        }
+        let input_events = InputEvents::from_buffer(&input_events_buffer);
+
+        let mut in_l_buf = in_l.clone();
+        let mut in_r_buf = in_r.clone();
+        let mut out_l_buf = vec![0.0f32; n];
+        let mut out_r_buf = vec![0.0f32; n];
+
+        let mut input_ports = AudioPorts::with_capacity(2, 1);
+        let mut output_ports = AudioPorts::with_capacity(2, 1);
+        let mut in_ch = [in_l_buf.as_mut_slice(), in_r_buf.as_mut_slice()];
+        let input_audio = input_ports.with_input_buffers([AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_input_only(
+                in_ch.iter_mut().map(InputChannel::constant),
+            ),
+        }]);
+        let out_ch = [out_l_buf.as_mut_slice(), out_r_buf.as_mut_slice()];
+        let mut output_audio = output_ports.with_output_buffers([AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_output_only(out_ch.into_iter()),
+        }]);
+        let mut output_events_buffer = EventBuffer::new();
+        let mut output_events = OutputEvents::from_buffer(&mut output_events_buffer);
+
+        processor
+            .process(
+                &input_audio,
+                &mut output_audio,
+                &input_events,
+                &mut output_events,
+                None,
+                None,
+            )
+            .expect("process block");
+    }
+
+    (
+        shared.rt_to_ui.ui_in_clipped.load(Ordering::Relaxed),
+        shared.rt_to_ui.ui_in_clip_indicator.load(Ordering::Relaxed),
+    )
+}
+
+#[test]
+fn test_input_clip_boundary_exactly_plus_minus_one_does_not_clip() {
+    for &sample in &[1.0f32, -1.0f32] {
+        let (clipped, indicator) = run_boundary_case_settled(sample);
+        assert!(
+            !clipped,
+            "sample {sample} (exactly at full scale) must not set ui_in_clipped"
+        );
+        assert!(
+            !indicator,
+            "sample {sample} (exactly at full scale) must not set ui_in_clip_indicator"
+        );
+    }
+}
+
+#[test]
+fn test_input_clip_boundary_just_above_one_clips() {
+    for &sample in &[F32_ABOVE_ONE, -F32_ABOVE_ONE] {
+        let (clipped, indicator) = run_boundary_case_settled(sample);
+        assert!(
+            clipped,
+            "sample {sample} (nextafter(1.0)) must set ui_in_clipped"
+        );
+        assert!(
+            indicator,
+            "sample {sample} (nextafter(1.0)) must set ui_in_clip_indicator"
+        );
+    }
+}
+
+#[test]
+fn test_input_clip_boundary_just_below_one_does_not_clip() {
+    for &sample in &[F32_BELOW_ONE, -F32_BELOW_ONE] {
+        let (clipped, indicator) = run_boundary_case_settled(sample);
+        assert!(
+            !clipped,
+            "sample {sample} (nextafter(1.0) towards zero) must not set ui_in_clipped"
+        );
+        assert!(
+            !indicator,
+            "sample {sample} (nextafter(1.0) towards zero) must not set ui_in_clip_indicator"
+        );
+    }
+}
+
+#[test]
+fn test_input_clip_boundary_ramp_matches_settled() {
+    // Ramp from -6 dB up to 0 dB: per-sample gain stays <= 1.0 and snaps to
+    // exactly 1.0, so for identical input samples the clip outcome must match
+    // the settled-at-0 dB case exactly.
+    for &sample in &[
+        1.0f32,
+        -1.0f32,
+        F32_ABOVE_ONE,
+        -F32_ABOVE_ONE,
+        F32_BELOW_ONE,
+        -F32_BELOW_ONE,
+    ] {
+        let settled = run_boundary_case_settled(sample);
+        let ramped = run_boundary_case_ramp(sample, -6.0);
+        assert_eq!(
+            ramped, settled,
+            "ramp (from -6 dB to 0 dB) and settled (0 dB) clip flags diverge for sample {sample}"
+        );
+    }
+}
+
+#[test]
+fn test_input_clip_ramp_transition_detects_clip() {
+    // Ramp from +6 dB down to 0 dB: during the transition per-sample gain is
+    // strictly greater than unity, so a full-scale input must clip even though
+    // the settled state (0 dB) would not. Exercises detection on the ramp path.
+    let (clipped, _indicator) = run_boundary_case_ramp(1.0, 6.0);
+    assert!(
+        clipped,
+        "ramp from +6 dB to 0 dB with 1.0 input must clip during the transition"
+    );
+}
