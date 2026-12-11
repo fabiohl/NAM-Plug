@@ -163,6 +163,7 @@ pub struct UiToRt {
     pub param_dc_blocker: AtomicU32,
     /// Dedicated gate enable (0=Inactive, 1=Active; new-instance default 0).
     pub param_gate_active: AtomicU32,
+    pub param_gate_profile: AtomicU32,
     /// Output safety policy (`OutputLimitPolicy` discriminant; default Off).
     pub param_output_limit: AtomicU8,
     /// Gesture and modification flag bitmap per parameter (GUI -> Host/Processor).
@@ -245,6 +246,7 @@ impl Default for UiToRt {
             // reads the atomics unconditionally in production and test builds.
             param_dc_blocker: AtomicU32::new(if cfg!(test) { 0 } else { 1 }),
             param_gate_active: AtomicU32::new(if cfg!(test) { 1 } else { 0 }),
+            param_gate_profile: AtomicU32::new(0),
             param_output_limit: AtomicU8::new(
                 neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy::Off as u8,
             ),

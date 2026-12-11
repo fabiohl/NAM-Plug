@@ -366,6 +366,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gate_profile_event_engages_and_releases_gate_stage() {
+        let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+        let cfg = audio_config(256);
+
+        let stopped = instance.activate(|_, _| (), cfg).expect("activate");
+        // SAFETY: the processor pointer comes from the active wrapper of this live plugin instance; the processor is stopped and driven exclusively by this test, so the mutable borrow is unique and cannot outlive the instance.
+        let processor = unsafe { &mut *audio_processor_ptr(&mut instance) };
+        processor.gate_mode = GateMode::Musical;
+        shared_gate_mode(&mut instance, GateMode::Musical.to_u32());
+        processor.gate_dirty = true;
+
+        let mut started = stopped.start_processing().expect("start_processing");
+        send_event(
+            &mut started,
+            crate::clap::extensions::params::PARAM_GATE_PROFILE,
+            1.0,
+        );
+        send_event(
+            &mut started,
+            crate::clap::extensions::params::PARAM_GATE_PROFILE,
+            1.0,
+        );
+        // SAFETY: the processor pointer comes from the active wrapper of this live plugin instance; the processor is stopped and driven exclusively by this test, so the mutable borrow is unique and cannot outlive the instance.
+        let processor = unsafe { &mut *audio_processor_ptr(&mut instance) };
+        assert!(processor.gate_profile_enabled);
+        assert!(processor.musical_gate.profile_target());
+
+        send_event(
+            &mut started,
+            PARAM_GATE_MODE,
+            GateMode::Silence.to_f32() as f64,
+        );
+        // SAFETY: the processor pointer comes from the active wrapper of this live plugin instance; the processor is stopped and driven exclusively by this test, so the mutable borrow is unique and cannot outlive the instance.
+        let processor = unsafe { &mut *audio_processor_ptr(&mut instance) };
+        assert!(
+            !processor.musical_gate.profile_target(),
+            "profile must be inoperative in Silence mode"
+        );
+
+        send_event(
+            &mut started,
+            PARAM_GATE_MODE,
+            GateMode::Musical.to_f32() as f64,
+        );
+        send_event(
+            &mut started,
+            crate::clap::extensions::params::PARAM_GATE_PROFILE,
+            0.0,
+        );
+        for _ in 0..4 {
+            send_event(
+                &mut started,
+                crate::clap::extensions::params::PARAM_GATE_PROFILE,
+                0.0,
+            );
+        }
+        // SAFETY: the processor pointer comes from the active wrapper of this live plugin instance; the processor is stopped and driven exclusively by this test, so the mutable borrow is unique and cannot outlive the instance.
+        let processor = unsafe { &mut *audio_processor_ptr(&mut instance) };
+        assert!(!processor.gate_profile_enabled);
+        assert!(!processor.musical_gate.profile_target());
+    }
+
     fn shared_gate_mode(instance: &mut PluginInstance<TestHost>, mode: u32) {
         // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
         let shared = unsafe { &*test_util::extract_shared(instance) };

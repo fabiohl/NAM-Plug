@@ -309,6 +309,14 @@ impl<'a> NamClapProcessor<'a> {
 
             // All fallible stages succeeded: now assemble the active DSP resources
             // by taking ownership from staged items or the rollback guard.
+            // A staged restore is published only after the last fallible stage (see
+            // `deferred_restore` below), so a failed activation never leaves UI or
+            // host-visible state describing a package that was not installed.
+            let mut deferred_restore: Option<(
+                crate::clap::plugin::RestorePublish,
+                u64,
+                neural_amp_modeler_rs::common::params::RtProcessingParams,
+            )> = None;
             let (
                 mut model_l,
                 mut model_r,
@@ -331,11 +339,7 @@ impl<'a> NamClapProcessor<'a> {
                         errors::activation::STAGED_RESTORE_UNAVAILABLE,
                     ));
                 };
-                crate::clap::extensions::state_transaction::publish_restore(publish, main_thread);
-                shared
-                    .cold
-                    .last_applied_generation
-                    .store(txn.generation, Ordering::Relaxed);
+                deferred_restore = Some((publish, txn.generation, txn.params));
 
                 if let Some(deact) = rollback.deactivated.take() {
                     let (
@@ -650,7 +654,7 @@ impl<'a> NamClapProcessor<'a> {
             }
 
             let silence_hyst = DynamicHysteresis::new();
-            let mono_hyst = DynamicHysteresis::new();
+            let mono_hyst = DynamicHysteresis::new_closed();
 
             // Adaptive prewarm seed: measure the installed model's per-sample
             // inference cost here, off the audio thread (allocations allowed),
@@ -677,9 +681,27 @@ impl<'a> NamClapProcessor<'a> {
             // 4. Smoother initialization (Sample-Accurate)
             // Warm reset from shared atomics to avoid transient jump on reactivation
             // when gain differs from 0 dB (1.0).
-            let input_db = f32::from_bits(shared.ui_to_rt.param_input_gain.load(Ordering::Relaxed));
-            let output_db =
-                f32::from_bits(shared.ui_to_rt.param_output_gain.load(Ordering::Relaxed));
+            let (input_db, output_db, cal_config, cab_bypass, gate_mode, conditioning) =
+                match deferred_restore.as_ref() {
+                    Some((publish, _, _)) => (
+                        publish.params.input_gain_db,
+                        publish.params.output_gain_db,
+                        publish.calibration.sanitized(),
+                        publish.cab_bypass,
+                        publish.gate_mode,
+                        publish.conditioning,
+                    ),
+                    None => (
+                        f32::from_bits(shared.ui_to_rt.param_input_gain.load(Ordering::Relaxed)),
+                        f32::from_bits(shared.ui_to_rt.param_output_gain.load(Ordering::Relaxed)),
+                        shared.calibration_config(),
+                        bypass_u32_to_bool(
+                            shared.ui_to_rt.param_cab_bypass.load(Ordering::Relaxed),
+                        ),
+                        shared.gate_mode(),
+                        crate::clap::extensions::state::conditioning_snapshot(shared),
+                    ),
+                };
             let smoother_in = ParamSmoother::new(
                 db_to_linear_fast(input_db),
                 audio_config.sample_rate as f32,
@@ -690,19 +712,12 @@ impl<'a> NamClapProcessor<'a> {
                 audio_config.sample_rate as f32,
                 20.0,
             );
-            let cal_config = shared.calibration_config();
-            let cab_bypass =
-                bypass_u32_to_bool(shared.ui_to_rt.param_cab_bypass.load(Ordering::Relaxed));
-            let gate_mode = shared.gate_mode();
             // Production and test binaries read the exact same parameters; no
             // compile-time divergence is permitted on the RT audio flow.
-            let dc_blocker_enabled =
-                bypass_u32_to_bool(shared.ui_to_rt.param_dc_blocker.load(Ordering::Relaxed));
-            let gate_active_enabled =
-                bypass_u32_to_bool(shared.ui_to_rt.param_gate_active.load(Ordering::Relaxed));
-            let output_limit = crate::clap::extensions::params::output_limit_from_u8(
-                shared.ui_to_rt.param_output_limit.load(Ordering::Relaxed),
-            );
+            let dc_blocker_enabled = conditioning.dc_blocker;
+            let gate_active_enabled = conditioning.gate_active;
+            let gate_profile_enabled = conditioning.gate_profile;
+            let output_limit = conditioning.output_limit;
             let dc_blocker = neural_amp_modeler_rs::dsp::dc_blocker::DcBlocker::with_params(
                 audio_config.sample_rate.max(1.0),
                 neural_amp_modeler_rs::dsp::dc_blocker::DC_BLOCKER_DEFAULT_CUTOFF_HZ,
@@ -711,8 +726,13 @@ impl<'a> NamClapProcessor<'a> {
                 audio_config.sample_rate.round().clamp(1.0, u32::MAX as f64) as u32,
                 output_limit,
             );
-            let musical_gate = crate::clap::processor::dsp::musical_gate::MusicalNoiseGate::new(
+            let gate_scratch: [Box<[f32]>; 4] = std::array::from_fn(|_| {
+                vec![1.0f32; neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF]
+                    .into_boxed_slice()
+            });
+            let musical_gate = crate::clap::processor::dsp::musical_gate::GateStage::new(
                 audio_config.sample_rate.round().clamp(1.0, u32::MAX as f64) as u32,
+                gate_scratch,
             );
             let has_cal_meta = model_cal_meta.input_level_dbu.is_some()
                 || model_cal_meta.output_level_dbu.is_some()
@@ -736,7 +756,10 @@ impl<'a> NamClapProcessor<'a> {
             // (gains, gate, bypass, adaptive compute, slim override,
             // activation) instead of a partially defaulted state that would
             // only converge on the first `process_events` generation check.
-            let mut params = shared.processing_params_from_atomics();
+            let mut params = match deferred_restore.as_ref() {
+                Some((_, _, staged)) => *staged,
+                None => shared.processing_params_from_atomics(),
+            };
             params.oversample = os_factor;
             debug_assert!(
                 (smoother_in.current_value() - db_to_linear_fast(params.input_gain_db)).abs()
@@ -797,6 +820,14 @@ impl<'a> NamClapProcessor<'a> {
             // Defuse the rollback guard — transfers SPSC channel
             // ownership back for processor construction. Guard Drop is now a no-op.
             let channels = rollback.defuse()?;
+
+            if let Some((publish, generation, _)) = deferred_restore.take() {
+                crate::clap::extensions::state_transaction::publish_restore(publish, main_thread);
+                shared
+                    .cold
+                    .last_applied_generation
+                    .store(generation, Ordering::Relaxed);
+            }
 
             // CLAP 1.2.2 C ABI (`clap/ext/latency.h`): `clap_host_latency::changed()`
             // is ONLY legal inside `clap_plugin::activate()`. Sync `last_reported_latency`
@@ -956,6 +987,7 @@ impl<'a> NamClapProcessor<'a> {
                 dc_blocker,
                 dc_blocker_enabled,
                 gate_active_enabled,
+                gate_profile_enabled,
                 output_limiter,
                 rt_thread_setup_done: false,
                 // Fresh models arrive converged from the off-RT loader and the

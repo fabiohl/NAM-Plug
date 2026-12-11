@@ -23,6 +23,8 @@
 
 pub mod clap;
 pub mod receipt;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 use clack_plugin::clack_export_entry;
 clack_export_entry!(crate::clap::entry::NamEntry);

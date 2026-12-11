@@ -80,6 +80,7 @@ pub(crate) fn restore_state_transactional(
         host_rate,
         buffer_size,
         &main_thread.sys,
+        conditioning,
         &mode,
     ) {
         Ok(v) => v,
@@ -96,29 +97,10 @@ pub(crate) fn restore_state_transactional(
     };
 
     // ══════ Phase 3: COMMIT — publish atomically ══════
+    // Conditioning and IR policy travel inside the validated package: the audio thread
+    // applies them with the transaction and UI atomics are published only after the ack
+    // (or immediately in a pre-activate local commit).
     commit::commit(validated, main_thread, &mode)?;
-
-    // Conditioning flags carry no resources, so they are published together with
-    // the successfully committed transaction (never on a failed validation).
-    main_thread
-        .shared
-        .ui_to_rt
-        .param_dc_blocker
-        .store(u32::from(conditioning.dc_blocker), Ordering::Relaxed);
-    main_thread
-        .shared
-        .ui_to_rt
-        .param_gate_active
-        .store(u32::from(conditioning.gate_active), Ordering::Relaxed);
-    main_thread.shared.ui_to_rt.param_output_limit.store(
-        crate::clap::extensions::params::output_limit_to_u8(conditioning.output_limit),
-        Ordering::Relaxed,
-    );
-    main_thread
-        .shared
-        .ui_to_rt
-        .param_ir_level_policy
-        .store(ir_level_policy.to_u8(), Ordering::Relaxed);
 
     Ok(())
 }

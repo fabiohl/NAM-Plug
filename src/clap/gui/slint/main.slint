@@ -46,6 +46,9 @@ export component MainWindow inherits Window {
     in-out property <string> gate_thresh_text: "OFF";
     in-out property <bool> gate_active: false; // attenuation LED (RT telemetry)
     in-out property <bool> gate_enabled: false; // PARAM_GATE_ACTIVE enable state
+    in-out property <bool> gate_profile: false; // PARAM_GATE_PROFILE: selected -80 dB profile (base value kept)
+    in-out property <bool> gate_profile_effective: false; // true only when the profile is applied (Musical mode)
+    in-out property <string> gate_profile_status: ""; // effective profile state text, empty when not selected
     in-out property <int> gate_mode: 1; // 0: Silence, 1: Musical
     in-out property <int> oversample_mode: 0; // 0: Off, 1: 2x, 2: 4x
     in-out property <int> activation_mode: 1; // 1: Standard, 0: Fast
@@ -119,6 +122,11 @@ export component MainWindow inherits Window {
     callback gate_thresh_gesture_end();
     callback gate_mode_changed(int);
     callback toggle_gate_enabled();
+    callback toggle_gate_profile();
+    function toggle_gate_profile_ui() {
+        root.gate_profile = !root.gate_profile;
+        root.toggle_gate_profile();
+    }
     callback oversample_changed(int);
     callback activation_changed(int);
     callback cycle_oversample();
@@ -216,6 +224,9 @@ export component MainWindow inherits Window {
                             minimum: -90.0;
                             maximum: 0.0;
                             default-value: -90.0;
+                            // Overridden by the -80 dB profile while it is effective: the
+                            // readout keeps the base value visible, the profile owns the audible gate.
+                            custom-display-text: root.gate_profile_effective ? "BASE " + Math.round(root.gate_thresh_db) + " dB" : "";
                             accent-color: #F5A623;
                             editing-started(_) => {
                                 root.gate_thresh_gesture_begin();
@@ -245,6 +256,18 @@ export component MainWindow inherits Window {
                             size: 8px;
                         }
 
+                        // Profile state is reported separately from the attenuation LED.
+                        Text {
+                            text: root.gate_profile_status;
+                            font-size: 8px;
+                            font-weight: 700;
+                            color: root.gate_profile_effective ? #F5A623 : #8B95A5;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+
                         HorizontalLayout {
                             spacing: 3px;
                             alignment: end;
@@ -257,6 +280,7 @@ export component MainWindow inherits Window {
                                 height: 16px;
                                 accessible-role: checkbox;
                                 accessible-label: "Gate enabled";
+                                accessible-description: root.gate_profile_effective ? "Overridden by the -80 dB gate profile" : "";
                                 accessible-checked: root.gate_enabled;
                                 key-pressed(event) => {
                                     if (event.text == " ") {
@@ -276,6 +300,7 @@ export component MainWindow inherits Window {
                                     Rectangle {
                                         height: 16px;
                                         border-radius: 2px;
+                                        opacity: root.gate_profile_effective ? 0.5 : 1.0;
                                         background: root.gate_enabled ? #43E97B : (gate_enable_touch.has-hover ? #2e3440 : #1a1d23);
                                         border-width: 0.5px;
                                         border-color: root.gate_enabled ? #43E97B : #2E3440;
@@ -284,6 +309,46 @@ export component MainWindow inherits Window {
                                             font-size: 8px;
                                             font-weight: 700;
                                             color: root.gate_enabled ? #121315 : #8fa1b3;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Gate profile (PARAM_GATE_PROFILE): selected state is shown
+                            // as "selected but inactive" when the profile cannot act (Silence).
+                            profile_focus := FocusScope {
+                                width: 26px;
+                                height: 16px;
+                                accessible-role: checkbox;
+                                accessible-label: "Gate profile -80 dB";
+                                accessible-description: root.gate_profile_status;
+                                accessible-checked: root.gate_profile;
+                                key-pressed(event) => {
+                                    if (event.text == " ") {
+                                        root.toggle_gate_profile_ui();
+                                        accept
+                                    } else {
+                                        reject
+                                    }
+                                }
+                                profile_touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.toggle_gate_profile_ui();
+                                    }
+                                    Rectangle {
+                                        height: 16px;
+                                        border-radius: 2px;
+                                        background: root.gate_profile_effective ? #F5A623 : (root.gate_profile ? #5C4A22 : (profile_touch.has-hover ? #2e3440 : #1a1d23));
+                                        border-width: profile_focus.has-focus ? 1px : 0.5px;
+                                        border-color: profile_focus.has-focus ? #ffffff : (root.gate_profile ? #F5A623 : #2E3440);
+                                        Text {
+                                            text: "-80";
+                                            font-size: 8px;
+                                            font-weight: 700;
+                                            color: root.gate_profile_effective ? #121315 : (root.gate_profile ? #F5A623 : #8fa1b3);
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
                                         }

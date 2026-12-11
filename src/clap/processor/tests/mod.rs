@@ -60,6 +60,22 @@ pub(crate) mod processor_deactivate_reactivate_test;
 pub(crate) mod processor_restart_test;
 
 #[cfg(test)]
+#[path = "../../processor_gate_profile_c0_test.rs"]
+pub(crate) mod processor_gate_profile_c0_test;
+
+#[cfg(test)]
+#[path = "../../processor_gate_profile_c1_test.rs"]
+pub(crate) mod processor_gate_profile_c1_test;
+
+#[cfg(test)]
+#[path = "../../processor_gate_profile_c2_test.rs"]
+pub(crate) mod processor_gate_profile_c2_test;
+
+#[cfg(test)]
+#[path = "../../processor_gate_profile_c5_test.rs"]
+pub(crate) mod processor_gate_profile_c5_test;
+
+#[cfg(test)]
 #[path = "../../processor_params_integrity_test.rs"]
 pub(crate) mod processor_params_integrity_test;
 

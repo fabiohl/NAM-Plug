@@ -42,6 +42,8 @@ pub(crate) fn publish_restore(publish: RestorePublish, main_thread: &NamClapMain
         cab_kind,
         cab_nam_raw_bytes,
         cab_ui_meta,
+        generation,
+        conditioning,
     } = publish;
     let mode = if mode_full {
         RestoreMode::Full
@@ -101,18 +103,16 @@ pub(crate) fn publish_restore(publish: RestorePublish, main_thread: &NamClapMain
             .store(48000, Ordering::Relaxed);
     }
 
-    if let Some(state_ext) = main_thread
-        .host
-        .get_extension::<clack_extensions::state::HostState>()
-    {
-        state_ext.mark_dirty(&main_thread.host);
-    }
-
     // ── IR publication (only after the audio thread applied the package) ──
     main_thread
         .shared
         .cold
         .ir_level_policy
+        .store(ir_level_policy.to_u8(), Ordering::Relaxed);
+    main_thread
+        .shared
+        .ui_to_rt
+        .param_ir_level_policy
         .store(ir_level_policy.to_u8(), Ordering::Relaxed);
     if let Some(ref ir_path_str) = ir_path_on_disk {
         *lock_cold(&main_thread.shared.cold.ir_path, "ir_path") = Some(ir_path_str.clone());
@@ -258,8 +258,27 @@ pub(crate) fn publish_restore(publish: RestorePublish, main_thread: &NamClapMain
         &main_thread.shared.cold.in_flight_cab_bypass,
         "in_flight_cab_bypass",
     ) = None;
+    // The audio thread already stores these flags while applying this generation;
+    // re-storing them here would overwrite a newer GUI/host change made in between.
+    if main_thread
+        .shared
+        .cold
+        .last_applied_generation
+        .load(Ordering::Relaxed)
+        != generation
+    {
+        store_conditioning_atomics(&main_thread.shared.ui_to_rt, conditioning);
+    }
     main_thread.shared.bump_generation();
 
+    // Host callbacks run last, after every component is coherent, so a reentrant
+    // `state.save` or parameter read from the host observes the committed package.
+    if let Some(state_ext) = main_thread
+        .host
+        .get_extension::<clack_extensions::state::HostState>()
+    {
+        state_ext.mark_dirty(&main_thread.host);
+    }
     if let Some(params_ext) = main_thread
         .host
         .get_extension::<clack_extensions::params::HostParams>()

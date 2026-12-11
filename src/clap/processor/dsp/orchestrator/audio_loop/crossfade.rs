@@ -29,7 +29,7 @@ pub(super) fn process_crossfade_sub_block(
     smoother_cal_out: &mut ParamSmoother,
     shared_sample_rate: u32,
     gate_mode: GateMode,
-    musical_gate: &mut MusicalNoiseGate,
+    musical_gate: &mut GateStage,
 ) -> SubBlockMetrics {
     let dry_n = n_samples.min(scratch.buf_xfade_dry_l.len());
     debug_assert_eq!(

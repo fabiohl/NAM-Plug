@@ -17,9 +17,9 @@ use super::NamClapProcessor;
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::params::{
     PARAM_ACTIVATION, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
-    PARAM_CALIBRATE_INPUT, PARAM_GATE_MODE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL,
-    PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
-    bypass_u32_to_bool, sanitize_param_value,
+    PARAM_CALIBRATE_INPUT, PARAM_GATE_MODE, PARAM_GATE_PROFILE, PARAM_GATE_THRESH,
+    PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE,
+    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE, bypass_u32_to_bool, sanitize_param_value,
 };
 use crate::clap::plugin::PendingRestartOs;
 use crate::clap::processor::dsp::orchestrator::worker::ParamTarget;
@@ -43,6 +43,7 @@ impl<'a> NamClapProcessor<'a> {
             smoother_cal_in: &mut self.smoother_cal_in,
             smoother_cal_out: &mut self.smoother_cal_out,
             gate_dirty: &mut self.gate_dirty,
+            gate_profile_enabled: &mut self.gate_profile_enabled,
             gate_mode: &mut self.gate_mode,
             musical_gate: &mut self.musical_gate,
             mod_input_gain: &mut self.mod_input_gain,
@@ -214,6 +215,13 @@ impl<'a> NamClapProcessor<'a> {
     /// Sets the noise gate operating mode (`Silence` legacy vs `Musical` expander).
     pub(crate) fn set_gate_mode(&mut self, val: f32) {
         let _ = self.param_target().apply(PARAM_GATE_MODE, val, false, true);
+    }
+
+    /// Sets the opt-in gate profile (`PARAM_GATE_PROFILE`, -80 dB while Musical).
+    pub(crate) fn set_gate_profile(&mut self, val: f32) {
+        let _ = self
+            .param_target()
+            .apply(PARAM_GATE_PROFILE, val, false, true);
     }
 
     // ── GUI sync helpers ──────────────────────────────────────────
@@ -466,7 +474,7 @@ impl<'a> NamClapProcessor<'a> {
 
     /// Syncs the post-IR conditioning controls (`DC Blocker`, `Gate Active`,
     /// `Output Limit`) written by CLAP parameters or the GUI.
-    fn sync_conditioning_from_gui(&mut self) {
+    pub(super) fn sync_conditioning_from_gui(&mut self) {
         // Production and test binaries read the exact same atomics; no
         // compile-time divergence is permitted on the RT audio flow.
         let dc_enabled = crate::clap::extensions::params::bypass_u32_to_bool(
@@ -491,6 +499,21 @@ impl<'a> NamClapProcessor<'a> {
             self.gate_dirty = true;
         }
 
+        let gate_profile = crate::clap::extensions::params::bypass_u32_to_bool(
+            self.shared
+                .ui_to_rt
+                .param_gate_profile
+                .load(Ordering::Relaxed),
+        );
+        if gate_profile != self.gate_profile_enabled {
+            let _ = self.param_target().apply_synced(
+                PARAM_GATE_PROFILE,
+                if gate_profile { 1.0 } else { 0.0 },
+                false,
+                true,
+            );
+        }
+
         let policy = crate::clap::extensions::params::output_limit_from_u8(
             self.shared
                 .ui_to_rt
@@ -508,6 +531,8 @@ impl<'a> NamClapProcessor<'a> {
         if !self.gate_dirty {
             return;
         }
+        self.musical_gate
+            .set_gate_profile(self.gate_profile_enabled && self.gate_mode == GateMode::Musical);
         let modulated_gate_db = self.params.gate_threshold_db + self.mod_gate_thresh;
         if !self.gate_active_enabled {
             self.cached_threshold_open_sq = 0.0;

@@ -15,6 +15,8 @@
 //! - v3 (current): adds the scientific defaults (`LoudnessNormalized`, DC blocker on at
 //!   `5 Hz`, `Musical` gate with `gate_active = false` and `-70 dB`) plus explicit
 //!   `gate_active` and `output_limit` fields. Loading v0–v2 never mutates their sound.
+//! - v4 (current): adds `gate_profile` (S6 `-80 dB` gate profile, default `false`). v0–v3
+//!   payloads load with `gate_profile = false`, so their sound is unchanged.
 
 use crate::clap::extensions::cabinet::CabAssetKind;
 use crate::clap::extensions::calibration::CalibrationConfig;
@@ -23,6 +25,7 @@ use crate::clap::extensions::ir_level_policy::IrLevelPolicy;
 use crate::clap::extensions::params::bypass_u32_to_bool;
 use crate::clap::extensions::state_transaction::{self, RestoreMode};
 use crate::clap::plugin::NamClapMainThread;
+use crate::clap::plugin::NamClapShared;
 use crate::clap::plugin::debug_assert_main_thread;
 use crate::clap::plugin::errors::{self, static_plugin_error};
 use clack_common::stream::{InputStream, OutputStream};
@@ -34,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::sync::atomic::Ordering;
 
-pub(crate) const CURRENT_STATE_VERSION: u32 = 3;
+pub(crate) const CURRENT_STATE_VERSION: u32 = 4;
 /// Maximum allowed size for a CLAP state stream (32 MiB).
 pub(crate) const MAX_STATE_STREAM_SIZE: usize = 32 * 1024 * 1024;
 
@@ -82,6 +85,9 @@ pub(crate) struct StateEnvelope {
     /// Output safety policy (`v3` new-instance default: Off).
     #[serde(default)]
     pub(crate) output_limit: OutputLimitPolicy,
+    /// S6 gate profile (`v4` new field, default false): musical gate forced to `-80 dB`.
+    #[serde(default)]
+    pub(crate) gate_profile: bool,
 }
 
 /// Non-audio-thread conditioning flags restored alongside the DSP state.
@@ -90,6 +96,7 @@ pub(crate) struct ConditioningState {
     pub(crate) dc_blocker: bool,
     pub(crate) gate_active: bool,
     pub(crate) output_limit: OutputLimitPolicy,
+    pub(crate) gate_profile: bool,
 }
 
 impl Default for ConditioningState {
@@ -98,6 +105,7 @@ impl Default for ConditioningState {
             dc_blocker: true,
             gate_active: false,
             output_limit: OutputLimitPolicy::Off,
+            gate_profile: false,
         }
     }
 }
@@ -177,9 +185,62 @@ pub(crate) fn serialize_envelope_v3_with_cab(
         dc_blocker: conditioning.dc_blocker,
         gate_active: conditioning.gate_active,
         output_limit: conditioning.output_limit,
+        gate_profile: conditioning.gate_profile,
     };
     serde_json::to_vec(&envelope)
         .map_err(|e| PluginError::Error(Box::new(StateError::Serialize(e))))
+}
+
+/// Captures the conditioning flags that make up the effective saved state from the
+/// UI-to-RT atomics, which hold the values the audio thread is driven by.
+pub(crate) fn conditioning_snapshot(shared: &NamClapShared) -> ConditioningState {
+    ConditioningState {
+        dc_blocker: bypass_u32_to_bool(shared.ui_to_rt.param_dc_blocker.load(Ordering::Relaxed)),
+        gate_active: bypass_u32_to_bool(shared.ui_to_rt.param_gate_active.load(Ordering::Relaxed)),
+        output_limit: crate::clap::extensions::params::output_limit_from_u8(
+            shared.ui_to_rt.param_output_limit.load(Ordering::Relaxed),
+        ),
+        gate_profile: bypass_u32_to_bool(
+            shared.ui_to_rt.param_gate_profile.load(Ordering::Relaxed),
+        ),
+    }
+}
+
+/// Serialises the full current v4 envelope for this plugin instance. Every save
+/// context (`state.save`, `state-context.save`) goes through this capture so no
+/// field is silently reset to a default; callers only decide which `params` to
+/// persist (for example, stripping absolute paths for presets).
+pub(crate) fn serialize_current_state(
+    main_thread: &NamClapMainThread,
+    params: &ProcessingParams,
+) -> Result<Vec<u8>, PluginError> {
+    let ir_policy = IrLevelPolicy::from_u8(
+        main_thread
+            .shared
+            .cold
+            .ir_level_policy
+            .load(Ordering::Relaxed),
+    );
+    let calibration = main_thread.shared.calibration_config();
+    let gate_mode = main_thread.shared.gate_mode();
+    let cab_bypass = bypass_u32_to_bool(
+        main_thread
+            .shared
+            .ui_to_rt
+            .param_cab_bypass
+            .load(Ordering::Relaxed),
+    );
+    let cab_kind = CabAssetKind::from_u8(main_thread.shared.cold.cab_kind.load(Ordering::Relaxed));
+    let conditioning = conditioning_snapshot(main_thread.shared);
+    serialize_envelope_v3_with_cab(
+        params,
+        ir_policy,
+        calibration,
+        gate_mode,
+        cab_bypass,
+        cab_kind,
+        conditioning,
+    )
 }
 
 /// Mandatory asset identity: no asset reference may be persisted without a valid SHA-256 digest.
@@ -266,46 +327,7 @@ impl<'a> PluginStateImpl for NamClapMainThread<'a> {
         self.snapshot_params();
         ensure_asset_hashes(&self.params.borrow(), false)?;
 
-        let ir_policy =
-            IrLevelPolicy::from_u8(self.shared.cold.ir_level_policy.load(Ordering::Relaxed));
-        let calibration = self.shared.calibration_config();
-        let gate_mode = self.shared.gate_mode();
-        let cab_bypass = bypass_u32_to_bool(
-            self.shared
-                .ui_to_rt
-                .param_cab_bypass
-                .load(Ordering::Relaxed),
-        );
-        let cab_kind = CabAssetKind::from_u8(self.shared.cold.cab_kind.load(Ordering::Relaxed));
-        let conditioning = ConditioningState {
-            dc_blocker: bypass_u32_to_bool(
-                self.shared
-                    .ui_to_rt
-                    .param_dc_blocker
-                    .load(Ordering::Relaxed),
-            ),
-            gate_active: bypass_u32_to_bool(
-                self.shared
-                    .ui_to_rt
-                    .param_gate_active
-                    .load(Ordering::Relaxed),
-            ),
-            output_limit: crate::clap::extensions::params::output_limit_from_u8(
-                self.shared
-                    .ui_to_rt
-                    .param_output_limit
-                    .load(Ordering::Relaxed),
-            ),
-        };
-        let serialized = serialize_envelope_v3_with_cab(
-            &self.params.borrow(),
-            ir_policy,
-            calibration,
-            gate_mode,
-            cab_bypass,
-            cab_kind,
-            conditioning,
-        )?;
+        let serialized = serialize_current_state(self, &self.params.borrow())?;
         let blob_len = serialized.len();
 
         output
@@ -415,12 +437,14 @@ pub(crate) fn load_state_with_full_metadata(
                 dc_blocker: false,
                 gate_active: true,
                 output_limit: OutputLimitPolicy::Off,
+                gate_profile: false,
             }
         } else {
             ConditioningState {
                 dc_blocker: envelope.dc_blocker,
                 gate_active: envelope.gate_active,
                 output_limit: envelope.output_limit,
+                gate_profile: envelope.gate_profile,
             }
         };
         return Ok((
@@ -457,6 +481,7 @@ pub(crate) fn load_state_with_full_metadata(
             dc_blocker: false,
             gate_active: true,
             output_limit: OutputLimitPolicy::Off,
+            gate_profile: false,
         },
     ))
 }

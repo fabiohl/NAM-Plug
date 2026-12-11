@@ -190,6 +190,7 @@ mod tests {
             calibration: Default::default(),
             gate_mode: Default::default(),
             cab_bypass: false,
+            conditioning: None,
         })
     }
 
@@ -788,6 +789,7 @@ mod tests {
                     calibration: Default::default(),
                     gate_mode: Default::default(),
                     cab_bypass: false,
+                    conditioning: None,
                 };
                 next_gen += 1;
                 if let Err(err) = mt

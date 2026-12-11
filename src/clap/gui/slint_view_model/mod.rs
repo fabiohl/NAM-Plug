@@ -12,6 +12,7 @@
 
 mod callbacks;
 mod formatting;
+mod gate_profile;
 mod telemetry;
 
 pub use formatting::{
@@ -204,6 +205,9 @@ impl SlintViewModel {
         window.set_gate_thresh_text(format_gate_text(initial_gate_th).into());
         window.set_gate_mode(initial_gate_mode as i32);
         window.set_gate_enabled(initial_gate_enabled);
+        let initial_gate_profile = shared.ui_to_rt.param_gate_profile.load(Ordering::Relaxed) != 0;
+        window.set_gate_profile(initial_gate_profile);
+        gate_profile::sync_gate_profile_view(&window, shared.gate_mode(), initial_gate_profile);
         window.set_bypass_active(initial_bypass);
         window.set_oversample_mode(initial_os as i32);
         window.set_oversample_text(format_oversample_text(initial_os).into());

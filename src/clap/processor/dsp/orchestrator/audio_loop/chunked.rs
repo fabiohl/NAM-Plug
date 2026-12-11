@@ -31,7 +31,7 @@ pub(super) fn process_sub_block_chunked(
     smoother_cal_out: &mut ParamSmoother,
     shared_sample_rate: u32,
     gate_mode: GateMode,
-    musical_gate: &mut MusicalNoiseGate,
+    musical_gate: &mut GateStage,
 ) -> SubBlockMetrics {
     let mut total_out = 0;
     let mut last_gate = GateState::Open;

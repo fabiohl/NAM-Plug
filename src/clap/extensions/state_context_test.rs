@@ -25,10 +25,10 @@ fn test_serialized_format_is_current_envelope() {
     let buf = crate::clap::extensions::state::serialize_envelope(&params).unwrap();
 
     let parsed: serde_json::Value = serde_json::from_slice(&buf).expect("should be valid JSON");
-    assert_eq!(parsed["version"], 3, "envelope should have version: 3");
+    assert_eq!(parsed["version"], 4, "envelope should have version: 4");
     assert!(
         parsed["calibration"].is_object(),
-        "v3 envelope should contain calibration object"
+        "v4 envelope should contain calibration object"
     );
     assert!(
         parsed["params"].is_object(),

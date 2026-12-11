@@ -103,6 +103,8 @@ pub(crate) struct ValidatedRestore {
     pub(crate) gate_mode: crate::clap::extensions::gate_mode::GateMode,
     /// Restored independent cabinet bypass state.
     pub(crate) cab_bypass: bool,
+    /// Restored conditioning flags (DC blocker, Gate Active, Output Limit, gate profile).
+    pub(crate) conditioning: crate::clap::extensions::state::ConditioningState,
 }
 
 /// Tuple result of off-RT model validation:
@@ -131,7 +133,7 @@ pub(crate) type IrValidationResult = (Option<IrResources>, Option<String>, Optio
 /// [`PluginError`] if any asset is missing, corrupted, or incompatible.
 #[expect(
     clippy::too_many_arguments,
-    reason = "Atomic state restore transaction carries loaded policy, calibration, gate mode, cab bypass, host config, and mode"
+    reason = "Atomic state restore transaction carries loaded policy, calibration, gate mode, cab bypass, conditioning, host config, and mode"
 )]
 pub(crate) fn validate_and_build_with_cab(
     loaded_params: &ProcessingParams,
@@ -142,6 +144,7 @@ pub(crate) fn validate_and_build_with_cab(
     host_rate: u32,
     buffer_size: u32,
     sys: &neural_amp_modeler_rs::common::diagnostics::SystemSnapshot,
+    conditioning: crate::clap::extensions::state::ConditioningState,
     mode: &RestoreMode,
 ) -> Result<ValidatedRestore, PluginError> {
     let mut maybe_model = match mode {
@@ -180,6 +183,7 @@ pub(crate) fn validate_and_build_with_cab(
         calibration,
         gate_mode,
         cab_bypass,
+        conditioning,
     })
 }
 

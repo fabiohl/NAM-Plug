@@ -44,6 +44,7 @@ fn make_restore_txn(generation: u64, gain: f32, mult_adj: f32) -> RestoreTxn {
         calibration: Default::default(),
         gate_mode: Default::default(),
         cab_bypass: false,
+        conditioning: None,
     }
 }
 
@@ -688,6 +689,7 @@ fn structural_classification_light_vs_heavy() {
             calibration: Default::default(),
             gate_mode: Default::default(),
             cab_bypass: false,
+            conditioning: None,
         }),
     ];
     for payload in &heavy {

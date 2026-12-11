@@ -39,6 +39,7 @@ fn restore(generation: u64) -> Box<ClapParamPayload> {
         calibration: Default::default(),
         gate_mode: Default::default(),
         cab_bypass: false,
+        conditioning: None,
     }))
 }
 

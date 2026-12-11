@@ -382,13 +382,14 @@ pub struct NamClapProcessor<'a> {
     /// Selected noise gate operating mode (`Silence` legacy vs `Musical` expander).
     pub(crate) gate_mode: crate::clap::extensions::gate_mode::GateMode,
     /// Reference-compatible downward expander state & pre-allocated scratch buffers.
-    pub(crate) musical_gate: crate::clap::processor::dsp::musical_gate::MusicalNoiseGate,
+    pub(crate) musical_gate: crate::clap::processor::dsp::musical_gate::GateStage,
     /// Post-IR DC blocker (`f64` TDF-II, 5 Hz).
     pub(crate) dc_blocker: neural_amp_modeler_rs::dsp::dc_blocker::DcBlocker,
     /// Whether the DC blocker is inserted in the chain.
     pub(crate) dc_blocker_enabled: bool,
     /// Whether the noise gate is allowed to attenuate (dedicated `Gate Active`).
     pub(crate) gate_active_enabled: bool,
+    pub(crate) gate_profile_enabled: bool,
     /// Transparent output safety limiter (`Off`/`Clamp`/`SoftClip`).
     pub(crate) output_limiter: neural_amp_modeler_rs::dsp::limiter::OutputLimiter,
     /// One-shot RT-thread setup latch for the current audio thread.

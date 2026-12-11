@@ -381,6 +381,21 @@ impl SlintViewModelInner {
             self.window.set_gate_enabled(gate_enabled);
         }
 
+        let gate_profile = self
+            .shared
+            .ui_to_rt
+            .param_gate_profile
+            .load(Ordering::Relaxed)
+            != 0;
+        if gate_profile != self.window.get_gate_profile() {
+            self.window.set_gate_profile(gate_profile);
+        }
+        super::gate_profile::sync_gate_profile_view(
+            &self.window,
+            self.shared.gate_mode(),
+            gate_profile,
+        );
+
         let bypass = self.shared.ui_to_rt.param_bypass.load(Ordering::Relaxed) != 0;
         if bypass != self.window.get_bypass_active() {
             self.last_bypass = bypass;

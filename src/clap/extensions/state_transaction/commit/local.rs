@@ -27,6 +27,7 @@ pub(super) fn local_commit(
         calibration,
         gate_mode,
         cab_bypass,
+        conditioning,
     } = validated;
 
     // ── Commit model (local) ──
@@ -130,18 +131,16 @@ pub(super) fn local_commit(
             .store(48000, Ordering::Relaxed);
     }
 
-    if let Some(state_ext) = main_thread
-        .host
-        .get_extension::<clack_extensions::state::HostState>()
-    {
-        state_ext.mark_dirty(&main_thread.host);
-    }
-
     // ── Commit IR (local) ──
     main_thread
         .shared
         .cold
         .ir_level_policy
+        .store(ir_level_policy.to_u8(), Ordering::Relaxed);
+    main_thread
+        .shared
+        .ui_to_rt
+        .param_ir_level_policy
         .store(ir_level_policy.to_u8(), Ordering::Relaxed);
     if let Some(resources) = ir {
         let IrResources {
@@ -303,8 +302,17 @@ pub(super) fn local_commit(
         &main_thread.shared.cold.in_flight_cab_bypass,
         "in_flight_cab_bypass",
     ) = None;
+    store_conditioning_atomics(&main_thread.shared.ui_to_rt, conditioning);
     main_thread.shared.bump_generation();
 
+    // Host callbacks run last, after every component is coherent, so a reentrant
+    // `state.save` or parameter read from the host observes the committed package.
+    if let Some(state_ext) = main_thread
+        .host
+        .get_extension::<clack_extensions::state::HostState>()
+    {
+        state_ext.mark_dirty(&main_thread.host);
+    }
     if let Some(params_ext) = main_thread
         .host
         .get_extension::<clack_extensions::params::HostParams>()

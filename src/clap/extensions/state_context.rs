@@ -49,20 +49,7 @@ impl<'a> PluginStateContextImpl for NamClapMainThread<'a> {
             context_type == StateContextType::ForPreset,
         )?;
 
-        let ir_policy = crate::clap::extensions::ir_level_policy::IrLevelPolicy::from_u8(
-            self.shared
-                .cold
-                .ir_level_policy
-                .load(std::sync::atomic::Ordering::Relaxed),
-        );
-        let calibration = self.shared.calibration_config();
-        let gate_mode = self.shared.gate_mode();
-        let serialized = super::state::serialize_envelope_v2_with_gate_mode(
-            &save_params,
-            ir_policy,
-            calibration,
-            gate_mode,
-        )?;
+        let serialized = super::state::serialize_current_state(self, &save_params)?;
 
         output
             .write_all(&serialized)

@@ -30,16 +30,15 @@ pub(crate) fn apply_ir_level_policy(
     neural_amp_modeler_rs::dsp::cabsim::apply_ir_level_policy(samples, policy, target_rate)
 }
 
-/// Resamples (when `original_rate != host_rate`), applies `policy`, and builds
-/// a stereo-decoupled [`CabSimPair`] off-RT.
-pub(crate) fn build_cabsim_pair_from_raw(
+/// Resamples the raw IR to `host_rate` (when `original_rate` differs) and applies
+/// `policy` at `host_rate`, returning the leveled kernel and the policy gain.
+pub(crate) fn resolve_leveled_kernel(
     raw_samples: &[f32],
     original_rate: u32,
     host_rate: u32,
-    partition_size: usize,
     policy: IrLevelPolicy,
     sys: &SystemSnapshot,
-) -> Result<CabSimPair, Box<NamDiagnostic>> {
+) -> Result<(Vec<f32>, f32), Box<NamDiagnostic>> {
     let resolved: Cow<'_, [f32]> = if original_rate > 0 && original_rate != host_rate {
         let resampled = CabSimIr::resample(raw_samples, original_rate, host_rate).map_err(|e| {
             Box::new(
@@ -56,7 +55,22 @@ pub(crate) fn build_cabsim_pair_from_raw(
     };
 
     let mut leveled = resolved.into_owned();
-    let _gain = apply_ir_level_policy(&mut leveled, policy, host_rate);
+    let gain = apply_ir_level_policy(&mut leveled, policy, host_rate);
+    Ok((leveled, gain))
+}
+
+/// Resamples (when `original_rate != host_rate`), applies `policy`, and builds
+/// a stereo-decoupled [`CabSimPair`] off-RT.
+pub(crate) fn build_cabsim_pair_from_raw(
+    raw_samples: &[f32],
+    original_rate: u32,
+    host_rate: u32,
+    partition_size: usize,
+    policy: IrLevelPolicy,
+    sys: &SystemSnapshot,
+) -> Result<CabSimPair, Box<NamDiagnostic>> {
+    let (leveled, _gain) =
+        resolve_leveled_kernel(raw_samples, original_rate, host_rate, policy, sys)?;
 
     let build_adapter = || {
         ConvEngine::new(&leveled, partition_size)
@@ -145,5 +159,56 @@ mod tests {
         let parsed: IrLevelPolicy = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, IrLevelPolicy::LegacyNamPlugin);
         assert_eq!(IrLevelPolicy::default(), IrLevelPolicy::LoudnessNormalized);
+    }
+
+    fn reference_cabinet_net_gain(ir_rate: u32, host_rate: u32) -> f64 {
+        let cabinet_level_db = -18.0 + 20.0 * (48_000.0 / f64::from(ir_rate)).log10();
+        let core_resample_compensation = f64::from(ir_rate) / f64::from(host_rate);
+        10f64.powf(cabinet_level_db / 20.0) * core_resample_compensation
+    }
+
+    #[test]
+    fn legacy_gain_resolves_at_host_rate_and_matches_reference_net_gain() {
+        let sys = SystemSnapshot::capture();
+        for &(ir_rate, host_rate) in &[
+            (44_100u32, 48_000u32),
+            (96_000, 48_000),
+            (48_000, 96_000),
+            (48_000, 48_000),
+        ] {
+            let raw = vec![1.0f32; 4096];
+            let (kernel, policy_gain) = resolve_leveled_kernel(
+                &raw,
+                ir_rate,
+                host_rate,
+                IrLevelPolicy::LegacyNamPlugin,
+                &sys,
+            )
+            .unwrap();
+            let mid = kernel.len() / 2;
+            let policy_expected = 10f64.powf(-18.0 / 20.0) * (48_000.0 / f64::from(host_rate));
+            assert!(
+                (f64::from(policy_gain) - policy_expected).abs() <= 1e-6 * policy_expected,
+                "ir {ir_rate} host {host_rate}: policy gain {policy_gain} != {policy_expected}"
+            );
+            let resample_dc = f64::from(kernel[mid]) / f64::from(policy_gain);
+            assert!(
+                (resample_dc - 1.0).abs() < 2e-3,
+                "ir {ir_rate} host {host_rate}: resampler DC factor {resample_dc} != 1"
+            );
+            let reference_net = reference_cabinet_net_gain(ir_rate, host_rate);
+            assert!(
+                (f64::from(kernel[mid]) - reference_net).abs() <= 2e-3 * reference_net,
+                "ir {ir_rate} host {host_rate}: net {} != reference {reference_net}",
+                kernel[mid]
+            );
+            if ir_rate != host_rate {
+                let ir_rate_convention = 10f64.powf(-18.0 / 20.0) * (48_000.0 / f64::from(ir_rate));
+                assert!(
+                    (f64::from(policy_gain) - ir_rate_convention).abs() > 1e-3 * ir_rate_convention,
+                    "ir {ir_rate} host {host_rate}: policy must not use the IR rate"
+                );
+            }
+        }
     }
 }

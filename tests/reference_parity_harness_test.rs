@@ -3,15 +3,18 @@
 
 //! Reference parity harness for the scenario matrix in `docs/reference-parity.md`.
 //!
-//! Both tests are `#[ignore]` and run explicitly with `-- --ignored`:
+//! Every test is `#[ignore]` and runs explicitly with `-- --ignored`. Measurement contracts
+//! (strict WAV reading, finite samples, silence and energy rejection, alignment window, JSONL
+//! output) live in `nam_plug::testing::reference_parity`; this file only renders and compares.
 //!
 //! - `self_reference_control_matches_identical_instance` replaces the reference by a second
 //!   in-process NAM-Plug instance with identical configuration. It must agree with the test
-//!   instance to an ESR below `1e-12` for every runnable cell. It validates the harness, not
-//!   the product.
-//! - `external_reference_parity` compares NAM-Plug with operator-provided reference renders in
-//!   `NAM_REFERENCE_RENDER_DIR`. Missing renders and cells without a fixture are GAPs, and the
-//!   test fails while any GAP remains. Metrics are reported and not thresholded.
+//!   instance to an ESR below `1e-12` at lag zero, and the negative control must differ.
+//!   It validates the harness, not the product.
+//! - `external_reference_parity` compares every cell with operator-provided renders in
+//!   `NAM_REFERENCE_RENDER_DIR`. Missing renders, P05 and any failed measurement keep it red.
+//! - `external_cell_p01` .. `external_cell_p04` run one cell. Their scope is `partial`: they
+//!   never report the matrix as complete, and the omitted cells are listed as GAP.
 
 use clack_host::events::event_types::ParamValueEvent;
 use clack_host::prelude::*;
@@ -19,10 +22,13 @@ use nam_plug::clap::extensions::calibration::{CalibrationConfig, OutputMode};
 use nam_plug::clap::extensions::gate_mode::GateMode;
 use nam_plug::clap::extensions::params::{PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE};
 use nam_plug::clap::test_util;
+use nam_plug::testing::reference_parity::{
+    Comparison, Identity, LAG_WINDOW, Scope, Signal, append_record, compare, fidelity_record,
+    read_render, sha256_hex,
+};
 use neural_amp_modeler_rs::common::params::ProcessingParams;
-use neural_amp_modeler_rs::testing::perceptual::{compute_esr, compute_snr_db};
-use neural_amp_modeler_rs::testing::wav::{read_wav_f32, write_wav_f32};
-use std::io::{Cursor, Write};
+use neural_amp_modeler_rs::testing::wav::write_wav_f32;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use clack_extensions::state::PluginState;
@@ -32,10 +38,8 @@ const LSTM: &str = "lstm.nam";
 const IR: &str = "cabsim_ir_pgo.wav";
 const GATE_THRESHOLD_DB: f32 = -70.0;
 const CALIBRATION_LEVEL_DBU: f32 = 12.0;
-const LAG_MAX: isize = 64;
 // Measured: identical instances give ESR 0.0 for all eight control renders (P01 to P04, two signals).
 const CONTROL_ESR_MAX: f64 = 1e-12;
-const SIGNALS: [&str; 2] = ["sweep", "burst"];
 
 #[derive(Clone, Copy)]
 struct Cell {
@@ -91,74 +95,22 @@ fn target_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("reference-parity")
 }
 
-fn stimulus(signal: &str, sample_rate: u32) -> Vec<f32> {
-    let n = sample_rate as usize;
-    match signal {
-        "sweep" => log_sweep(n, f64::from(sample_rate), 20.0, 20_000.0, 0.25),
-        "burst" => burst(n, sample_rate as usize),
-        other => panic!("unknown signal {other}"),
-    }
-}
-
-fn log_sweep(n: usize, sample_rate: f64, f0: f64, f1: f64, amp: f64) -> Vec<f32> {
-    let duration = n as f64 / sample_rate;
-    let k = f1 / f0;
-    (0..n)
-        .map(|i| {
-            let t = i as f64 / sample_rate;
-            let phase =
-                2.0 * std::f64::consts::PI * f0 * duration / k.ln() * (k.powf(t / duration) - 1.0);
-            (amp * phase.sin()) as f32
-        })
-        .collect()
-}
-
-struct XorShift32(u32);
-
-impl XorShift32 {
-    fn next_unit(&mut self) -> f32 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.0 = x;
-        (x as f32 / u32::MAX as f32) * 2.0 - 1.0
-    }
-}
-
-const BURST_LEVELS_DBFS: [f64; 8] = [-70.0, -60.0, -50.0, -40.0, -30.0, -20.0, -12.0, -6.0];
-
-fn burst(n: usize, sample_rate: usize) -> Vec<f32> {
-    let segment = sample_rate / 10;
-    let mut rng = XorShift32(0x9E37_79B9);
-    (0..n)
-        .map(|i| {
-            let seg = i / segment;
-            let level_db = if seg % 2 == 1 {
-                -90.0
-            } else {
-                BURST_LEVELS_DBFS[(seg / 2) % BURST_LEVELS_DBFS.len()]
-            };
-            (10.0_f64.powf(level_db / 20.0) as f32) * rng.next_unit()
-        })
-        .collect()
-}
-
-fn write_stimuli(dir: &Path) -> Vec<PathBuf> {
-    std::fs::create_dir_all(dir).expect("create stimulus dir");
-    let mut written = Vec::new();
-    for cell in CELLS {
-        for signal in SIGNALS {
-            let path = dir.join(format!("{signal}_{}.wav", cell.sample_rate));
-            if written.contains(&path) {
-                continue;
-            }
-            let samples = stimulus(signal, cell.sample_rate);
-            write_wav_f32(&path, &samples, cell.sample_rate).expect("write stimulus");
-            written.push(path);
-        }
-    }
-    written
+fn cell_config(cell: Cell) -> serde_json::Value {
+    serde_json::json!({
+        "model": cell.model,
+        "gate_active": cell.gate_active,
+        "gate_mode": "musical",
+        "gate_threshold_db": GATE_THRESHOLD_DB,
+        "calibrate_input": cell.calibrate,
+        "calibration_level_dbu": CALIBRATION_LEVEL_DBU,
+        "output_mode": "raw",
+        "ir": IR,
+        "ir_level_policy": "legacy-nam-plugin",
+        "dc_blocker": true,
+        "routing": "mono",
+        "tone_stack": "off",
+        "oversampling": "off",
+    })
 }
 
 fn render_cell(cell: Cell, input: &[f32]) -> Vec<f32> {
@@ -264,95 +216,77 @@ fn param_event(param_id: u32, value: f64) -> ParamValueEvent {
     ParamValueEvent::new(0, ClapId::new(param_id), Pckn::match_all(), value)
 }
 
-struct Comparison {
-    esr: f64,
-    snr_db: f64,
-    rms_ref_dbfs: f64,
-    rms_test_dbfs: f64,
-    lag: isize,
-}
-
-fn overlap<'a>(reference: &'a [f32], test: &'a [f32], lag: isize) -> (&'a [f32], &'a [f32]) {
-    if lag >= 0 {
-        let l = lag as usize;
-        (&reference[..reference.len() - l], &test[l..])
-    } else {
-        let l = (-lag) as usize;
-        (&reference[l..], &test[..test.len() - l])
-    }
-}
-
-fn rms_dbfs(x: &[f32]) -> f64 {
-    let power = x.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / x.len() as f64;
-    10.0 * power.log10()
-}
-
-fn compare(reference: &[f32], test: &[f32]) -> Comparison {
-    let mut best = (f64::INFINITY, 0_isize);
-    for lag in -LAG_MAX..=LAG_MAX {
-        let (r, t) = overlap(reference, test, lag);
-        let esr = compute_esr(r, t);
-        if esr < best.0 {
-            best = (esr, lag);
-        }
-    }
-    let (r, t) = overlap(reference, test, best.1);
-    Comparison {
-        esr: best.0,
-        snr_db: compute_snr_db(r, t),
-        rms_ref_dbfs: rms_dbfs(r),
-        rms_test_dbfs: rms_dbfs(t),
-        lag: best.1,
-    }
-}
-
-fn json_number(v: f64) -> serde_json::Value {
-    if v.is_finite() {
-        serde_json::json!(v)
-    } else {
-        serde_json::json!(format!("{v}"))
-    }
-}
-
-fn emit(record: serde_json::Value) {
+fn emit(record: &serde_json::Value) {
     let Some(path) = std::env::var_os("NAM_METRICS_JSONL") else {
         return;
     };
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{record}");
-    }
+    append_record(Path::new(&path), record)
+        .unwrap_or_else(|e| panic!("NAM_METRICS_JSONL: record not written: {e}"));
 }
 
-fn report(suite: &str, cell: Cell, signal: &str, cmp: &Comparison) {
-    emit(serde_json::json!({
-        "kind": "fidelity",
-        "suite": suite,
-        "cell": cell.id,
-        "signal": signal,
-        "sample_rate": cell.sample_rate,
-        "block": cell.block,
-        "esr": json_number(cmp.esr),
-        "snr_db": json_number(cmp.snr_db),
-        "rms_ref_dbfs": json_number(cmp.rms_ref_dbfs),
-        "rms_test_dbfs": json_number(cmp.rms_test_dbfs),
-        "delta_rms_db": json_number(cmp.rms_test_dbfs - cmp.rms_ref_dbfs),
-        "lag": cmp.lag,
-    }));
+fn report(identity: &Identity<'_>, cmp: &Comparison) {
+    emit(&fidelity_record(identity, cmp));
 }
 
-fn read_reference(path: &Path, cell: Cell, signal: &str) -> Result<Vec<f32>, String> {
-    let (samples, rate) = read_wav_f32(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if rate != cell.sample_rate {
-        return Err(format!(
-            "{}__{signal}: sample rate {rate}, expected {}",
-            cell.id, cell.sample_rate
-        ));
+struct Stimulus {
+    sample_rate: u32,
+    signal: Signal,
+    sha256: String,
+}
+
+/// Writes each stimulus once. A stimulus file that already exists must match the generator
+/// byte for byte; a mismatch means the contract changed without a new signal name.
+fn write_stimuli(dir: &Path) -> Vec<Stimulus> {
+    std::fs::create_dir_all(dir).expect("create stimulus dir");
+    let mut written: Vec<Stimulus> = Vec::new();
+    for cell in CELLS {
+        for signal in Signal::ALL {
+            if written
+                .iter()
+                .any(|s| s.sample_rate == cell.sample_rate && s.signal == signal)
+            {
+                continue;
+            }
+            let path = dir.join(format!("{}_{}.wav", signal.name(), cell.sample_rate));
+            let candidate = dir.join(format!(
+                ".candidate_{}_{}.wav",
+                signal.name(),
+                cell.sample_rate
+            ));
+            let samples = signal.generate(cell.sample_rate);
+            write_wav_f32(&candidate, &samples, cell.sample_rate)
+                .expect("write stimulus candidate");
+            let bytes = std::fs::read(&candidate).expect("read stimulus candidate");
+            match std::fs::read(&path) {
+                Ok(existing) => {
+                    assert!(
+                        existing == bytes,
+                        "frozen stimulus {} differs from the generator; bump the signal name",
+                        path.display()
+                    );
+                    std::fs::remove_file(&candidate).expect("remove stimulus candidate");
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::rename(&candidate, &path).expect("freeze stimulus");
+                }
+                Err(e) => panic!("read {}: {e}", path.display()),
+            }
+            written.push(Stimulus {
+                sample_rate: cell.sample_rate,
+                signal,
+                sha256: sha256_hex(&bytes),
+            });
+        }
     }
-    Ok(samples)
+    written
+}
+
+fn stimulus_sha(stimuli: &[Stimulus], sample_rate: u32, signal: Signal) -> String {
+    stimuli
+        .iter()
+        .find(|s| s.sample_rate == sample_rate && s.signal == signal)
+        .map(|s| s.sha256.clone())
+        .expect("stimulus frozen for cell")
 }
 
 #[test]
@@ -360,27 +294,57 @@ fn read_reference(path: &Path, cell: Cell, signal: &str) -> Result<Vec<f32>, Str
 fn self_reference_control_matches_identical_instance() {
     let dir = target_dir().join("control");
     std::fs::create_dir_all(&dir).expect("create control dir");
+    let stimuli = write_stimuli(&target_dir().join("stimuli"));
 
     let mut failures = Vec::new();
     for cell in CELLS {
-        for signal in SIGNALS {
-            let input = stimulus(signal, cell.sample_rate);
+        for signal in Signal::ALL {
+            let input = signal.generate(cell.sample_rate);
             let test_render = render_cell(cell, &input);
             let ref_render = render_cell(cell, &input);
-            let ref_path = dir.join(format!("{}__{signal}.wav", cell.id));
+            let ref_path = dir.join(format!("{}__{}.wav", cell.id, signal.name()));
             write_wav_f32(&ref_path, &ref_render, cell.sample_rate)
                 .expect("write control reference");
 
-            let reference =
-                read_reference(&ref_path, cell, signal).expect("read control reference");
-            let cmp = compare(&reference, &test_render);
-            report("reference_parity_control", cell, signal, &cmp);
-            eprintln!(
-                "control {}__{signal}: esr={:.3e} snr={:.2} dB lag={}",
-                cell.id, cmp.esr, cmp.snr_db, cmp.lag
+            let label = format!("{}__{}", cell.id, signal.name());
+            let reference = match read_render(&ref_path, cell.sample_rate, input.len()) {
+                Ok(samples) => samples,
+                Err(e) => {
+                    failures.push(format!("{label}: {e}"));
+                    continue;
+                }
+            };
+            let cmp = match compare(&reference, &test_render) {
+                Ok(cmp) => cmp,
+                Err(e) => {
+                    failures.push(format!("{label}: {e}"));
+                    continue;
+                }
+            };
+            let ref_sha = sha256_hex(&std::fs::read(&ref_path).expect("read control reference"));
+            report(
+                &Identity {
+                    suite: "reference_parity_control",
+                    cell: cell.id,
+                    signal: signal.name(),
+                    sample_rate: cell.sample_rate,
+                    block: cell.block,
+                    scope: Scope::Full,
+                    stimulus_sha256: &stimulus_sha(&stimuli, cell.sample_rate, signal),
+                    reference_sha256: &ref_sha,
+                    config: cell_config(cell),
+                },
+                &cmp,
             );
-            if cmp.esr >= CONTROL_ESR_MAX {
-                failures.push(format!("{}__{signal}: esr={:.3e}", cell.id, cmp.esr));
+            eprintln!(
+                "control {label}: esr={:.3e} snr={:.2} dB lag={} aligned={}",
+                cmp.esr, cmp.snr_db, cmp.lag, cmp.aligned
+            );
+            if cmp.esr.is_nan() || cmp.esr >= CONTROL_ESR_MAX || cmp.lag != 0 || !cmp.aligned {
+                failures.push(format!(
+                    "{label}: esr={:.3e} lag={} aligned={}",
+                    cmp.esr, cmp.lag, cmp.aligned
+                ));
             }
         }
     }
@@ -389,86 +353,158 @@ fn self_reference_control_matches_identical_instance() {
         "harness control diverged from identical instance (harness is wrong): {failures:?}"
     );
 
-    let gate_off = render_cell(CELLS[0], &stimulus("burst", 48_000));
-    let gate_on = render_cell(CELLS[1], &stimulus("burst", 48_000));
-    let discrimination = compare(&gate_on, &gate_off);
+    let input = Signal::Burst.generate(48_000);
+    let gate_off = render_cell(CELLS[0], &input);
+    let gate_on = render_cell(CELLS[1], &input);
+    let discrimination = compare(&gate_on, &gate_off).expect("negative control comparison");
     eprintln!(
-        "negative control P02 vs P01 burst: esr={:.3e} delta_rms={:.3} dB",
+        "negative control P02 vs P01 {}: esr={:.3e} delta_rms={:.3} dB",
+        Signal::Burst.name(),
         discrimination.esr,
-        discrimination.rms_test_dbfs - discrimination.rms_ref_dbfs
+        discrimination.delta_rms_db
     );
-    // Measured: gate on versus gate off gives ESR 7.593e-2 on the burst signal; any positive value proves discrimination.
     assert!(
-        discrimination.esr > 0.0,
+        discrimination.esr > CONTROL_ESR_MAX,
         "harness failed to distinguish gate on from gate off on the burst signal"
     );
 }
 
-#[test]
-#[ignore] // long: requires operator-provided reference renders
-fn external_reference_parity() {
-    let stimuli = write_stimuli(&target_dir().join("stimuli"));
+#[derive(Default)]
+struct Outcome {
+    failures: Vec<String>,
+    gaps: Vec<String>,
+}
+
+fn external_run(selected: &[Cell], scope: Scope) {
     let stimuli_dir = target_dir().join("stimuli");
+    let stimuli = write_stimuli(&stimuli_dir);
     eprintln!(
-        "stimuli written to {} ({} files)",
+        "stimuli in {} ({} files, contract {})",
         stimuli_dir.display(),
-        stimuli.len()
+        stimuli.len(),
+        Signal::Burst.name()
     );
 
-    let render_dir = std::env::var_os("NAM_REFERENCE_RENDER_DIR").map(PathBuf::from);
-    let Some(render_dir) = render_dir else {
+    let Some(render_dir) = std::env::var_os("NAM_REFERENCE_RENDER_DIR").map(PathBuf::from) else {
         panic!(
             "GAP reference-renders: NAM_REFERENCE_RENDER_DIR is not set; render {} with the reference and set the variable",
             stimuli_dir.display()
         );
     };
 
-    let mut gaps: Vec<String> = UNRUNNABLE_CELLS
+    let mut outcome = Outcome::default();
+    if scope == Scope::Full {
+        for (id, reason) in UNRUNNABLE_CELLS {
+            outcome.gaps.push(format!("{id}: {reason}"));
+        }
+    }
+    let omitted: Vec<&str> = CELLS
         .iter()
-        .map(|(id, reason)| format!("{id}: {reason}"))
+        .map(|c| c.id)
+        .chain(UNRUNNABLE_CELLS.iter().map(|(id, _)| *id))
+        .filter(|id| !selected.iter().any(|c| c.id == *id))
         .collect();
-    let mut failures = Vec::new();
 
-    for cell in CELLS {
-        for signal in SIGNALS {
-            let ref_path = render_dir.join(format!("{}__{signal}.wav", cell.id));
-            if !ref_path.exists() {
-                gaps.push(format!(
-                    "{}__{signal}: missing {}",
-                    cell.id,
-                    ref_path.display()
-                ));
+    for cell in selected {
+        for signal in Signal::ALL {
+            let label = format!("{}__{}", cell.id, signal.name());
+            let ref_path = render_dir.join(format!("{label}.wav"));
+            if !ref_path.is_file() {
+                outcome
+                    .gaps
+                    .push(format!("{label}: missing {}", ref_path.display()));
                 continue;
             }
-            let reference = match read_reference(&ref_path, cell, signal) {
+            let input = signal.generate(cell.sample_rate);
+            let reference = match read_render(&ref_path, cell.sample_rate, input.len()) {
                 Ok(samples) => samples,
                 Err(e) => {
-                    failures.push(e);
+                    outcome.failures.push(format!("{label}: {e}"));
                     continue;
                 }
             };
-            let input = stimulus(signal, cell.sample_rate);
-            if reference.len() != input.len() {
-                failures.push(format!(
-                    "{}__{signal}: length {} != stimulus length {}",
-                    cell.id,
-                    reference.len(),
-                    input.len()
-                ));
-                continue;
-            }
-            let test_render = render_cell(cell, &input);
-            let cmp = compare(&reference, &test_render);
-            report("reference_parity", cell, signal, &cmp);
-            eprintln!(
-                "{}__{signal}: esr={:.3e} snr={:.2} dB rms_ref={:.2} rms_test={:.2} dBFS lag={}",
-                cell.id, cmp.esr, cmp.snr_db, cmp.rms_ref_dbfs, cmp.rms_test_dbfs, cmp.lag
+            let test_render = render_cell(*cell, &input);
+            let cmp = match compare(&reference, &test_render) {
+                Ok(cmp) => cmp,
+                Err(e) => {
+                    outcome.failures.push(format!("{label}: {e}"));
+                    continue;
+                }
+            };
+            let ref_bytes = std::fs::read(&ref_path).expect("read reference render");
+            report(
+                &Identity {
+                    suite: "reference_parity",
+                    cell: cell.id,
+                    signal: signal.name(),
+                    sample_rate: cell.sample_rate,
+                    block: cell.block,
+                    scope,
+                    stimulus_sha256: &stimulus_sha(&stimuli, cell.sample_rate, signal),
+                    reference_sha256: &sha256_hex(&ref_bytes),
+                    config: cell_config(*cell),
+                },
+                &cmp,
             );
+            eprintln!(
+                "{label}: esr={:.3e} snr={:.2} dB rms_ref={:.2} rms_test={:.2} dBFS lag={} mr_stft={:.4} aligned={}",
+                cmp.esr,
+                cmp.snr_db,
+                cmp.rms_ref_dbfs,
+                cmp.rms_test_dbfs,
+                cmp.lag,
+                cmp.mr_stft,
+                cmp.aligned
+            );
+            if !cmp.aligned {
+                outcome.failures.push(format!(
+                    "{label}: best lag {} outside the ±{LAG_WINDOW} window; alignment not established",
+                    cmp.lag
+                ));
+            }
         }
     }
 
-    assert!(
-        failures.is_empty() && gaps.is_empty(),
-        "reference parity incomplete. failures={failures:?} gaps={gaps:?}"
+    let selected_ids: Vec<&str> = selected.iter().map(|c| c.id).collect();
+    eprintln!(
+        "scope={} cells={selected_ids:?} omitted={omitted:?} (omitted cells are GAP, not PASS)",
+        scope.as_str()
     );
+    assert!(
+        outcome.failures.is_empty() && outcome.gaps.is_empty(),
+        "reference parity incomplete (scope={}). failures={:?} gaps={:?}",
+        scope.as_str(),
+        outcome.failures,
+        outcome.gaps
+    );
+}
+
+#[test]
+#[ignore] // long: requires operator-provided reference renders for every cell
+fn external_reference_parity() {
+    external_run(&CELLS, Scope::Full);
+}
+
+#[test]
+#[ignore] // operator renders for P01 only; partial scope
+fn external_cell_p01() {
+    external_run(&CELLS[0..1], Scope::Partial);
+}
+
+#[test]
+#[ignore] // operator renders for P02 only; partial scope
+fn external_cell_p02() {
+    external_run(&CELLS[1..2], Scope::Partial);
+}
+
+#[test]
+#[ignore] // operator renders for P03 only; partial scope
+fn external_cell_p03() {
+    external_run(&CELLS[2..3], Scope::Partial);
+}
+
+#[test]
+#[ignore] // operator renders for P04 only; partial scope
+fn external_cell_p04() {
+    external_run(&CELLS[3..4], Scope::Partial);
 }

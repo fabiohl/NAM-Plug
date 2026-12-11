@@ -50,6 +50,11 @@ impl<'a> NamClapProcessor<'a> {
             Ordering::Relaxed,
         );
 
+        // Conditioning is compared every block (four relaxed loads): a restore applied
+        // above stores these atomics without bumping the GUI generation, so the
+        // conditioning state must follow the same block rather than wait for a GUI event.
+        self.sync_conditioning_from_gui();
+
         let generation = self
             .shared
             .ui_to_rt

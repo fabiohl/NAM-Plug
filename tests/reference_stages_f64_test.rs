@@ -4,8 +4,8 @@
 //! Double-precision transcription of the reference plugin's calibration gain stages,
 //! checked against NAM-Plug's `compute_calibration_multipliers` over a configuration grid.
 //!
-//! Source: `NeuralAmpModeler.cpp` of `NeuralAmpModelerPlugin` v0.8.1 (commit
-//! `635c4ad3`), `_SetInputGain` (lines 712-721) and `_SetOutputGain` (lines 723-758).
+//! Source: `NeuralAmpModeler.cpp` of `NeuralAmpModelerPlugin` v0.8.2 (commit
+//! `698c4e2f`), `_SetInputGain` (lines 712-721) and `_SetOutputGain` (lines 723-758).
 //! The transcription is literal: no term is simplified or corrected. See
 //! docs/reference-parity.md section 1 for the reference provenance.
 //!

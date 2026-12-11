@@ -16,8 +16,9 @@ use crate::clap::extensions::calibration::{OutputMode, sanitize_calibration_leve
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::params::{
     PARAM_ACTIVATION, PARAM_BYPASS, PARAM_CAB_BYPASS, PARAM_CALIBRATE_INPUT, PARAM_GATE_ACTIVE,
-    PARAM_GATE_MODE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN,
-    PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE,
+    PARAM_GATE_MODE, PARAM_GATE_PROFILE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL,
+    PARAM_INPUT_GAIN, PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE,
+    PARAM_OVERSAMPLE,
 };
 use crate::clap::gui::GuiHostBridge;
 use crate::clap::gui::file_dialogs::{spawn_file_dialog, spawn_ir_file_dialog};
@@ -174,10 +175,32 @@ fn bind_gain_and_gate_callbacks(
 
     {
         let shared = Arc::clone(shared);
+        let window_weak = window.as_weak();
+        window.on_toggle_gate_profile(move || {
+            let prev = shared.ui_to_rt.param_gate_profile.load(Ordering::Relaxed) != 0;
+            let next = !prev;
+            shared
+                .ui_to_rt
+                .param_gate_profile
+                .store(u32::from(next), Ordering::Relaxed);
+            commit_gui_param(host.as_ref(), &shared, PARAM_GATE_PROFILE);
+            if let Some(w) = window_weak.upgrade() {
+                super::gate_profile::sync_gate_profile_view(&w, shared.gate_mode(), next);
+            }
+        });
+    }
+
+    {
+        let shared = Arc::clone(shared);
+        let window_weak = window.as_weak();
         window.on_gate_mode_changed(move |val| {
             let mode = GateMode::from_u32(val.max(0) as u32);
             shared.store_gate_mode(mode);
             commit_gui_param(host.as_ref(), &shared, PARAM_GATE_MODE);
+            if let Some(w) = window_weak.upgrade() {
+                let profile = shared.ui_to_rt.param_gate_profile.load(Ordering::Relaxed) != 0;
+                super::gate_profile::sync_gate_profile_view(&w, mode, profile);
+            }
         });
     }
 }

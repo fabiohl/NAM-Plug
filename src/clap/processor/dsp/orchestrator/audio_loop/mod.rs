@@ -32,7 +32,7 @@ use gain::{
 pub(crate) use crate::clap::extensions::cabinet::CabSlotDsp;
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::processor::dsp::dry_delay::DryDelayLine;
-use crate::clap::processor::dsp::musical_gate::MusicalNoiseGate;
+use crate::clap::processor::dsp::musical_gate::GateStage;
 use crate::clap::processor::state::BypassCrossfader;
 pub(crate) use neural_amp_modeler_rs::dsp::gate::DynamicHysteresis;
 use neural_amp_modeler_rs::dsp::gate::GateState;
@@ -118,7 +118,7 @@ pub(super) fn prepare_amp_stage_with_daw_policy(
     scratch: &mut SubBlockScratch<'_>,
     smoother_cal_in: &mut ParamSmoother,
     gate_mode: GateMode,
-    musical_gate: &mut MusicalNoiseGate,
+    musical_gate: &mut GateStage,
 ) -> (GateState, bool, usize, bool) {
     let (amp_in_ch, amp_out_ch) = ctx
         .active_model_l
@@ -203,7 +203,7 @@ pub(crate) fn process_sub_block(
     shared_sample_rate: u32,
     gain_steps: &[GainStep],
     gate_mode: GateMode,
-    musical_gate: &mut MusicalNoiseGate,
+    musical_gate: &mut GateStage,
 ) -> SubBlockMetrics {
     // 1. Oversize-block guard: split buffers exceeding MAX_RESAMP_BUF into bounded chunks.
     if n_samples > neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF {
@@ -477,8 +477,13 @@ pub(crate) fn process_sub_block(
         out_mono,
     );
 
-    cab.output_limiter
-        .process_block_stereo(&mut buf_out_l[..n_out], &mut buf_out_r[..n_out]);
+    if out_mono {
+        cab.output_limiter
+            .process_block_mono(&mut buf_out_l[..n_out]);
+    } else {
+        cab.output_limiter
+            .process_block_stereo(&mut buf_out_l[..n_out], &mut buf_out_r[..n_out]);
+    }
 
     let (out_peak_l, out_peak_r, out_sum_sq_l, out_sum_sq_r) = copy_output_from_sub_block(
         out_l,

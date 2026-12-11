@@ -46,8 +46,10 @@ pub const PARAM_DC_BLOCKER: u32 = 15;
 pub const PARAM_GATE_ACTIVE: u32 = 16;
 /// Output safety policy parameter ID (`0 = Off`, `1 = Clamp`, `2 = SoftClip`).
 pub const PARAM_OUTPUT_LIMIT: u32 = 17;
+/// S6 gate-profile parameter ID (`0.0 = Off`, `1.0 = On`): forces the musical gate to `-80 dB`.
+pub const PARAM_GATE_PROFILE: u32 = 18;
 /// Total number of exposed CLAP parameters.
-pub const PARAM_COUNT: usize = 18;
+pub const PARAM_COUNT: usize = 19;
 
 /// Unified Input Gain range minimum in dB.
 pub const INPUT_GAIN_MIN_DB: f32 = -24.0;
@@ -269,7 +271,7 @@ pub fn sanitize_param_value(id: u32, val: f32) -> f32 {
                 val.round().clamp(0.0, 4.0)
             }
         }
-        PARAM_DC_BLOCKER | PARAM_GATE_ACTIVE => {
+        PARAM_DC_BLOCKER | PARAM_GATE_ACTIVE | PARAM_GATE_PROFILE => {
             if !val.is_finite() {
                 0.0
             } else if val >= 0.5 {

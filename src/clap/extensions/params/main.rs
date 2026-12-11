@@ -7,10 +7,11 @@ use super::{
     INPUT_GAIN_MAX_DB, INPUT_GAIN_MIN_DB, OUTPUT_GAIN_MAX_DB, OUTPUT_GAIN_MIN_DB, PARAM_ACTIVATION,
     PARAM_ACTIVE_MODEL, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
     PARAM_CALIBRATE_INPUT, PARAM_COUNT, PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE, PARAM_GATE_MODE,
-    PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_IR_LEVEL_POLICY,
-    PARAM_OUTPUT_GAIN, PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE,
-    PARAM_SLIM_OVERRIDE, bypass_bool_to_u32, bypass_f32_to_bool, output_limit_from_u8,
-    output_limit_label, output_limit_to_u8, sanitize_param_value, sanitize_param_value_f64,
+    PARAM_GATE_PROFILE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN,
+    PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE,
+    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE, bypass_bool_to_u32, bypass_f32_to_bool,
+    output_limit_from_u8, output_limit_label, output_limit_to_u8, sanitize_param_value,
+    sanitize_param_value_f64,
 };
 use crate::clap::extensions::calibration::{
     CalibrationConfig, INPUT_CALIBRATION_LEVEL_DEFAULT_DBU, INPUT_CALIBRATION_LEVEL_MAX_DBU,
@@ -208,6 +209,15 @@ const PARAMS: [ParamDesc; PARAM_COUNT] = [
         max_value: 2.0,
         default_value: 0.0,
     },
+    ParamDesc {
+        id: PARAM_GATE_PROFILE,
+        flags: A | S,
+        name: b"Gate Profile -80 dB",
+        module: b"",
+        min_value: 0.0,
+        max_value: 1.0,
+        default_value: 0.0,
+    },
 ];
 
 impl PluginMainThreadParams for NamClapMainThread<'_> {
@@ -348,6 +358,12 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                     .param_output_limit
                     .load(std::sync::atomic::Ordering::Relaxed) as f64,
             ),
+            PARAM_GATE_PROFILE => Some(
+                self.shared
+                    .ui_to_rt
+                    .param_gate_profile
+                    .load(std::sync::atomic::Ordering::Relaxed) as f64,
+            ),
             _ => None,
         }
     }
@@ -434,6 +450,13 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
             }
             PARAM_OUTPUT_LIMIT => {
                 writer.write_str(output_limit_label(value.round().clamp(0.0, 2.0) as u8))
+            }
+            PARAM_GATE_PROFILE => {
+                if bypass_f32_to_bool(value as f32) {
+                    writer.write_str("On (-80 dB)")
+                } else {
+                    writer.write_str("Off")
+                }
             }
             _ => Ok(()),
         }
@@ -562,6 +585,11 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                     _ => None,
                 }
             }
+            PARAM_GATE_PROFILE => match text_str.trim().to_ascii_lowercase().as_str() {
+                "off" | "0" | "false" | "inactive" => Some(0.0),
+                "on" | "on (-80 db)" | "1" | "true" | "active" => Some(1.0),
+                _ => None,
+            },
             PARAM_OUTPUT_LIMIT => match text_str.trim().to_ascii_lowercase().as_str() {
                 "off" | "none" | "0" => Some(0.0),
                 "clamp" | "hard-clamp" | "1" => Some(1.0),
@@ -734,6 +762,15 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                     self.shared
                         .ui_to_rt
                         .param_gate_active
+                        .store(u32::from(on), std::sync::atomic::Ordering::Relaxed);
+                    conditioning_changed = true;
+                    continue;
+                }
+                PARAM_GATE_PROFILE => {
+                    let on = bypass_f32_to_bool(val);
+                    self.shared
+                        .ui_to_rt
+                        .param_gate_profile
                         .store(u32::from(on), std::sync::atomic::Ordering::Relaxed);
                     conditioning_changed = true;
                     continue;

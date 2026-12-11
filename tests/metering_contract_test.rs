@@ -721,3 +721,169 @@ fn test_input_clip_ramp_transition_detects_clip() {
         "ramp from +6 dB to 0 dB with 1.0 input must clip during the transition"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Clip latches observed inside the ramp (Sprint P1 / P1.1)
+//
+// The boundary tests above read latches after 64 blocks, when the smoother has
+// already settled. The helper below runs exactly one 256-sample block of a
+// -> 0 dB ramp on a fresh plugin, so the latches reflect the ramp itself. From
+// +6 dB the gain stays above unity for the whole block; from -6 dB it stays
+// below unity, and the output LED is observed separately from the input LED.
+// ---------------------------------------------------------------------------
+
+struct SingleBlockRampOutcome {
+    in_clipped: bool,
+    in_indicator: bool,
+    out_clipped: bool,
+    out_indicator: bool,
+}
+
+fn run_single_block_ramp(
+    in_l: f32,
+    in_r: f32,
+    start_gain_db: f32,
+    output_gain_db: f32,
+) -> SingleBlockRampOutcome {
+    use clack_common::events::Pckn;
+    use clack_common::events::event_types::ParamValueEvent;
+    use clack_common::utils::ClapId;
+    use nam_plug::clap::extensions::params::PARAM_INPUT_GAIN;
+
+    let n = 256;
+    let mut params = ProcessingParams::default();
+    params.input_gain_db = start_gain_db;
+    params.output_gain_db = output_gain_db;
+    params.gate_threshold_db = -90.0;
+    let (_entry, _host_info, mut processor, shared) =
+        make_activated_plugin_with_params(48000.0, n as u32, params);
+
+    shared
+        .rt_to_ui
+        .ui_in_clipped
+        .store(false, Ordering::Relaxed);
+    shared
+        .rt_to_ui
+        .ui_in_clip_indicator
+        .store(false, Ordering::Relaxed);
+    shared.rt_to_ui.ui_clipped.store(false, Ordering::Relaxed);
+    shared
+        .rt_to_ui
+        .ui_clip_indicator
+        .store(false, Ordering::Relaxed);
+
+    let mut input_events_buffer = EventBuffer::new();
+    input_events_buffer.push(&ParamValueEvent::new(
+        0,
+        ClapId::new(PARAM_INPUT_GAIN),
+        Pckn::match_all(),
+        0.0f64,
+    ));
+    let input_events = InputEvents::from_buffer(&input_events_buffer);
+
+    let mut in_l_buf = vec![in_l; n];
+    let mut in_r_buf = vec![in_r; n];
+    let mut out_l_buf = vec![0.0f32; n];
+    let mut out_r_buf = vec![0.0f32; n];
+
+    let mut input_ports = AudioPorts::with_capacity(2, 1);
+    let mut output_ports = AudioPorts::with_capacity(2, 1);
+    let mut in_ch = [in_l_buf.as_mut_slice(), in_r_buf.as_mut_slice()];
+    let input_audio = input_ports.with_input_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_input_only(in_ch.iter_mut().map(InputChannel::constant)),
+    }]);
+    let out_ch = [out_l_buf.as_mut_slice(), out_r_buf.as_mut_slice()];
+    let mut output_audio = output_ports.with_output_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_output_only(out_ch.into_iter()),
+    }]);
+    let mut output_events_buffer = EventBuffer::new();
+    let mut output_events = OutputEvents::from_buffer(&mut output_events_buffer);
+
+    processor
+        .process(
+            &input_audio,
+            &mut output_audio,
+            &input_events,
+            &mut output_events,
+            None,
+            None,
+        )
+        .expect("process single ramp block");
+
+    SingleBlockRampOutcome {
+        in_clipped: shared.rt_to_ui.ui_in_clipped.load(Ordering::Relaxed),
+        in_indicator: shared.rt_to_ui.ui_in_clip_indicator.load(Ordering::Relaxed),
+        out_clipped: shared.rt_to_ui.ui_clipped.load(Ordering::Relaxed),
+        out_indicator: shared.rt_to_ui.ui_clip_indicator.load(Ordering::Relaxed),
+    }
+}
+
+#[test]
+fn test_input_clip_latches_during_single_block_ramp_down_from_above_unity() {
+    // Gain is above unity for the whole block (+6 dB decaying toward 0 dB), so each
+    // boundary sample must latch the input indicator within that block alone, and the
+    // output LED (post -20 dB output trim) must stay clear.
+    let samples = [
+        1.0f32,
+        -1.0f32,
+        F32_ABOVE_ONE,
+        -F32_ABOVE_ONE,
+        F32_BELOW_ONE,
+        -F32_BELOW_ONE,
+    ];
+    for &sample in &samples {
+        let outcome = run_single_block_ramp(sample, 0.0, 6.0, -20.0);
+        assert!(
+            outcome.in_clipped,
+            "sample {sample}: input latch must set inside the first ramp block"
+        );
+        assert!(
+            outcome.in_indicator,
+            "sample {sample}: input indicator must set inside the first ramp block"
+        );
+        assert!(
+            !outcome.out_clipped && !outcome.out_indicator,
+            "sample {sample}: output LED must not follow the input ramp clip"
+        );
+    }
+}
+
+#[test]
+fn test_input_clip_does_not_latch_during_single_block_ramp_up_below_unity() {
+    // Gain stays below unity for the whole block (-6 dB rising toward 0 dB): even
+    // F32_ABOVE_ONE must not latch while the smoother is still under unity.
+    let samples = [
+        1.0f32,
+        -1.0f32,
+        F32_ABOVE_ONE,
+        -F32_ABOVE_ONE,
+        F32_BELOW_ONE,
+        -F32_BELOW_ONE,
+    ];
+    for &sample in &samples {
+        let outcome = run_single_block_ramp(sample, 0.0, -6.0, 0.0);
+        assert!(
+            !outcome.in_clipped && !outcome.in_indicator,
+            "sample {sample}: input latch must stay clear while the ramp gain is under unity"
+        );
+    }
+}
+
+#[test]
+fn test_input_clip_single_block_ramp_channel_routing() {
+    // Right-only full-scale input during the ramp: the dual-mono build meters R
+    // independently, while the lean build reads only the L channel.
+    let outcome = run_single_block_ramp(0.0, F32_ABOVE_ONE, 6.0, 0.0);
+    #[cfg(feature = "dual-mono")]
+    assert!(
+        outcome.in_clipped && outcome.in_indicator,
+        "right-only ramp clip must latch the input LED in dual-mono builds"
+    );
+    #[cfg(not(feature = "dual-mono"))]
+    assert!(
+        !outcome.in_clipped && !outcome.in_indicator,
+        "lean build reads only the L channel; right-only ramp clip must not latch"
+    );
+}

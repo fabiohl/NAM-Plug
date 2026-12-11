@@ -704,6 +704,7 @@ mod tests {
                         calibration: crate::clap::extensions::calibration::CalibrationConfig::new_project_default(),
                         gate_mode: Default::default(),
                         cab_bypass: false,
+                        conditioning: None,
                     }))
                     .expect("mixed RestoreTxn push must succeed");
             }
@@ -739,6 +740,7 @@ mod tests {
                             calibration: crate::clap::extensions::calibration::CalibrationConfig::new_project_default(),
                             gate_mode: Default::default(),
                             cab_bypass: false,
+                            conditioning: None,
                         }))
                         .expect("restore burst push must succeed");
                 }
@@ -2240,6 +2242,167 @@ mod tests {
         assert_eq!(
             deviating, 0,
             "{label}: dry passthrough must remain intact ({deviating} deviating samples)"
+        );
+    }
+    /// Architectural gate for the gate-profile lane (sprint C5.1): profile On/Off
+    /// automation, including mid-block events, and the Silence round trip with the
+    /// profile still selected must keep the real Musical inference path allocation-free.
+    ///
+    /// Every event buffer is built off-RT before the audit lane is armed, exactly like the
+    /// host main thread staging automation. The audited blocks use the same zero-alloc
+    /// contract as the burst stress test.
+    #[cfg(feature = "heap-audit")]
+    #[test]
+    fn test_heap_audit_gate_profile_toggle_zero_alloc() {
+        use crate::clap::extensions::params::{
+            PARAM_GATE_ACTIVE, PARAM_GATE_MODE, PARAM_GATE_PROFILE, PARAM_GATE_THRESH,
+        };
+        use crate::clap::processor::tests::processor_gate_profile_c0_test::audio_processor_ptr;
+        use clack_common::events::Pckn;
+        use clack_common::events::event_types::ParamValueEvent;
+        use clack_common::utils::ClapId;
+        use clack_extensions::params::PluginAudioProcessorParams;
+
+        const BLOCK: usize = 256;
+
+        let model_path = crate::clap::test_util::model_path("wavenet_a1_standard.nam");
+        assert!(
+            model_path.exists(),
+            "wavenet_a1_standard.nam fixture missing — heap-audit gate requires a real model"
+        );
+
+        let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+        let params = test_util::make_default_params(Some(model_path));
+        test_util::load_plugin_state(&mut plugin_instance, &params);
+        plugin_instance.call_on_main_thread_callback();
+
+        let audio_config = PluginAudioConfiguration {
+            sample_rate: 48000.0,
+            min_frames_count: BLOCK as u32,
+            max_frames_count: BLOCK as u32,
+        };
+        let stopped_processor = plugin_instance.activate(|_, _| (), audio_config).unwrap();
+        let mut started_processor = stopped_processor.start_processing().unwrap();
+
+        // SAFETY: `extract_shared` returns a pointer into the live plugin instance owned by this test; the instance stays alive and unmoved for the borrow, and access goes through atomics.
+        let shared = unsafe { &*test_util::extract_shared(&mut plugin_instance) };
+
+        let mut bufs = StereoTestBuffers::new(BLOCK, 0.0, 0.0);
+        for i in 0..BLOCK {
+            bufs.in_l[i] = (i as f32 * 0.05).sin() * 0.5;
+            bufs.in_r[i] = ((i as f32 * 0.07) + 1.13).sin() * 0.3;
+        }
+
+        let setup = [
+            ParamValueEvent::new(0u32, ClapId::new(PARAM_GATE_MODE), Pckn::match_all(), 1.0),
+            ParamValueEvent::new(
+                0u32,
+                ClapId::new(PARAM_GATE_THRESH),
+                Pckn::match_all(),
+                -70.0,
+            ),
+            ParamValueEvent::new(0u32, ClapId::new(PARAM_GATE_ACTIVE), Pckn::match_all(), 1.0),
+        ];
+        let mut setup_buf = EventBuffer::new();
+        for ev in &setup {
+            setup_buf.push(ev);
+        }
+        let setup_events = InputEvents::from_buffer(&setup_buf);
+        let warm = process_block_with_events(&mut started_processor, &mut bufs, &setup_events);
+        assert!(
+            matches!(warm, ProcessStatus::Continue),
+            "setup block must continue, got {warm:?}"
+        );
+        for _ in 0..8 {
+            let status = process_block(&mut started_processor, &mut bufs);
+            assert!(
+                matches!(status, ProcessStatus::Continue),
+                "warm-up must continue, got {status:?}"
+            );
+        }
+
+        type Step = (&'static str, Vec<(u32, u32, f64)>);
+        let schedules: [Step; 5] = [
+            ("profile on at frame 0", vec![(0, PARAM_GATE_PROFILE, 1.0)]),
+            (
+                "profile off and on mid-block",
+                vec![
+                    (100, PARAM_GATE_PROFILE, 0.0),
+                    (200, PARAM_GATE_PROFILE, 1.0),
+                ],
+            ),
+            (
+                "silence with profile selected",
+                vec![(0, PARAM_GATE_MODE, 0.0)],
+            ),
+            ("musical again", vec![(0, PARAM_GATE_MODE, 1.0)]),
+            ("profile off at frame 0", vec![(0, PARAM_GATE_PROFILE, 0.0)]),
+        ];
+        let buffers: Vec<EventBuffer> = schedules
+            .iter()
+            .map(|(_, sched)| {
+                let mut buf = EventBuffer::new();
+                for &(time, id, value) in sched {
+                    buf.push(&ParamValueEvent::new(
+                        time,
+                        ClapId::new(id),
+                        Pckn::match_all(),
+                        value,
+                    ));
+                }
+                buf
+            })
+            .collect();
+
+        let mut flush_in_buf = EventBuffer::new();
+        flush_in_buf.push(&ParamValueEvent::new(
+            0u32,
+            ClapId::new(PARAM_GATE_PROFILE),
+            Pckn::match_all(),
+            1.0,
+        ));
+        let mut flush_out_buf = EventBuffer::new();
+
+        let _audit_guard = ArmGuard::set(true);
+        shared
+            .cold
+            .rt_status
+            .clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_HEAP_ALLOC);
+
+        for ((label, _), buf) in schedules.iter().zip(&buffers) {
+            let events = InputEvents::from_buffer(buf);
+            let rms = audited_block_with_events(
+                &mut started_processor,
+                &mut bufs,
+                shared,
+                label,
+                &events,
+            );
+            assert!(rms > 0.0, "{label}: block must carry audio (rms {rms:.6})");
+        }
+
+        let flush_in = InputEvents::from_buffer(&flush_in_buf);
+        let mut flush_out = OutputEvents::from_buffer(&mut flush_out_buf);
+        // SAFETY: the processor pointer is owned by the live `plugin_instance` of this test and is dereferenced only while that instance is in scope; the flush runs on the test thread with no concurrent process call.
+        let processor = unsafe { &mut *audio_processor_ptr(&mut plugin_instance) };
+        processor.flush(&flush_in, &mut flush_out);
+        assert!(
+            !shared
+                .cold
+                .rt_status
+                .check_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_HEAP_ALLOC),
+            "profile flush: allocation detected on the audio-thread flush"
+        );
+
+        let rms = audited_block(
+            &mut started_processor,
+            &mut bufs,
+            shared,
+            "after profile flush",
+        );
+        assert!(
+            rms > 0.0,
+            "after profile flush: block must carry audio (rms {rms:.6})"
         );
     }
 }

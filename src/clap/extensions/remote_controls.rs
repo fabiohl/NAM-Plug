@@ -5,9 +5,10 @@
 
 use crate::clap::extensions::params::{
     PARAM_ACTIVATION, PARAM_ACTIVE_MODEL, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
-    PARAM_CALIBRATE_INPUT, PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE, PARAM_GATE_MODE, PARAM_GATE_THRESH,
-    PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN,
-    PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
+    PARAM_CALIBRATE_INPUT, PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE, PARAM_GATE_MODE,
+    PARAM_GATE_PROFILE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN,
+    PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE,
+    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
 };
 use crate::clap::plugin::NamClapMainThread;
 use clack_common::utils::ClapId;
@@ -35,7 +36,7 @@ pub fn fill_remote_controls_page(index: u32, writer: &mut RemoteControlsPageWrit
                 Some(ClapId::new(PARAM_GATE_MODE)),
                 Some(ClapId::new(PARAM_BYPASS)),
                 Some(ClapId::new(PARAM_ACTIVE_MODEL)),
-                None,
+                Some(ClapId::new(PARAM_GATE_PROFILE)),
             ],
             is_for_preset: false,
         },
@@ -136,7 +137,7 @@ mod tests {
         assert_eq!(ids0[4], Some(PARAM_GATE_MODE));
         assert_eq!(ids0[5], Some(PARAM_BYPASS));
         assert_eq!(ids0[6], Some(PARAM_ACTIVE_MODEL));
-        assert_eq!(ids0[7], None);
+        assert_eq!(ids0[7], Some(PARAM_GATE_PROFILE));
 
         let (section1, name1, id1, ids1) = read_page(1);
         assert_eq!(section1, b"NAM-Plug");
@@ -160,5 +161,20 @@ mod tests {
         assert_eq!(ids2[4], Some(PARAM_DC_BLOCKER));
         assert_eq!(ids2[5], Some(PARAM_OUTPUT_LIMIT));
         assert!(ids2[6..8].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn test_gate_profile_is_exposed_once_in_gain_and_gate_page() {
+        let mut occurrences = 0usize;
+        for index in 0..get_page_count() {
+            let (_, _, _, ids) = read_page(index);
+            occurrences += ids
+                .iter()
+                .filter(|id| **id == Some(PARAM_GATE_PROFILE))
+                .count();
+        }
+        assert_eq!(occurrences, 1);
+        let (_, _, _, ids0) = read_page(0);
+        assert_eq!(ids0.iter().filter(|id| id.is_some()).count(), 8);
     }
 }

@@ -6,6 +6,7 @@
 use super::RestoreMode;
 use super::validate::{IrResources, ModelResources, ValidatedRestore};
 use crate::clap::extensions::cabinet::{CabAssetKind, CabSlotDsp};
+use crate::clap::extensions::state::ConditioningState;
 use crate::clap::plugin::errors::{self, static_plugin_error};
 use crate::clap::plugin::lock::lock_cold;
 pub(crate) use crate::clap::plugin::shared::StagedSwap;
@@ -28,6 +29,28 @@ use local::local_commit;
 
 /// Monotonic generation tag for restore transactions.
 static NEXT_RESTORE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Stores the conditioning flags into their UI-to-RT atomics. Shared by the audio thread
+/// (which applies the package in-block) and the main-thread publication paths; it only
+/// performs relaxed atomic stores and never allocates or locks.
+pub(crate) fn store_conditioning_atomics(
+    ui_to_rt: &crate::clap::plugin::UiToRt,
+    conditioning: ConditioningState,
+) {
+    ui_to_rt
+        .param_dc_blocker
+        .store(u32::from(conditioning.dc_blocker), Ordering::Relaxed);
+    ui_to_rt
+        .param_gate_active
+        .store(u32::from(conditioning.gate_active), Ordering::Relaxed);
+    ui_to_rt
+        .param_gate_profile
+        .store(u32::from(conditioning.gate_profile), Ordering::Relaxed);
+    ui_to_rt.param_output_limit.store(
+        crate::clap::extensions::params::output_limit_to_u8(conditioning.output_limit),
+        Ordering::Relaxed,
+    );
+}
 
 pub(crate) fn next_restore_generation() -> u64 {
     NEXT_RESTORE_GENERATION.fetch_add(1, Ordering::Relaxed) + 1

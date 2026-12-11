@@ -8,13 +8,13 @@ use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::ir_level_policy::IrLevelPolicy;
 use crate::clap::extensions::params::{
     PARAM_ACTIVATION, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
-    PARAM_CALIBRATE_INPUT, PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE, PARAM_GATE_MODE, PARAM_GATE_THRESH,
-    PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN,
-    PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE, PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
-    output_limit_from_u8, output_limit_to_u8,
+    PARAM_CALIBRATE_INPUT, PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE, PARAM_GATE_MODE,
+    PARAM_GATE_PROFILE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN,
+    PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE,
+    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE, output_limit_from_u8, output_limit_to_u8,
 };
 use crate::clap::plugin::{PendingRestartOs, UiToRt};
-use crate::clap::processor::dsp::musical_gate::MusicalNoiseGate;
+use crate::clap::processor::dsp::musical_gate::GateStage;
 use neural_amp_modeler_rs::common::params::RtProcessingParams;
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 use neural_amp_modeler_rs::dsp::adaptive::AdaptiveCompute;
@@ -78,8 +78,9 @@ pub(crate) struct ParamTarget<'p> {
     pub(crate) smoother_cal_in: &'p mut ParamSmoother,
     pub(crate) smoother_cal_out: &'p mut ParamSmoother,
     pub(crate) gate_dirty: &'p mut bool,
+    pub(crate) gate_profile_enabled: &'p mut bool,
     pub(crate) gate_mode: &'p mut GateMode,
-    pub(crate) musical_gate: &'p mut MusicalNoiseGate,
+    pub(crate) musical_gate: &'p mut GateStage,
     pub(crate) mod_input_gain: &'p mut f32,
     pub(crate) mod_output_gain: &'p mut f32,
     pub(crate) mod_gate_thresh: &'p mut f32,
@@ -99,7 +100,7 @@ pub(crate) struct ParamTarget<'p> {
 pub(crate) fn apply_gate_mode_change(
     mode: GateMode,
     gate_mode: &mut GateMode,
-    musical_gate: &mut MusicalNoiseGate,
+    musical_gate: &mut GateStage,
     silence_hyst: &mut neural_amp_modeler_rs::dsp::gate::DynamicHysteresis,
     gate_dirty: &mut bool,
 ) -> bool {
@@ -447,6 +448,25 @@ impl<'p> ParamTarget<'p> {
                     let prev = self
                         .ui_to_rt
                         .param_gate_active
+                        .swap(u32::from(on), Ordering::Relaxed);
+                    if prev != u32::from(on) {
+                        self.ui_to_rt
+                            .gui_param_generation
+                            .fetch_add(1, Ordering::Release);
+                    }
+                }
+                None
+            }
+            PARAM_GATE_PROFILE => {
+                let on = bypass_f32_to_bool(val);
+                if on != *self.gate_profile_enabled {
+                    *self.gate_profile_enabled = on;
+                    *self.gate_dirty = true;
+                }
+                if publish {
+                    let prev = self
+                        .ui_to_rt
+                        .param_gate_profile
                         .swap(u32::from(on), Ordering::Relaxed);
                     if prev != u32::from(on) {
                         self.ui_to_rt

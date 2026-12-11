@@ -114,10 +114,11 @@ impl<'a> NamClapProcessor<'a> {
             self.cab_bypass_xfade = BypassCrossfader::new(self.cab_bypass);
             self.cab_dry_delay.reset();
 
-            // 6. Noise-gate hysteresis FSMs back to the initial Open state
-            //    (unity multiplier, no ramp).
+            // 6. Noise-gate hysteresis FSMs back to initial states:
+            //    silence gate Open (unity multiplier), mono detector Closed
+            //    so dual-mono streams mirror L to R from frame 0.
             self.silence_hyst.reset();
-            self.mono_hyst.reset();
+            self.mono_hyst.reset_closed();
 
             // 7. Adaptive compute FSM back to Full, aborting any in-flight
             //    crossfade; preserves the user mode/override/slimmable config.

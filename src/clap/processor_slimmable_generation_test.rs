@@ -462,6 +462,7 @@ mod tests {
                 crate::clap::extensions::calibration::CalibrationConfig::new_project_default(),
             gate_mode: Default::default(),
             cab_bypass: false,
+            conditioning: None,
         }
     }
 

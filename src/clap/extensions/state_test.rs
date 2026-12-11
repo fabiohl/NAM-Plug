@@ -49,6 +49,7 @@ fn test_v1_round_trip() {
         dc_blocker: false,
         gate_active: false,
         output_limit: Default::default(),
+        gate_profile: false,
     };
     let json = serde_json::to_vec(&envelope).unwrap();
 
@@ -76,6 +77,7 @@ fn test_v1_save_format() {
         dc_blocker: false,
         gate_active: false,
         output_limit: Default::default(),
+        gate_profile: false,
     };
     let json = serde_json::to_vec(&envelope).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
@@ -122,6 +124,7 @@ fn test_v1_round_trip_with_search_fields() {
         dc_blocker: true,
         gate_active: false,
         output_limit: Default::default(),
+        gate_profile: false,
     };
     let json = serde_json::to_vec(&envelope).unwrap();
 
@@ -148,6 +151,7 @@ fn test_v1_search_fields_serialization_format() {
         dc_blocker: true,
         gate_active: false,
         output_limit: Default::default(),
+        gate_profile: false,
     };
     let json = serde_json::to_vec(&envelope).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
@@ -172,6 +176,7 @@ fn test_v1_round_trip_with_ir_path() {
         dc_blocker: true,
         gate_active: false,
         output_limit: Default::default(),
+        gate_profile: false,
     };
     let json = serde_json::to_vec(&envelope).unwrap();
 
@@ -197,6 +202,7 @@ fn test_v1_ir_path_serialization_format() {
         dc_blocker: true,
         gate_active: false,
         output_limit: Default::default(),
+        gate_profile: false,
     };
     let json = serde_json::to_vec(&envelope).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
@@ -282,7 +288,7 @@ fn test_v2_calibration_rejects_out_of_range_level() {
 }
 
 #[test]
-fn v3_defaults_are_scientific_and_legacy_versions_are_unchanged() {
+fn current_defaults_are_scientific_and_legacy_versions_are_unchanged() {
     use neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy;
 
     // A fresh v3 save carries the new defaults.
@@ -297,10 +303,11 @@ fn v3_defaults_are_scientific_and_legacy_versions_are_unchanged() {
     )
     .unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(parsed["version"], 3);
+    assert_eq!(parsed["version"], 4);
     assert_eq!(parsed["dc_blocker"], true);
     assert_eq!(parsed["gate_active"], false);
     assert_eq!(parsed["output_limit"], "Off");
+    assert_eq!(parsed["gate_profile"], false);
     let (_, policy, _, gate, _, _, conditioning) = load_state_with_full_metadata(&bytes).unwrap();
     assert_eq!(
         policy,
@@ -310,6 +317,7 @@ fn v3_defaults_are_scientific_and_legacy_versions_are_unchanged() {
     assert!(conditioning.dc_blocker);
     assert!(!conditioning.gate_active);
     assert_eq!(conditioning.output_limit, OutputLimitPolicy::Off);
+    assert!(!conditioning.gate_profile);
 
     // v2 keeps the historical sound: peak normalization, silence gate, no DC
     // blocker and no output limiting, even when the raw fields are absent.
@@ -348,4 +356,35 @@ fn legacy_gain_outside_unified_range_is_soft_clamped() {
         params.output_gain_db,
         crate::clap::extensions::params::OUTPUT_GAIN_MIN_DB
     );
+}
+
+#[test]
+fn gate_profile_round_trips_and_defaults_false_for_v3_payloads() {
+    let params = ProcessingParams::default();
+    let conditioning = ConditioningState {
+        gate_profile: true,
+        ..ConditioningState::default()
+    };
+    let bytes = serialize_envelope_v3_with_cab(
+        &params,
+        crate::clap::extensions::ir_level_policy::IrLevelPolicy::LoudnessNormalized,
+        crate::clap::extensions::calibration::CalibrationConfig::new_project_default(),
+        crate::clap::extensions::gate_mode::GateMode::Musical,
+        false,
+        None,
+        conditioning,
+    )
+    .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(parsed["version"], 4);
+    assert_eq!(parsed["gate_profile"], true);
+    let (_, _, _, _, _, _, restored) = load_state_with_full_metadata(&bytes).unwrap();
+    assert!(restored.gate_profile);
+
+    let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    legacy["version"] = serde_json::json!(3);
+    legacy.as_object_mut().unwrap().remove("gate_profile");
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    let (_, _, _, _, _, _, restored_v3) = load_state_with_full_metadata(&legacy_bytes).unwrap();
+    assert!(!restored_v3.gate_profile);
 }

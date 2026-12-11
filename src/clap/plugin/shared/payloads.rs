@@ -7,6 +7,7 @@
 use crate::clap::extensions::cabinet::{CabAssetKind, CabSlotDsp, CabUiMeta};
 use crate::clap::extensions::calibration::{CalibrationConfig, ModelCalibrationMeta};
 use crate::clap::extensions::gate_mode::GateMode;
+use crate::clap::extensions::state::ConditioningState;
 use neural_amp_modeler_rs::common::diagnostics::ModelInfo;
 use neural_amp_modeler_rs::common::params::{ProcessingParams, RtProcessingParams};
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
@@ -348,6 +349,9 @@ pub struct RestoreTxn {
     pub gate_mode: GateMode,
     /// Independent cabinet bypass state restored atomically with the preset/project state.
     pub cab_bypass: bool,
+    /// Conditioning flags (DC blocker, Gate Active, Output Limit, gate profile) applied by the
+    /// audio thread in the same block as the package. `None` leaves them untouched.
+    pub(crate) conditioning: Option<ConditioningState>,
 }
 
 /// Model publication data retained until the restore transaction is acked.
@@ -403,6 +407,11 @@ pub struct RestorePublish {
     pub cab_nam_raw_bytes: Option<(CabAssetKind, Vec<u8>)>,
     /// Disambiguated cabinet UI metadata.
     pub cab_ui_meta: Option<CabUiMeta>,
+    /// Generation of the transaction these payloads belong to. Conditioning atomics are
+    /// skipped at publication when the audio thread already applied this generation.
+    pub generation: u64,
+    /// Conditioning flags restored with this transaction.
+    pub(crate) conditioning: ConditioningState,
 }
 
 /// A staged restore awaiting atomic delivery and ack-gated publication.

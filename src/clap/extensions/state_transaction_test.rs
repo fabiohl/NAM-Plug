@@ -41,6 +41,7 @@ fn make_validated(params: ProcessingParams) -> ValidatedRestore {
         calibration: Default::default(),
         gate_mode: Default::default(),
         cab_bypass: false,
+        conditioning: Default::default(),
     }
 }
 

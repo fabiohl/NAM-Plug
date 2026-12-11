@@ -27,6 +27,7 @@ pub(crate) fn build_restore_package(
         calibration,
         gate_mode,
         cab_bypass,
+        conditioning,
     } = validated;
 
     // Effective params: Full replaces everything; ForPreset only the
@@ -176,6 +177,7 @@ pub(crate) fn build_restore_package(
         },
     };
 
+    let generation = next_restore_generation();
     let publish = RestorePublish {
         mode_full: matches!(mode, RestoreMode::Full),
         params: effective_params.clone(),
@@ -195,16 +197,19 @@ pub(crate) fn build_restore_package(
         cab_kind: cab_kind_pub,
         cab_nam_raw_bytes: cab_nam_raw_pub,
         cab_ui_meta: cab_ui_meta_pub,
+        generation,
+        conditioning,
     };
 
     let txn = RestoreTxn {
-        generation: next_restore_generation(),
+        generation,
         model: model_component,
         ir: ir_component,
         params: RtProcessingParams::from_processing_params(&effective_params),
         calibration,
         gate_mode,
         cab_bypass,
+        conditioning: Some(conditioning),
     };
 
     Ok((publish, txn))

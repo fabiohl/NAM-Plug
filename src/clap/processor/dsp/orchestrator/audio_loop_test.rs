@@ -555,3 +555,98 @@ fn test_f10_copy_output_fused_candidates_equivalence() {
         "sum_sq max_rel_diff {max_rel_diff:e} exceeded threshold 1e-5"
     );
 }
+
+fn f32_with_bit_offset(x: f32, delta: i64) -> f32 {
+    f32::from_bits((i64::from(x.to_bits()) + delta) as u32)
+}
+
+#[test]
+fn test_ramp_input_clip_boundary_matrix_is_strictly_greater_than_one() {
+    // Measured: on the ramp path the gain is the f32 cast of the smoother tick, and the
+    // clip decision is `|s * g| > 1.0` on the f32 product. Each case uses a fresh one-sample
+    // block and a fresh latch so no state leaks between boundary samples.
+    let mut base = ParamSmoother::new(1.5, 48000.0, 20.0);
+    base.set_target(1.0);
+
+    for k in 0..3usize {
+        let mut probe = base;
+        for _ in 0..k {
+            probe.tick();
+        }
+        assert!(
+            !probe.is_settled(),
+            "step {k} must stay on the ramp (slow) path"
+        );
+        let g = {
+            let mut next = probe;
+            next.tick()
+        };
+
+        let s0 = 1.0f32 / g;
+        let exact = (-8i64..=8)
+            .map(|d| f32_with_bit_offset(s0, d))
+            .find(|&s| s * g == 1.0)
+            .unwrap_or_else(|| panic!("no f32 sample yields s * g == 1.0 for g={g}"));
+        let above = f32_with_bit_offset(exact, 1);
+        let below = f32_with_bit_offset(exact, -1);
+        assert!(above * g > 1.0, "next f32 above must exceed 1.0 at g={g}");
+        assert!(
+            below * g < 1.0,
+            "next f32 below must stay under 1.0 at g={g}"
+        );
+
+        for (label, sample, expect_clip) in [
+            ("exactly 1.0 product", exact, false),
+            ("next f32 above", above, true),
+            ("next f32 below", below, false),
+        ] {
+            for sign in [1.0f32, -1.0] {
+                let mut state = probe;
+                let mut buf_l = [sign * sample];
+                let mut buf_r = [sign * sample];
+                let mut clipped = false;
+                apply_iir_gain_ramp_sub_block(
+                    &mut state,
+                    &mut buf_l,
+                    &mut buf_r,
+                    0,
+                    1,
+                    true,
+                    &mut clipped,
+                    true,
+                );
+                assert_eq!(
+                    clipped, expect_clip,
+                    "mono ramp step {k}, {label}, sign {sign}: sample {sample}, gain {g}"
+                );
+                assert_eq!(buf_l[0], sign * sample * g, "ramp product must match s * g");
+            }
+        }
+
+        #[cfg(feature = "dual-mono")]
+        for (label, sample, expect_clip) in [
+            ("exactly 1.0 product", exact, false),
+            ("next f32 above", above, true),
+            ("next f32 below", below, false),
+        ] {
+            let mut state = probe;
+            let mut buf_l = [0.0f32];
+            let mut buf_r = [sample];
+            let mut clipped = false;
+            apply_iir_gain_ramp_sub_block(
+                &mut state,
+                &mut buf_l,
+                &mut buf_r,
+                0,
+                1,
+                true,
+                &mut clipped,
+                false,
+            );
+            assert_eq!(
+                clipped, expect_clip,
+                "stereo ramp step {k}, right-only {label}: sample {sample}, gain {g}"
+            );
+        }
+    }
+}

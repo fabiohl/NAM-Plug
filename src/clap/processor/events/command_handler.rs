@@ -9,11 +9,12 @@ use crate::clap::extensions::calibration::{
 };
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::params::bypass_bool_to_u32;
+use crate::clap::extensions::state_transaction::commit::store_conditioning_atomics;
 use crate::clap::plugin::retired_box::{RetiredBox, RetiredBoxSink};
 use crate::clap::plugin::shared::{LoadModelPayload, RestoreTxn};
 use crate::clap::plugin::{ClapParamPayload, NamClapShared, StructuralKind};
 use crate::clap::processor::dsp::dry_delay::DryDelayLine;
-use crate::clap::processor::dsp::musical_gate::MusicalNoiseGate;
+use crate::clap::processor::dsp::musical_gate::GateStage;
 use crate::clap::processor::dsp::orchestrator::worker::apply_gate_mode_change;
 use crate::clap::processor::state::BypassCrossfader;
 use clack_extensions::tail::HostTail;
@@ -66,7 +67,7 @@ pub(crate) struct ClapCommandSwapHandler<'p, 'a> {
     pub(in crate::clap::processor) mod_output_gain: &'p mut f32,
     pub(in crate::clap::processor) gate_dirty: &'p mut bool,
     pub(in crate::clap::processor) gate_mode: &'p mut GateMode,
-    pub(in crate::clap::processor) musical_gate: &'p mut MusicalNoiseGate,
+    pub(in crate::clap::processor) musical_gate: &'p mut GateStage,
     pub(in crate::clap::processor) silence_hyst:
         &'p mut neural_amp_modeler_rs::dsp::gate::DynamicHysteresis,
     pub(in crate::clap::processor) prewarm_pending: &'p mut bool,
@@ -487,6 +488,9 @@ impl ClapCommandSwapHandler<'_, '_> {
             .param_cab_bypass
             .store(bypass_bool_to_u32(txn.cab_bypass), Ordering::Relaxed);
         self.apply_params_from_spsc(txn.params);
+        if let Some(conditioning) = txn.conditioning {
+            store_conditioning_atomics(&self.shared.ui_to_rt, conditioning);
+        }
         self.shared
             .cold
             .last_applied_generation
