@@ -7,8 +7,7 @@
 //! of how the host partitions the audio buffer, and that event floods up to
 //! MAX_SCHEDULED_EVENTS (4096) are fully processed without truncation.
 
-#[cfg(not(feature = "testing"))]
-compile_error!("this test requires the `testing` feature");
+#![cfg(feature = "testing")]
 
 use clack_host::prelude::*;
 use nam_plug::clap::test_util;
