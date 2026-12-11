@@ -186,6 +186,8 @@ impl<'a> NamClapProcessor<'a> {
     /// Idempotent and allocation-free: `stop_processing()` re-arms the latch so a
     /// host that migrates the audio thread re-runs this setup on the new thread
     /// before any further block is processed. `reset()` never re-arms it.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn apply_rt_thread_setup(&mut self) {
         self.rt_thread_setup_done = true;
         self.shared
@@ -353,6 +355,7 @@ impl<'a> PluginAudioProcessor<'a, NamClapShared, NamClapMainThread<'a>> for NamC
             // cheap defensive path for hosts that skip it — the full setup
             // still runs here exactly once per start, never per block.
             if !self.rt_thread_setup_done {
+                core::hint::cold_path();
                 self.apply_rt_thread_setup();
             }
 
@@ -404,6 +407,7 @@ impl<'a> PluginAudioProcessor<'a, NamClapShared, NamClapMainThread<'a>> for NamC
         match result {
             Ok(r) => r,
             Err(err) => {
+                core::hint::cold_path();
                 // Processor poisoning containment: Latch poisoned state and signal to main thread via atomic status flag.
                 self.latch_poisoned();
                 silence_audio_ports(&mut audio);

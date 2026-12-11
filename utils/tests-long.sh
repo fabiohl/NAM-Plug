@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # tests-long.sh — suíte longa de auditoria, certificação e provas de artefato. Classe B.
 # Uso: utils/tests-long.sh [--strict] [--only <fase>[,<fase>]] [--artifact] [-h|--help]
-# Orçamento: 530         # +15: seleção de referência delegada a nam_perf_guard select-reference
+# Orçamento: 545         # +15: cobertura integral heap-audit em --lib e testes de integração
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -o pipefail
 
@@ -425,8 +425,11 @@ fi
 # run_feature_test <prefix> <label> <rc_var> <timeout_s> <cargo args...>
 run_feature_test() {
     local prefix=$1 label=$2 rc_var=$3 to=$4; shift 4
-    local tname="$2" sublog rc=0
-    [ "$1" = "--test" ] && tname="$2-$3"
+    local tname="${2:-${1#--}}" sublog rc=0
+    case "$1" in
+        --test) case "${3:-}" in ""|--*) tname="$2" ;; *) tname="$2-$3" ;; esac ;;
+        --lib) case "${2:-}" in ""|--*) tname="lib" ;; esac ;;
+    esac
     sublog="$LOG_DIR/long-${prefix}-${tname##*::}.log"
     LAST_SUBLOG="$sublog"
     echo "--- Running ${label}: $* ---" >> "$plog"
@@ -439,6 +442,7 @@ run_feature_test() {
     fi
     return 0
 }
+sub_passed() { awk '/^test result:/ { for (i=1; i<=NF; i++) if ($i == "passed;") s += $(i-1) } END { print s + 0 }' "$1"; }
 # ── Fase heap-audit (determinística; hospedada) ──────────────────────────────
 if should_run "heap-audit"; then
     t_start=$SECONDS; phase "heap-audit"
@@ -447,20 +451,29 @@ if should_run "heap-audit"; then
     heap_rc=0; heap_cases=0; heap_gaps=""; heap_to=${NAM_PHASE_TIMEOUT_S:-500}
     run_heap_test() { run_feature_test heap "heap/RT test" heap_rc "$heap_to" "$@"; }
 
+    if run_heap_test --lib --no-fail-fast -- --nocapture; then heap_cases=$((heap_cases + $(sub_passed "$LAST_SUBLOG"))); fi
     if run_heap_test --lib test_gc_stress_1000_swaps -- --ignored; then heap_cases=$((heap_cases + 1)); fi
     if run_heap_test --lib test_gc_drain_on_destroy_no_leak -- --ignored; then heap_cases=$((heap_cases + 1)); fi
     if run_heap_test --lib test_teardown_drains_rt_parking_lot_off_rt -- --ignored; then heap_cases=$((heap_cases + 1)); fi
-    if run_heap_test --test clap test_multi_instance_rt_priority -- --ignored --test-threads=1; then heap_cases=$((heap_cases + 1)); fi
-    if run_heap_test --test cabinet_slot_and_bypass_test t08_3_cab_bypass_constant_latency_phase_crossfade_and_heap_audit; then heap_cases=$((heap_cases + 1)); fi
+    if run_heap_test --lib test_corrupted_states_10000_heap_stable -- --ignored --test-threads=1; then heap_cases=$((heap_cases + 1)); fi
+    if run_heap_test --test cabinet_slot_and_bypass_test --no-fail-fast -- --nocapture; then heap_cases=$((heap_cases + $(sub_passed "$LAST_SUBLOG"))); fi
+    if run_heap_test --test clap_quiescence_test --no-fail-fast -- --nocapture; then heap_cases=$((heap_cases + $(sub_passed "$LAST_SUBLOG"))); fi
+    if run_heap_test --test musical_gate_parity_test --no-fail-fast -- --nocapture; then heap_cases=$((heap_cases + $(sub_passed "$LAST_SUBLOG"))); fi
+    if timeout --kill-after=30 "$heap_to" cargo build --locked --features testing,heap-audit --profile release-nolto --lib >> "$plog" 2>&1; then
+        _prev_clap_so="${CLAP_PLUGIN_UNDER_TEST-__UNSET__}"
+        export CLAP_PLUGIN_UNDER_TEST="$CARGO_TARGET_DIR/release-nolto/libnam_plug.so"
+        if run_heap_test --test clap --no-fail-fast -- --nocapture; then heap_cases=$((heap_cases + $(sub_passed "$LAST_SUBLOG"))); fi
+        if run_heap_test --test clap test_multi_instance_rt_priority -- --ignored --test-threads=1; then heap_cases=$((heap_cases + 1)); fi
+        if [ "$_prev_clap_so" = "__UNSET__" ]; then unset CLAP_PLUGIN_UNDER_TEST; else export CLAP_PLUGIN_UNDER_TEST="$_prev_clap_so"; fi
+    else
+        heap_rc=1
+    fi
     if run_heap_test --test heap_audit prop_gc_swap_idempotence -- --ignored --nocapture; then
         heap_cases=$((heap_cases + 1))
         heap_n=$(heap_proptest_cases "$LAST_SUBLOG")
         if [ -n "$heap_n" ]; then heap_cases=$((heap_cases + heap_n));
         else gap "heap:proptest_cases_unreported"; heap_gaps="heap:proptest_cases_unreported"; fi
     fi
-    if run_heap_test --lib test_corrupted_states_10000_heap_stable -- --ignored --test-threads=1; then heap_cases=$((heap_cases + 1)); fi
-    if run_heap_test --test musical_gate_parity_test t05_musical_gate_rt_zero_alloc_proof; then heap_cases=$((heap_cases + 1)); fi
-    if run_heap_test --lib test_swap_handler_drain_zero_alloc; then heap_cases=$((heap_cases + 1)); fi
 
     close_phase "phase5" "heap-audit" "$heap_rc" "$plog" $(( (SECONDS - t_start) * 1000 )) "$heap_cases" false "$heap_gaps"
 else

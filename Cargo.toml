@@ -125,6 +125,11 @@ name = "plug_long_receipt"
 path = "src/bin/plug_long_receipt.rs"
 required-features = ["testing"]
 
+[[test]]
+name = "clap_e2_proptest"
+path = "tests/clap_e2_proptest.rs"
+required-features = ["testing"]
+
 [features]
 default = ["dual-mono"]
 testing = ["NeuralAmpModeler-rs/testing", "dep:clack-host", "clack-extensions/clack-host"]

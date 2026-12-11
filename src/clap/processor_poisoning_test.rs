@@ -75,6 +75,34 @@ fn process_block(
     )
 }
 
+fn process_block_prealloc(
+    started: &mut StartedPluginAudioProcessor<crate::clap::host_harness::CompleteHost>,
+    bufs: &mut crate::clap::test_util::StereoTestBuffers,
+) -> Result<ProcessStatus, PluginInstanceError> {
+    let mut input_channels = [bufs.in_l.as_mut_slice(), bufs.in_r.as_mut_slice()];
+    let input_audio = bufs.input_ports.with_input_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_input_only(
+            input_channels.iter_mut().map(InputChannel::constant),
+        ),
+    }]);
+    let output_channels = [bufs.out_l.as_mut_slice(), bufs.out_r.as_mut_slice()];
+    let mut output_audio = bufs.output_ports.with_output_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_output_only(output_channels.into_iter()),
+    }]);
+    let mut out_ev = OutputEvents::from_buffer(&mut bufs.output_events_buffer);
+
+    started.process(
+        &input_audio,
+        &mut output_audio,
+        &InputEvents::empty(),
+        &mut out_ev,
+        None,
+        None,
+    )
+}
+
 pub(crate) fn ensure_isolated_crash_dir() {
     if std::env::var_os("NAM_CRASH_DIR").is_none() {
         let temp_dir = std::env::temp_dir().join("nam_plug_test_crashes");
@@ -164,10 +192,9 @@ fn test_process_panic_poisons_processor_silences_audio_and_limits_panics() {
             .check_flag(RT_STATUS_PROCESSOR_POISONED)
     );
 
-    let mut in_l = vec![0.7f32; BLOCK];
-    let mut in_r = vec![0.7f32; BLOCK];
-    let mut out_l = vec![999.0f32; BLOCK];
-    let mut out_r = vec![999.0f32; BLOCK];
+    let mut bufs = crate::clap::test_util::StereoTestBuffers::new(BLOCK, 0.7f32, 0.7f32);
+    bufs.out_l.fill(999.0f32);
+    bufs.out_r.fill(999.0f32);
 
     // Inject panic on next process callback
     shared
@@ -176,7 +203,7 @@ fn test_process_panic_poisons_processor_silences_audio_and_limits_panics() {
         .store(true, Ordering::Relaxed);
 
     // 1. First process call encounters injected panic.
-    let first_res = process_block(&mut started, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+    let first_res = process_block_prealloc(&mut started, &mut bufs);
 
     // Verify:
     // - Err(PluginInstanceError::ProcessingFailed) returned on panic
@@ -190,10 +217,10 @@ fn test_process_panic_poisons_processor_silences_audio_and_limits_panics() {
     }
 
     // - Audio output ports silenced (all zeros) immediately
-    for (i, &s) in out_l.iter().enumerate() {
+    for (i, &s) in bufs.out_l.iter().enumerate() {
         assert_eq!(s, 0.0, "out_l[{i}] must be silenced to 0.0 on panic");
     }
-    for (i, &s) in out_r.iter().enumerate() {
+    for (i, &s) in bufs.out_r.iter().enumerate() {
         assert_eq!(s, 0.0, "out_r[{i}] must be silenced to 0.0 on panic");
     }
 
@@ -209,23 +236,23 @@ fn test_process_panic_poisons_processor_silences_audio_and_limits_panics() {
     // 2. Subsequent process calls: Fast O(1) containment path
     // They must succeed with Ok(ProcessStatus::Continue), silence output, and trigger zero panics.
     for block_idx in 0..10 {
-        out_l.fill(123.45);
-        out_r.fill(123.45);
+        bufs.out_l.fill(123.45);
+        bufs.out_r.fill(123.45);
 
-        let res = process_block(&mut started, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+        let res = process_block_prealloc(&mut started, &mut bufs);
         assert!(
             res.is_ok(),
             "Block {block_idx} after poisoning must return Ok(ProcessStatus::Continue)"
         );
         assert_eq!(res.unwrap(), ProcessStatus::Continue);
 
-        for (i, &s) in out_l.iter().enumerate() {
+        for (i, &s) in bufs.out_l.iter().enumerate() {
             assert_eq!(
                 s, 0.0,
                 "out_l[{i}] in block {block_idx} must remain silence"
             );
         }
-        for (i, &s) in out_r.iter().enumerate() {
+        for (i, &s) in bufs.out_r.iter().enumerate() {
             assert_eq!(
                 s, 0.0,
                 "out_r[{i}] in block {block_idx} must remain silence"
@@ -235,7 +262,7 @@ fn test_process_panic_poisons_processor_silences_audio_and_limits_panics() {
 
     // 3. Zero-alloc check in poisoned state
     assert_zero_alloc("poisoned process() block", || {
-        let _ = process_block(&mut started, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+        let _ = process_block_prealloc(&mut started, &mut bufs);
     });
 
     // 4. Off-RT main thread detects poisoning in housekeeping and requests restart
@@ -270,10 +297,9 @@ fn test_process_panic_poisons_processor_silences_audio_and_limits_panics() {
     main_thread.housekeeping();
 
     // Clean processing resumes normally
-    out_l.fill(0.0);
-    out_r.fill(0.0);
-    let post_restart_res =
-        process_block(&mut restarted, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+    bufs.out_l.fill(0.0);
+    bufs.out_r.fill(0.0);
+    let post_restart_res = process_block_prealloc(&mut restarted, &mut bufs);
     assert!(
         post_restart_res.is_ok(),
         "Processing after clean restart must succeed"
@@ -497,12 +523,11 @@ fn test_poisoning_triggers_single_request_callback_and_restart_without_timer_sup
         .cold
         .test_panic_injection
         .store(true, Ordering::Relaxed);
-    let mut in_l = vec![0.5f32; BLOCK];
-    let mut in_r = vec![0.5f32; BLOCK];
-    let mut out_l = vec![1.0f32; BLOCK];
-    let mut out_r = vec![1.0f32; BLOCK];
+    let mut bufs = crate::clap::test_util::StereoTestBuffers::new(BLOCK, 0.5f32, 0.5f32);
+    bufs.out_l.fill(1.0f32);
+    bufs.out_r.fill(1.0f32);
 
-    let panic_res = process_block(&mut started, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+    let panic_res = process_block_prealloc(&mut started, &mut bufs);
     assert!(
         panic_res.is_err(),
         "First block must catch injected panic and return Err"
@@ -533,14 +558,14 @@ fn test_poisoning_triggers_single_request_callback_and_restart_without_timer_sup
 
     // 3. Subsequent blocks while poisoned: zero-alloc containment, silence policy,
     // and MUST NOT call request_callback() again.
-    out_l.fill(1.0);
-    out_r.fill(1.0);
+    bufs.out_l.fill(1.0);
+    bufs.out_r.fill(1.0);
     assert_zero_alloc("poisoned containment block", || {
-        let res = process_block(&mut started, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
+        let res = process_block_prealloc(&mut started, &mut bufs);
         assert_eq!(res.unwrap(), ProcessStatus::Continue);
     });
 
-    for &s in out_l.iter().chain(out_r.iter()) {
+    for &s in bufs.out_l.iter().chain(bufs.out_r.iter()) {
         assert_eq!(s, 0.0, "Subsequent block must be silenced");
     }
 
