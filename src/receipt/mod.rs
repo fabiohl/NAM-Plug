@@ -5,6 +5,7 @@
 
 pub mod ab_opt;
 pub mod build;
+pub mod clap_validator;
 pub mod long_artifact;
 pub mod release;
 

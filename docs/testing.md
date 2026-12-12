@@ -135,7 +135,7 @@ The matrix evaluates three topologies (`wavenet_a1_standard.nam`, `a2_example.na
 Additional artifact gates verified in the `artifact` phase (`phase3`):
 
 - **Oversampling and CabSim parity:** see [§3.2.2](#322-artifact-level-oversampling-and-cabsim-parity).
-- **External `clap-validator`:** version pinned in [`variables.env`](../variables.env) (`CLAP_VALIDATOR_VERSION`, currently `0.4.1`); the only expected skips are the `clap.note-ports` (4) and 64-bit float audio (2) tests, because the plugin processes `f32` audio and does not implement `note-ports` (see [§5.4.4](#544-external-clap-validator-skips)).
+- **External `clap-validator`:** version pinned in [`variables.env`](../variables.env) (`CLAP_VALIDATOR_VERSION`, currently `0.4.1`); the only expected skips are the 6 allowlisted cases of `CLAP_VALIDATOR_SKIP_ALLOWLIST` (`src/receipt/clap_validator.rs`): 64-bit float audio (2), `note-ports` (3) and `configurable-audio-ports` (1), because the plugin processes `f32` audio and implements neither extension (see [§5.4.4](#544-external-clap-validator-skips)).
 
 All configurations pass the uniform gate `ESR < 1e-8, SNR > 80 dB`. The definitive certified artifact hash is recorded in `target/dist/release-receipt.json`.
 
@@ -517,7 +517,15 @@ The receipt mirrors both fields under `performance_certification`, and the pipel
 
 #### 5.4.4 External `clap-validator` Skips
 
-Gate 2 runs `clap-validator validate` during the `artifact` phase (`phase3`) and writes its full output (including skipped test IDs and reasons) to `target/logs/long-artifact.log`. Intentional skips are explicit evidence, not silence: `clap-validator 0.4.1` executes 44 tests (`38 passed, 0 failed, 0 warnings, 6 skipped`), reporting 4 `note-ports` skips (extension not implemented) and 2 64-bit float audio skips (`f32`-only plugin). A green run with skips is never presented as a zero-skip run.
+Gate 2 runs `clap-validator validate --json` during the `artifact` phase (`phase3`). The JSON report is stored in `target/logs/long-artifact-clap-validator.json` and judged by `plug_long_receipt validate-clap-validator --path <report>` (typed parse, fail-closed), whose verdict line is appended to `target/logs/long-artifact.log`.
+
+Policy (`src/receipt/clap_validator.rs`):
+
+- `failed`, `crashed` or `warning` case ⇒ rejected (`warnings == 0`, `failed == 0`);
+- `skipped` case only when its test ID is in `CLAP_VALIDATOR_SKIP_ALLOWLIST`; any other skip ⇒ rejected;
+- malformed JSON, a case without exactly one test reference, or an empty report ⇒ rejected (nothing is proven, so nothing passes).
+
+Intentional skips are explicit evidence, not silence. The reference artifact with `clap-validator 0.4.1` executes 44 tests (`38 passed, 0 failed, 0 warnings, 6 skipped`): 2 64-bit float audio skips (`process-audio-double-out-of-place`, `process-audio-double-in-place`), 3 `note-ports` skips (`process-note-out-of-place-basic`, `process-note-inconsistent`, `process-note-wildcard`) and 1 `configurable-audio-ports` skip (`layout-configurable-audio-ports`). A green run with skips is never presented as a zero-skip run.
 
 #### 5.4.5 Long-Audit Artifact Exercise Coverage
 

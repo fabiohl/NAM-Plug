@@ -23,6 +23,8 @@
 //!   CLAP artifact (`match`/`mismatch`/`absent`/`incomplete`).
 //! - `artifact-status`: reconcile a receipt's declared hash against the hash
 //!   recorded by the build receipt (no file re-hashing).
+//! - `validate-clap-validator`: fail-closed verdict over `clap-validator validate
+//!   --json` output (zero failures, zero warnings, skips limited to the allowlist).
 //!
 //! Exit codes: 0 success; 1 I/O or verification error; 2 usage error.
 //! `verify-artifact` additionally exits 3 when the receipt declares no artifact
@@ -42,6 +44,7 @@ use nam_plug::receipt::build::{
     compare_codegen, extract_engine_provenance, hash_file, parse_pgo_workload_receipt,
     resolve_engine_identity, validate_ab_opt_ceremony_receipt, validate_pgo_workload,
 };
+use nam_plug::receipt::clap_validator::validate_clap_validator_json;
 use nam_plug::receipt::long_artifact::{
     ARTIFACT_EXERCISED_KEY, ARTIFACT_PATH_KEY, ARTIFACT_SHA256_KEY, ArtifactConsistency,
     declared_artifact, verify_receipt_artifact, verify_receipt_declared_sha,
@@ -68,6 +71,7 @@ fn main() {
         "validate" => cmd_validate(&args[1..]),
         "verify-artifact" => cmd_verify_artifact(&args[1..]),
         "artifact-status" => cmd_artifact_status(&args[1..]),
+        "validate-clap-validator" => cmd_validate_clap_validator(&args[1..]),
         "build-receipt" => cmd_build_receipt(&args[1..]),
         "build-status" => cmd_build_status(&args[1..]),
         "smoke-load" => cmd_smoke_load(&args[1..]),
@@ -101,6 +105,7 @@ fn print_help() {
     println!("  plug_long_receipt validate [--out <file>] [--strict]");
     println!("  plug_long_receipt verify-artifact --out <file> --artifact <path>");
     println!("  plug_long_receipt artifact-status --out <file> --expected-sha256 <hex>");
+    println!("  plug_long_receipt validate-clap-validator --path <report.json>");
     println!("  plug_long_receipt build-receipt [--out <file>] [--artifact <path>] [options...]");
     println!("  plug_long_receipt build-status --receipt <file> [--run-id <id>]");
     println!("  plug_long_receipt pgo-check --receipt <file> [--log <file>]");
@@ -460,6 +465,37 @@ fn cmd_artifact_status(args: &[String]) {
         ArtifactConsistency::Mismatch { .. } => exit(1),
         ArtifactConsistency::Absent { .. } => exit(3),
         ArtifactConsistency::Incomplete { .. } => exit(4),
+    }
+}
+
+fn cmd_validate_clap_validator(args: &[String]) {
+    let flags = match parse_flags(args) {
+        Ok(f) => f,
+        Err(e) => die_usage("validate-clap-validator", &e),
+    };
+    let path = match required(&flags, "path") {
+        Ok(v) => v.clone(),
+        Err(e) => die_usage("validate-clap-validator", &e),
+    };
+    let json = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("CLAP_VALIDATOR: FAIL cannot read {path}: {e}");
+            exit(1);
+        }
+    };
+    match validate_clap_validator_json(&json) {
+        Ok(summary) => {
+            println!(
+                "CLAP_VALIDATOR: PASS total={} passed={} allowed_skips={} failed=0 warnings=0 log={path}",
+                summary.total, summary.passed, summary.allowed_skips
+            );
+            exit(0);
+        }
+        Err(e) => {
+            eprintln!("CLAP_VALIDATOR: FAIL {e} log={path}");
+            exit(1);
+        }
     }
 }
 

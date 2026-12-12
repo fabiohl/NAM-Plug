@@ -147,7 +147,7 @@ crate-type = ["cdylib", "rlib"]
 strip = true
 lto = "thin"
 opt-level = 3
-codegen-units = 16
+codegen-units = 1
 panic = "unwind"
 
 # Criterion builds (`cargo bench`, `cargo bench --no-run`) inherit the release
@@ -160,7 +160,7 @@ panic = "unwind"
 # `--check` as a regression signal.
 [profile.bench]
 lto = "thin"
-codegen-units = 16
+codegen-units = 1
 
 [profile.dist]
 inherits = "release"

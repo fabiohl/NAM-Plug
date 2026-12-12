@@ -315,9 +315,9 @@ if should_run "artifact"; then
                 for m in wavenet_a1_standard.nam a2_example.nam lstm.nam; do
                     [ -f "tests/fixtures/models/$m" ] && cp -f "tests/fixtures/models/$m" "$cv_home/.nam/models/"
                 done
-                if ! HOME="$cv_home" timeout --kill-after=30 "$art_to" clap-validator validate "$plugin_under_test" 2>&1 | tee -a "$plog"; then
-                    art_rc=1
-                fi
+                cv_json="$LOG_DIR/long-artifact-clap-validator.json"
+                HOME="$cv_home" timeout --kill-after=30 "$art_to" clap-validator validate --json "$plugin_under_test" > "$cv_json" 2>> "$plog" || art_rc=1
+                "$PLUG_LONG_RECEIPT_BIN" validate-clap-validator --path "$cv_json" >> "$plog" 2>&1 || art_rc=1
                 rm -rf "$cv_home"
             else
                 gap "artifact:clap_validator_missing"; art_gaps="${art_gaps:+$art_gaps,}artifact:clap_validator_missing"
