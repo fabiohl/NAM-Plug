@@ -19,7 +19,7 @@ categories = ["multimedia::audio", "multimedia"]
 autobins = false
 
 [dependencies]
-NeuralAmpModeler-rs = { version = "4.0.0", default-features = false }
+NeuralAmpModeler-rs = { version = "4.1.0", default-features = false }
 clack-common = "0.2"
 clack-plugin = "0.2"
 clack-extensions = { version = "0.2", features = [
@@ -74,7 +74,7 @@ clap-sys = "0.5"
 slint-build = "1.19"
 
 [dev-dependencies]
-NeuralAmpModeler-rs = { version = "4.0.0", default-features = false, features = ["testing"] }
+NeuralAmpModeler-rs = { version = "4.1.0", default-features = false, features = ["testing"] }
 nam-plug = { path = ".", default-features = false, features = ["testing"] }
 clack-host = { version = "0.2", features = ["clack-plugin"] }
 clap-sys = "0.5"

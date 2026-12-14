@@ -611,3 +611,85 @@ fn test_poisoning_triggers_single_request_callback_and_restart_without_timer_sup
     );
     instance.deactivate(stopped_proc);
 }
+
+fn count_injected_panic_reports(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|iter| {
+            iter.filter_map(|e| e.ok())
+                .filter(|e| {
+                    std::fs::read_to_string(e.path())
+                        .is_ok_and(|s| s.contains("Test injected audio processing panic"))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+fn test_rt_panic_report_is_persisted_only_by_main_thread_housekeeping() {
+    let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!(
+        "nam_plug_rt_defer_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let prev_crash_dir = std::env::var_os("NAM_CRASH_DIR");
+    // SAFETY: test-only crash-directory override; serialized by TEST_MUTEX and restored by `CrashDirRestore` on drop.
+    unsafe { std::env::set_var("NAM_CRASH_DIR", &dir) };
+    struct CrashDirRestore(Option<std::ffi::OsString>);
+    impl Drop for CrashDirRestore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                // SAFETY: restores the ambient crash-directory value under TEST_MUTEX.
+                Some(prev) => unsafe { std::env::set_var("NAM_CRASH_DIR", prev) },
+                // SAFETY: restores the ambient absence of the crash-directory override under TEST_MUTEX.
+                None => unsafe { std::env::remove_var("NAM_CRASH_DIR") },
+            }
+        }
+    }
+    let _restore = CrashDirRestore(prev_crash_dir);
+    let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
+    let config = audio_config();
+    let state_ap = state.clone();
+
+    let stopped = instance
+        .activate(move |_, _| make_harness_audio_processor(&state_ap), config)
+        .expect("activate");
+    let mut started = stopped.start_processing().expect("start_processing");
+
+    // SAFETY: the pointers reference the live plugin instance owned by this test, which outlives both borrows; access is through atomics and interior mutability only.
+    let shared = unsafe { &*extract_plugin_shared(&mut instance) };
+    // SAFETY: see above; the main-thread wrapper is reached through `&self` interior mutability.
+    let main_thread = unsafe { &*extract_plugin_main_thread(&mut instance) };
+
+    let mut bufs = crate::clap::test_util::StereoTestBuffers::new(BLOCK, 0.7f32, 0.7f32);
+    neural_amp_modeler_rs::common::panic_hook::flush_deferred_panic_reports();
+    let before = count_injected_panic_reports(&dir);
+
+    shared
+        .cold
+        .test_panic_injection
+        .store(true, Ordering::Relaxed);
+    let res = process_block_prealloc(&mut started, &mut bufs);
+    assert!(
+        res.is_err(),
+        "injected panic must surface as processing failure"
+    );
+    assert_eq!(
+        count_injected_panic_reports(&dir),
+        before,
+        "the audio thread must not write the crash report synchronously"
+    );
+
+    main_thread.housekeeping();
+    assert_eq!(
+        count_injected_panic_reports(&dir),
+        before + 1,
+        "main-thread housekeeping must persist the deferred RT report exactly once (dropped={})",
+        neural_amp_modeler_rs::common::panic_hook::deferred_panic_reports_dropped()
+    );
+}

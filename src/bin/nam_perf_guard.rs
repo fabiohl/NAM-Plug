@@ -1618,6 +1618,8 @@ fn usage() -> ! {
          nam_perf_guard smoke --clap <path-to-.clap>\n  \
          nam_perf_guard select-reference --clap <path-to-.clap> --reference <reference.json> \
          [--candidate <previous-report.json>]\n  \
+         nam_perf_guard compare --clap-a <a.clap> --report-a <a.json> --clap-b <b.clap> --report-b <b.json> \
+         [--out <comparison.json>]\n  \
          nam_perf_guard contract (--check|--save) [<contract.json>]"
     );
     std::process::exit(1);
@@ -1824,6 +1826,303 @@ fn run_select_reference(args: &[String]) -> ExitCode {
             println!("REFERENCE: missing reason={reason} sha256={clap_sha}");
             ExitCode::from(3)
         }
+    }
+}
+
+#[derive(Serialize)]
+struct CompareSide {
+    clap_path: String,
+    clap_sha256: String,
+    report_path: String,
+    report_sha256: String,
+}
+
+#[derive(Serialize)]
+struct ComparedScenario {
+    name: String,
+    a_p50_ns: f64,
+    b_p50_ns: f64,
+    p50_ratio: f64,
+    a_p99_ns: f64,
+    b_p99_ns: f64,
+    p99_ratio: f64,
+    a_max_ns: f64,
+    b_max_ns: f64,
+    max_ratio: f64,
+}
+
+#[derive(Serialize)]
+struct CompareReport {
+    schema_version: &'static str,
+    scope: &'static str,
+    status: &'static str,
+    failures: Vec<String>,
+    gaps: Vec<String>,
+    a: CompareSide,
+    b: CompareSide,
+    scenarios: Vec<ComparedScenario>,
+}
+
+fn load_compare_side(
+    label: &str,
+    clap: &Path,
+    report: &Path,
+) -> Result<(CompareSide, PerfCertificationReport), String> {
+    let clap_sha256 = sha256_of(clap).map_err(|e| format!("{label}: cannot hash artifact: {e}"))?;
+    let bytes = fs::read(report)
+        .map_err(|e| format!("{label}: cannot read report {}: {e}", report.display()))?;
+    let report_sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let parsed: PerfCertificationReport = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{label}: invalid report {}: {e}", report.display()))?;
+    if parsed.clap_artifact_sha256.trim() != clap_sha256 {
+        return Err(format!(
+            "artifact_identity_mismatch:{label}: report sha256 ({}) != artifact ({clap_sha256})",
+            parsed.clap_artifact_sha256.trim()
+        ));
+    }
+    if parsed.overall_status == "FAIL" {
+        return Err(format!("report_status_failed:{label}"));
+    }
+    let side = CompareSide {
+        clap_path: clap.display().to_string(),
+        clap_sha256,
+        report_path: report.display().to_string(),
+        report_sha256,
+    };
+    Ok((side, parsed))
+}
+
+fn compare_scenarios(
+    a: &PerfCertificationReport,
+    b: &PerfCertificationReport,
+    gaps: &mut Vec<String>,
+) -> Vec<ComparedScenario> {
+    let by_name: BTreeMap<&str, &ScenarioPerfMetrics> =
+        b.scenarios.iter().map(|s| (s.name.as_str(), s)).collect();
+    let names_a: std::collections::BTreeSet<&str> =
+        a.scenarios.iter().map(|s| s.name.as_str()).collect();
+    if names_a.len() != a.scenarios.len()
+        || names_a.len() != by_name.len()
+        || names_a.iter().any(|n| !by_name.contains_key(n))
+    {
+        gaps.push("scenario_set_mismatch".to_string());
+    }
+    let mut out = Vec::new();
+    for sa in &a.scenarios {
+        let Some(sb) = by_name.get(sa.name.as_str()) else {
+            continue;
+        };
+        let checks: [(&str, String, String); 8] = [
+            ("topology", sa.topology.clone(), sb.topology.clone()),
+            ("channels", sa.channels.clone(), sb.channels.clone()),
+            (
+                "sample_rate",
+                format!("{}", sa.sample_rate),
+                format!("{}", sb.sample_rate),
+            ),
+            (
+                "block_size",
+                format!("{}", sa.block_size),
+                format!("{}", sb.block_size),
+            ),
+            ("oversample", sa.oversample.clone(), sb.oversample.clone()),
+            ("cabinet", sa.cabinet.clone(), sb.cabinet.clone()),
+            ("events", sa.events.clone(), sb.events.clone()),
+            (
+                "iterations",
+                format!("{}", sa.iterations),
+                format!("{}", sb.iterations),
+            ),
+        ];
+        for (field, va, vb) in checks {
+            if va != vb {
+                gaps.push(format!("scenario_config_mismatch:{}:{field}", sa.name));
+            }
+        }
+        let finite = |v: f64| v.is_finite() && v > 0.0;
+        if !(finite(sa.p99_ns) && finite(sb.p99_ns)) {
+            gaps.push(format!("p99_missing:{}", sa.name));
+            continue;
+        }
+        out.push(ComparedScenario {
+            name: sa.name.clone(),
+            a_p50_ns: sa.p50_ns,
+            b_p50_ns: sb.p50_ns,
+            p50_ratio: sb.p50_ns / sa.p50_ns,
+            a_p99_ns: sa.p99_ns,
+            b_p99_ns: sb.p99_ns,
+            p99_ratio: sb.p99_ns / sa.p99_ns,
+            a_max_ns: sa.max_ns,
+            b_max_ns: sb.max_ns,
+            max_ratio: sb.max_ns / sa.max_ns,
+        });
+    }
+    out
+}
+
+fn compare_hosts(a: &PerfCertificationReport, b: &PerfCertificationReport, gaps: &mut Vec<String>) {
+    let (ha, hb) = (&a.host, &b.host);
+    let fields: [(&str, String, String); 7] = [
+        (
+            "bench_core",
+            format!("{:?}", ha.bench_core),
+            format!("{:?}", hb.bench_core),
+        ),
+        (
+            "governor",
+            format!("{:?}", ha.governor),
+            format!("{:?}", hb.governor),
+        ),
+        (
+            "cpu_isolated",
+            ha.cpu_isolated.clone(),
+            hb.cpu_isolated.clone(),
+        ),
+        (
+            "irq_isolation",
+            ha.irq_isolation.clone(),
+            hb.irq_isolation.clone(),
+        ),
+        (
+            "sched_policy",
+            ha.sched_policy.clone(),
+            hb.sched_policy.clone(),
+        ),
+        (
+            "affinity_applied",
+            ha.affinity_applied.to_string(),
+            hb.affinity_applied.to_string(),
+        ),
+        (
+            "environment_degraded",
+            a.environment_degraded.to_string(),
+            b.environment_degraded.to_string(),
+        ),
+    ];
+    for (field, va, vb) in fields {
+        if va != vb {
+            gaps.push(format!("host_mismatch:{field}"));
+        }
+    }
+    if a.environment_degraded || b.environment_degraded {
+        gaps.push("environment_degraded".to_string());
+    }
+}
+
+/// Paired A/B comparison of two shipped `.clap` artifacts. Each artifact is
+/// checked against its own report (exact SHA-256). The output is a comparison,
+/// never a certification or a reference promotion: `certify` and
+/// `select-reference` keep their same-artifact identity rule.
+///
+/// Exit codes: 0 `COMPARABLE`, 3 `GAP` (incomparable, missing statistics or
+/// unrecorded provenance; ratios are informative only), 1 `FAIL` (identity,
+/// status or I/O failure).
+fn run_compare(args: &[String]) -> ExitCode {
+    let mut paths: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut out_path: Option<PathBuf> = None;
+    let mut i = 1;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let value = match flag {
+            "--clap-a" | "--report-a" | "--clap-b" | "--report-b" | "--out" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                PathBuf::from(&args[i])
+            }
+            _ => usage(),
+        };
+        if flag == "--out" {
+            out_path = Some(value);
+        } else {
+            paths.insert(flag.trim_start_matches("--").to_string(), value);
+        }
+        i += 1;
+    }
+    let get = |k: &str| paths.get(k).cloned().unwrap_or_else(|| usage());
+    let (clap_a, report_a, clap_b, report_b) = (
+        get("clap-a"),
+        get("report-a"),
+        get("clap-b"),
+        get("report-b"),
+    );
+
+    let mut failures = Vec::new();
+    let side_a = load_compare_side("a", &clap_a, &report_a);
+    let side_b = load_compare_side("b", &clap_b, &report_b);
+    let (sa, ra, sb, rb) = match (side_a, side_b) {
+        (Ok((sa, ra)), Ok((sb, rb))) => (sa, ra, sb, rb),
+        (ea, eb) => {
+            failures.extend([ea.err(), eb.err()].into_iter().flatten());
+            eprintln!("COMPARE: status=FAIL failures={}", failures.join(";"));
+            return ExitCode::from(1);
+        }
+    };
+
+    let mut gaps = Vec::new();
+    if sa.clap_sha256 == sb.clap_sha256 {
+        gaps.push("same_artifact".to_string());
+    }
+    let scenarios = compare_scenarios(&ra, &rb, &mut gaps);
+    compare_hosts(&ra, &rb, &mut gaps);
+    gaps.push("toolchain_profile_not_recorded".to_string());
+
+    let status = if !failures.is_empty() {
+        "FAIL"
+    } else if !gaps.is_empty() {
+        "GAP"
+    } else {
+        "COMPARABLE"
+    };
+    let report = CompareReport {
+        schema_version: "1.0",
+        scope: "comparison_only_not_certification",
+        status,
+        failures,
+        gaps,
+        a: sa,
+        b: sb,
+        scenarios,
+    };
+    for s in &report.scenarios {
+        println!(
+            "COMPARE {} p50 {:.1}->{:.1}ns ratio={:.4} | p99 {:.1}->{:.1}ns ratio={:.4} | max ratio={:.4}",
+            s.name,
+            s.a_p50_ns,
+            s.b_p50_ns,
+            s.p50_ratio,
+            s.a_p99_ns,
+            s.b_p99_ns,
+            s.p99_ratio,
+            s.max_ratio
+        );
+    }
+    if let Some(out) = out_path {
+        let text = match serde_json::to_string_pretty(&report) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("❌ FATAL: cannot serialize comparison: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        if let Err(e) = fs::write(&out, format!("{text}\n")) {
+            eprintln!("❌ FATAL: cannot write comparison {}: {e}", out.display());
+            return ExitCode::from(1);
+        }
+    }
+    println!(
+        "COMPARE: status={status} gaps={} scope={}",
+        report.gaps.join(","),
+        report.scope
+    );
+    match status {
+        "COMPARABLE" => ExitCode::SUCCESS,
+        "GAP" => ExitCode::from(3),
+        _ => ExitCode::from(1),
     }
 }
 
@@ -2039,6 +2338,7 @@ fn main() -> ExitCode {
         Some("certify") => {}
         Some("smoke") => return run_smoke(&args),
         Some("select-reference") => return run_select_reference(&args),
+        Some("compare") => return run_compare(&args),
         Some("contract") => return contract::run(&args[1..]),
         _ => usage(),
     }

@@ -26,6 +26,15 @@ SCAN_FILES="$(printf '%s\n' "$RT_FILES" | grep -vE '(^|/)[A-Za-z0-9_]*_test\.rs$
 
 [ -n "$SCAN_FILES" ] || die "scan scope is empty after excluding test modules (fail-closed)"
 
+# Declared coverage (T18): the lexical scan covers src/clap/processor/ only. These modules are
+# reached from the audio callback but also hold off-RT code (cabinet loading, command queue
+# bookkeeping on the main thread), so they are declared as a GAP instead of scanned blindly.
+# A missing declared module fails closed.
+RT_REACHABLE_UNSCANNED=(src/clap/extensions/cabinet.rs src/clap/plugin/command_scheduler.rs)
+for f in "${RT_REACHABLE_UNSCANNED[@]}"; do
+    [ -f "$f" ] || die "declared RT-reachable module missing: $f (fail-closed)"
+done
+
 if ! matches=$(awk -f "$AWK_PROG" $SCAN_FILES 2>&1); then
     echo "RT-hostile allocation pattern found in src/clap/processor/:" >&2
     printf '%s\n' "$matches" | sed 's/^/    /' >&2
@@ -37,6 +46,7 @@ if ! matches=$(awk -f "$AWK_PROG" $SCAN_FILES 2>&1); then
 fi
 
 echo "RT allocation scan clean: no forbidden allocations found in src/clap/processor/." > "$CUR_LOG"
-emit "PHASE: rt_alloc_scan PASS log=$CUR_LOG"
-ok "RT allocation scan clean: no Box::new / implicit allocations on the audio-thread path (src/clap/processor/)."
+gap rt_alloc_scope_uncovered
+[ "${#GAPS[@]}" -eq 0 ] && emit "PHASE: rt_alloc_scan PASS log=$CUR_LOG"
+ok "RT allocation scan clean: sem alocações nas áreas cobertas (escopo parcial, ver GAP)."
 finish

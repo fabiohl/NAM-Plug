@@ -318,4 +318,49 @@ mod tests {
         TEST_TELEMETRY_STALL_TARGET_INSTANCE.store(0, Ordering::Relaxed);
         TEST_TELEMETRY_STALL_NS.store(0, Ordering::Relaxed);
     }
+
+    /// An oversize host block (2× `max_frames_count`) is one callback: its
+    /// budget covers every frame. A stall within the 2× budget must not count
+    /// as an overload, although it exceeds the 64-frame budget line.
+    #[test]
+    fn test_oversize_block_budget_covers_whole_callback() {
+        let _mutex_guard = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        TEST_TELEMETRY_STALL_NS.store(0, Ordering::Relaxed);
+        let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+
+        let stopped = plugin_instance
+            .activate(|_, _| (), audio_config_64())
+            .expect("activate");
+        let mut started = stopped.start_processing().expect("start_processing");
+
+        // SAFETY: `extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
+        let shared = unsafe { &*test_util::extract_shared(&mut plugin_instance) };
+        TEST_TELEMETRY_STALL_TARGET_INSTANCE.store(shared.cold.instance_id, Ordering::Relaxed);
+        let rt_status = &shared.cold.rt_status;
+
+        let mut bufs = StereoTestBuffers::new(2 * BLOCK, 0.1, 0.2);
+        test_util::process_stereo_block_prealloc(&mut started, &mut bufs, None);
+        assert_eq!(
+            rt_status.last_n_samples.load(Ordering::Relaxed),
+            (2 * BLOCK) as u32,
+            "telemetry budget base must be the whole oversize callback"
+        );
+
+        let budget_2x_ns = (2 * BLOCK as u64 * 1_000_000_000) / SAMPLE_RATE as u64;
+        let stall_ns = (budget_2x_ns * 70) / 100;
+        let warm_overloads = rt_status.dsp_overloads.load(Ordering::Relaxed);
+        TEST_TELEMETRY_STALL_NS.store(stall_ns, Ordering::Relaxed);
+        test_util::process_stereo_block_prealloc(&mut started, &mut bufs, None);
+        assert_eq!(
+            rt_status.dsp_overloads.load(Ordering::Relaxed),
+            warm_overloads,
+            "a 70% stall of the 2x budget is not an overload of the whole callback"
+        );
+        assert_eq!(
+            TEST_TELEMETRY_STALL_NS.load(Ordering::Relaxed),
+            0,
+            "stall hook is one-shot"
+        );
+        TEST_TELEMETRY_STALL_TARGET_INSTANCE.store(0, Ordering::Relaxed);
+    }
 }

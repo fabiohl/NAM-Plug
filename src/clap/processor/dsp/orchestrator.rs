@@ -298,7 +298,7 @@ impl<'a> NamClapProcessor<'a> {
             let n_samples_raw = port_pair.frames_count() as usize;
             if n_samples_raw > self.max_frames_count {
                 self.rt_status.set_flag(RT_STATUS_HOST_CONTRACT_VIOLATION);
-                let n = self.max_frames_count as u32;
+                let n = n_samples_raw as u32;
                 if self.rt_status.last_n_samples.load(Ordering::Relaxed) != n {
                     self.rt_status.last_n_samples.store(n, Ordering::Relaxed);
                 }

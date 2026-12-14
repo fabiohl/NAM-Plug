@@ -110,9 +110,9 @@ pub(crate) static TEST_TELEMETRY_MUTEX: std::sync::Mutex<()> = std::sync::Mutex:
 /// Converts a panic payload into `PluginError` for `catch_unwind` guards.
 ///
 /// In accordance with the zero memory leak contract in plugin binaries, the panic payload
-/// is dropped without leaking heap memory. Detailed panic information and backtrace
-/// were already safely written by the panic hook (`common/diagnostics/panic_hook.rs`)
-/// to `~/.cache/neural-amp-modeler-rs/crash-*.txt`.
+/// is dropped without leaking heap memory. The hook installed by the engine only defers
+/// the report on the RT thread; persistence happens in the main-thread housekeeping via
+/// `flush_deferred_panic_reports`.
 #[cold]
 pub(crate) fn panic_to_error(panic_info: Box<dyn std::any::Any + Send>) -> PluginError {
     drop(panic_info);
@@ -190,6 +190,7 @@ impl<'a> NamClapProcessor<'a> {
     #[inline(never)]
     pub(crate) fn apply_rt_thread_setup(&mut self) {
         self.rt_thread_setup_done = true;
+        neural_amp_modeler_rs::common::panic_hook::set_current_thread_realtime(true);
         self.shared
             .cold
             .is_processing
@@ -304,6 +305,7 @@ impl<'a> PluginAudioProcessor<'a, NamClapShared, NamClapMainThread<'a>> for NamC
             .is_processing
             .store(false, Ordering::Relaxed);
         self.rt_thread_setup_done = false;
+        neural_amp_modeler_rs::common::panic_hook::set_current_thread_realtime(false);
     }
 
     fn process(

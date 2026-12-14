@@ -800,9 +800,9 @@ RECEIPT_ARGS=(
 [ -n "${CLIPPING_COUNT_BOLT:-}" ] && RECEIPT_ARGS+=("--clipping-count-bolt" "$CLIPPING_COUNT_BOLT")
 [ -f "$CODEGEN_PRE_JSON" ] && RECEIPT_ARGS+=("--codegen-csv-pre" "$CODEGEN_PRE_JSON")
 [ -f "$CODEGEN_POST_JSON" ] && RECEIPT_ARGS+=("--codegen-csv-post" "$CODEGEN_POST_JSON")
-[ -n "$TARBALL_PATH" ] && RECEIPT_ARGS+=("--tarball-path" "$TARBALL_PATH")
-[ -n "$FLATPAK_PATH" ] && RECEIPT_ARGS+=("--flatpak-path" "$FLATPAK_PATH")
-[ -n "$FLATPAK_COMPAT_PATH" ] && RECEIPT_ARGS+=("--flatpak-compat-path" "$FLATPAK_COMPAT_PATH")
+[ -n "$TARBALL_PATH" ] && RECEIPT_ARGS+=("--tarball-path" "${TARBALL_PATH#"$PROJECT_DIR/"}")
+[ -n "$FLATPAK_PATH" ] && RECEIPT_ARGS+=("--flatpak-path" "${FLATPAK_PATH#"$PROJECT_DIR/"}")
+[ -n "$FLATPAK_COMPAT_PATH" ] && RECEIPT_ARGS+=("--flatpak-compat-path" "${FLATPAK_COMPAT_PATH#"$PROJECT_DIR/"}")
 
 if [ ${#GAPS[@]} -gt 0 ]; then
     GAPS_JOINED=$(IFS=,; echo "${GAPS[*]}")

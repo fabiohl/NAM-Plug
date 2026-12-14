@@ -27,6 +27,7 @@ impl<'a> NamClapMainThread<'a> {
             self.shared.cold.instance_id,
         );
 
+        neural_amp_modeler_rs::common::panic_hook::flush_deferred_panic_reports();
         self.reconcile_pending_gui_close();
         self.flush_in_flight_params();
         self.flush_pending_restore();

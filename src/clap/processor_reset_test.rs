@@ -619,6 +619,161 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "heap-audit")]
+    #[test]
+    fn test_non_finite_containment_window_is_zero_alloc_and_separated_from_prewarm() {
+        let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
+        // SAFETY: `extract_plugin_shared` returns a pointer into the live plugin instance owned by this test; the instance outlives the borrow and access is through atomics/interior-mutable fields.
+        let shared = unsafe { &*extract_plugin_shared(&mut instance) };
+        let stopped = instance
+            .activate(|_, _| make_harness_audio_processor(&state), audio_config())
+            .expect("activate");
+        let mut started = stopped.start_processing().expect("start_processing");
+
+        let path = model_path("lstm.nam");
+        assert!(path.exists(), "lstm.nam fixture missing");
+        // SAFETY: the main-thread pointer comes from the live instance; it is reached through `&self` interior mutability and no `&mut` alias is alive.
+        let mt = unsafe { &*extract_plugin_main_thread(&mut instance) };
+        mt.load_model(&path).expect("load lstm model");
+
+        let pattern = noise_pattern(BLOCK, 0x5A5A, 0.4);
+        let mut bufs = crate::clap::test_util::StereoTestBuffers::new(BLOCK, 0.0, 0.0);
+        bufs.in_l.copy_from_slice(&pattern);
+        bufs.in_r.copy_from_slice(&pattern);
+        for _ in 0..2 {
+            crate::clap::test_util::process_stereo_block_prealloc(&mut started, &mut bufs, None);
+        }
+
+        let epoch_before = shared.rt_to_ui.non_finite_epoch.load(Ordering::Relaxed);
+        bufs.in_l.copy_from_slice(&pattern);
+        bufs.in_l[0] = f32::NAN;
+        bufs.in_r[BLOCK / 2] = f32::INFINITY;
+        crate::clap::test_util::process_stereo_block_prealloc(&mut started, &mut bufs, None);
+        assert!(
+            bufs.out_l
+                .iter()
+                .chain(bufs.out_r.iter())
+                .all(|s| s.is_finite()),
+            "the poisoning block must produce finite output"
+        );
+        assert!(
+            shared.cold.rt_status.check_flag(
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED
+            ),
+            "the poisoning block must raise the non-finite flag"
+        );
+
+        bufs.in_l.copy_from_slice(&pattern);
+        bufs.in_r.copy_from_slice(&pattern);
+        assert_zero_alloc("non-finite containment callback", || {
+            crate::clap::test_util::process_stereo_block_prealloc(&mut started, &mut bufs, None);
+        });
+        assert!(
+            !shared.cold.rt_status.check_flag(
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED
+            ),
+            "the containment callback must consume the flag exactly once"
+        );
+        assert_eq!(
+            shared.rt_to_ui.non_finite_epoch.load(Ordering::Relaxed),
+            epoch_before + 1,
+            "one poisoning must produce exactly one containment epoch"
+        );
+        assert!(
+            bufs.out_l
+                .iter()
+                .chain(bufs.out_r.iter())
+                .all(|s| s.is_finite()),
+            "the containment callback must output finite samples"
+        );
+
+        for window_block in 0..EXPECTED_CALLBACKS_TO_WET_LSTM {
+            assert_zero_alloc(
+                &format!("non-finite prewarm window block {window_block}"),
+                || {
+                    bufs.in_l.copy_from_slice(&pattern);
+                    bufs.in_r.copy_from_slice(&pattern);
+                    crate::clap::test_util::process_stereo_block_prealloc(
+                        &mut started,
+                        &mut bufs,
+                        None,
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "operator-only timing instrument (T20): run pinned to an isolated core, never under mem-guard"]
+    fn measure_non_finite_containment_callback_distribution() {
+        const ROUNDS: usize = 50;
+        let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
+        let stopped = instance
+            .activate(|_, _| make_harness_audio_processor(&state), audio_config())
+            .expect("activate");
+        let mut started = stopped.start_processing().expect("start_processing");
+        let path = model_path("lstm.nam");
+        assert!(path.exists(), "lstm.nam fixture missing");
+        // SAFETY: the main-thread pointer comes from the live instance; it is reached through `&self` interior mutability and no `&mut` alias is alive.
+        let mt = unsafe { &*extract_plugin_main_thread(&mut instance) };
+        mt.load_model(&path).expect("load lstm model");
+
+        let pattern = noise_pattern(BLOCK, 0x1234, 0.4);
+        let mut bufs = crate::clap::test_util::StereoTestBuffers::new(BLOCK, 0.0, 0.0);
+        let mut contain_ns: Vec<u64> = Vec::with_capacity(ROUNDS);
+        let mut prewarm_ns: Vec<u64> = Vec::with_capacity(ROUNDS * EXPECTED_CALLBACKS_TO_WET_LSTM);
+        for _ in 0..ROUNDS {
+            bufs.in_l.copy_from_slice(&pattern);
+            bufs.in_r.copy_from_slice(&pattern);
+            bufs.in_l[0] = f32::NAN;
+            crate::clap::test_util::process_stereo_block_prealloc(&mut started, &mut bufs, None);
+
+            bufs.in_l.copy_from_slice(&pattern);
+            bufs.in_r.copy_from_slice(&pattern);
+            let t0 = std::time::Instant::now();
+            crate::clap::test_util::process_stereo_block_prealloc(&mut started, &mut bufs, None);
+            contain_ns.push(t0.elapsed().as_nanos() as u64);
+
+            for _ in 0..EXPECTED_CALLBACKS_TO_WET_LSTM {
+                bufs.in_l.copy_from_slice(&pattern);
+                bufs.in_r.copy_from_slice(&pattern);
+                let t0 = std::time::Instant::now();
+                crate::clap::test_util::process_stereo_block_prealloc(
+                    &mut started,
+                    &mut bufs,
+                    None,
+                );
+                prewarm_ns.push(t0.elapsed().as_nanos() as u64);
+            }
+        }
+
+        let budget_ns = (BLOCK as u64) * 1_000_000_000 / 48_000;
+        for (label, samples) in [
+            ("containment", &mut contain_ns),
+            ("prewarm_window", &mut prewarm_ns),
+        ] {
+            samples.sort_unstable();
+            let pick = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
+            let overruns = samples.iter().filter(|&&ns| ns > budget_ns).count();
+            // With n < 100 the interpolated p99 collapses onto the maximum, so
+            // printing it would overstate a tail the sample cannot resolve.
+            let p99 = if samples.len() >= 100 {
+                pick(0.99).to_string()
+            } else {
+                "n/a".to_string()
+            };
+            eprintln!(
+                "T20 {label}: n={} p50={}ns p99={}ns max={}ns budget_48k_256={}ns overruns={}",
+                samples.len(),
+                pick(0.50),
+                p99,
+                samples[samples.len() - 1],
+                budget_ns,
+                overruns
+            );
+        }
+    }
+
     #[cfg(feature = "dual-mono")]
     #[test]
     fn test_reset_dual_mono_stereo_mode_equivalence_and_tail_clear() {

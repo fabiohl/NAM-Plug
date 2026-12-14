@@ -17,6 +17,7 @@ Control begins formally with version 1.0.0.
 
 ### Fixed [Unreleased]
 
+- **Audio-thread panics defer crash-report I/O to the main thread:** the processor marks its audio thread for the engine panic hook and the watchdog housekeeping persists the deferred report, so a contained panic no longer writes files inside the audio callback.
 - **Cabinet post-stack `head` coverage corrected:** integration tests now use a well-formed `1→1` WaveNet head fixture (accepted, finite audio) and separately assert fail-closed rejection of an unbuildable head weight stream, replacing a malformed fixture that made the old rejection assertion pass for the wrong reason. Documentation no longer claims that all post-stack head models are rejected.
 - **Lean build no longer pulls the engine `dual-mono` feature transitively.** The normal dependency on `NeuralAmpModeler-rs` no longer force-enables `dual-mono`; the local `dual-mono` feature (part of `default`) is now the sole forwarder to the engine. `dev-dependencies` (`NeuralAmpModeler-rs`, `nam-plug` self) also dropped their implicit default features, so `cargo test --no-default-features` exercises the real lean graph instead of re-unifying `dual-mono`. `cargo build --no-default-features` now produces a plugin whose engine runs single-chain inference (mono result published on both channels), while default builds are unchanged. Tests that assert stereo semantics are gated on the `dual-mono` feature; a lean-specific test pins the mono-mirror behaviour.
 
