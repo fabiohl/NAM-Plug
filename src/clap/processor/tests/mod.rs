@@ -3,7 +3,7 @@
 
 #[cfg(all(target_arch = "x86_64", feature = "heap-audit"))]
 pub(crate) use crate::clap::processor::DRAIN_PROBE_NS;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use crate::clap::processor::FtzDazGuard;
 pub(crate) use crate::clap::processor::panic_to_error;
 
