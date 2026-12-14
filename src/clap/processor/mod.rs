@@ -234,13 +234,12 @@ impl<'a> NamClapProcessor<'a> {
             self.params.activation_precision,
         );
 
-        // Configure denormals handling (DAZ/FTZ) at start of processing.
-        // Architecture note: On x86_64, `set_daz_ftz()` manipulates MXCSR via SSE2 instructions.
-        // On AArch64/ARM64, flush-to-zero is handled either at the FPCR register level or denormals
-        // are flushed in hardware; `set_daz_ftz()` is currently x86_64-specific (baseline target).
-        #[cfg(target_arch = "x86_64")]
+        // Configure denormals handling (DAZ/FTZ via MXCSR on x86_64, FPCR.FZ on aarch64)
+        // at start of processing.
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
-            // SAFETY: MXCSR modification via stmxcsr/ldmxcsr is safe on x86_64 with SSE2/AVX2.
+            // SAFETY: `set_daz_ftz` modifies only the calling thread's FP control
+            // register (MXCSR on x86_64, FPCR on aarch64) without touching process memory.
             unsafe {
                 neural_amp_modeler_rs::math::common::set_daz_ftz();
             }

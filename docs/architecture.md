@@ -70,7 +70,7 @@ The underlying DSP engine (`NeuralAmpModeler-rs`) provides an optional `rt-harde
 
 **Local RT Safety Invariants:** While delegating host-level thread policy to the DAW, `NAM-Plug` enforces strict real-time discipline internally:
 
-- **Thread-Local FTZ / DAZ:** Configured on the audio thread upon first execution (`apply_rt_thread_setup()` in `start_processing()`) and defended on every callback via RAII guard (`FtzDazGuard` in `src/clap/processor/ftz.rs`). The guard asserts FTZ (bit 15) and DAZ (bit 6) in MXCSR and restores the host's exact MXCSR on scope exit, preventing denormal performance stalls while ensuring zero host state leakage.
+- **Thread-Local FTZ / DAZ:** Configured on the audio thread upon first execution (`apply_rt_thread_setup()` in `start_processing()`) and defended on every callback via RAII guard (`FtzDazGuard` in `src/clap/processor/ftz.rs`). The guard asserts FTZ (bit 15) and DAZ (bit 6) in MXCSR on `x86_64`, or `FPCR.FZ` (bit 24) on `aarch64`, and restores the host's exact control register on scope exit, preventing denormal performance stalls while ensuring zero host state leakage.
 - **Strict Audio Callback Contract:** Zero heap allocations (enforced via `heap-audit`), zero mutex locks, zero blocking I/O, and zero panics.
 - **Passive RT Telemetry:** Thread scheduling, CPU affinity, and processing health are passively reported through lock-free atomic bitmasks (`RtStatusFlags`).
 
@@ -424,7 +424,7 @@ To ensure strict separation of concerns, the real-time audio processor lifecycle
 |:----------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`activate.rs`**       | Off-RT activation entry point: buffer pre-allocation (`AlignedVec`), SPSC channel extraction, staged restore/swap adaptation, DSP component assembly, and initial latency reporting. Off-RT model/CabSim helpers live in `activate/helpers.rs`. |
 | **`deactivated.rs`**    | `DeactivatedDspState` definition and `deactivate()` lifecycle implementation, preserving reusable heavy DSP assets off the audio thread.                                                          |
-| **`ftz.rs`**            | RAII `FtzDazGuard` asserting hardware FTZ/DAZ denormal flushing during block rendering and restoring host MXCSR on drop with zero leakage.                                                        |
+| **`ftz.rs`**            | RAII `FtzDazGuard` asserting hardware FTZ/DAZ denormal flushing (`MXCSR` on `x86_64`, `FPCR.FZ` on `aarch64`) during block rendering and restoring host FP control state on drop with zero leakage. |
 | **`mod.rs`**            | CLAP `PluginAudioProcessor` trait implementation for `NamClapProcessor`: `start_processing()` thread setup, top-level callback (`process()`), reset logic, and panic containment.                 |
 | **`dsp/`**              | Audio signal chain (channel extraction, latency-compensated dry delay, noise gate FSM, neural inference, peak/EWMA RMS telemetry) and the `orchestrator/` event scheduler with sub-block slicing. The orchestrator keeps the block entry and shared port-slicing helper in `orchestrator.rs`, with wet/dry/event/telemetry methods in sibling submodules (`wet.rs`, `dry.rs`, `events.rs`, `telemetry.rs`). |
 | **`events.rs`**         | SPSC command ring drainage (`RtSwapHandler` binding), host event handling, GUI parameter sync, cabinet neural rebuild dirty/generation signaling, and latency monitoring.                         |
@@ -437,7 +437,7 @@ To ensure strict separation of concerns, the real-time audio processor lifecycle
 
 ### 6.1 Execution Sequence
 
-1. **Subnormal & Denormal Setup:** First block applies one-shot thread setup (`apply_rt_thread_setup()`), and every callback asserts Flush-To-Zero (FTZ) and Denormals-Are-Zero (DAZ) via RAII `FtzDazGuard` (`src/clap/processor/ftz.rs`), restoring host MXCSR upon exit.
+1. **Subnormal & Denormal Setup:** First block applies one-shot thread setup (`apply_rt_thread_setup()`), and every callback asserts Flush-To-Zero / Denormals-Are-Zero (`MXCSR` on `x86_64`, `FPCR.FZ` on `aarch64`) via RAII `FtzDazGuard` (`src/clap/processor/ftz.rs`), restoring the host's control register upon exit.
 2. **Event & Command Draining (`process_events()`):** Drains command and slimmable rings via `RtSwapDrain` schedulers (at most one structural swap per callback), then updates local parameter targets from GUI atomics.
 3. **Channel Extraction (`extract_channels()`):** Maps host input buffers into contiguous working scratch buffers and detects active channel count (`1` or `2`) for adaptive metering.
 4. **Input Gain, IN Metering & Stage:** Applies user input gain (SIMD + `ParamSmoother`), records post-trim/pre-model IN peak and EWMA RMS telemetry, injects anti-subnormal dither (`-220 dBFS`), evaluates the Noise Gate FSM, and applies input calibration (`smoother_cal_in`).

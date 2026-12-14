@@ -24,31 +24,68 @@ mod tests {
     use crate::clap::test_util::{self, StereoTestBuffers};
     use clack_host::prelude::*;
 
-    /// DAZ (bit 6) | FTZ (bit 15) MXCSR control bits — the exact mask the
-    /// guard ORs in on construction.
     #[cfg(target_arch = "x86_64")]
-    const MXCSR_DAZ_FTZ: u32 = 0x8040;
+    type FpCtrl = u32;
+    #[cfg(target_arch = "aarch64")]
+    type FpCtrl = u64;
 
-    /// Reads the calling thread's MXCSR control register.
+    /// DAZ (bit 6) | FTZ (bit 15) MXCSR bits on x86_64; FPCR.FZ (bit 24) on aarch64.
     #[cfg(target_arch = "x86_64")]
-    fn read_mxcsr() -> u32 {
-        let mut mxcsr: u32 = 0;
-        // SAFETY: `stmxcsr` stores into the aligned stack local; SSE2 is part
-        // of the x86-64-v3 baseline of this project.
-        unsafe {
-            core::arch::asm!("stmxcsr [{0}]", in(reg) &mut mxcsr);
+    const FP_DENORMAL_MASK: FpCtrl = 0x8040;
+    #[cfg(target_arch = "aarch64")]
+    const FP_DENORMAL_MASK: FpCtrl = 1 << 24;
+
+    /// Reads the calling thread's floating-point control register (`MXCSR` or `FPCR`).
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn read_fp_ctrl() -> FpCtrl {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let mut mxcsr: u32 = 0;
+            // SAFETY: `stmxcsr` stores into the aligned stack local; SSE2 is part
+            // of the x86-64-v3 baseline of this project.
+            unsafe {
+                core::arch::asm!("stmxcsr [{0}]", in(reg) &mut mxcsr);
+            }
+            mxcsr
         }
-        mxcsr
+        #[cfg(target_arch = "aarch64")]
+        {
+            let fpcr: u64;
+            // SAFETY: `mrs fpcr` is unprivileged on AArch64 and thread-local.
+            unsafe {
+                core::arch::asm!(
+                    "mrs {0}, fpcr",
+                    out(reg) fpcr,
+                    options(nomem, nostack, preserves_flags),
+                );
+            }
+            fpcr
+        }
     }
 
-    /// Writes the calling thread's MXCSR control register.
-    #[cfg(target_arch = "x86_64")]
-    fn write_mxcsr(val: u32) {
-        // SAFETY: `ldmxcsr` from a stack-local `u32` previously read via
-        // `stmxcsr` (or derived from it by clearing valid control flags) is
-        // unconditionally safe on x86-64.
-        unsafe {
-            core::arch::asm!("ldmxcsr [{0}]", in(reg) &val);
+    /// Writes the calling thread's floating-point control register (`MXCSR` or `FPCR`).
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn write_fp_ctrl(val: FpCtrl) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            // SAFETY: `ldmxcsr` from a stack-local `u32` previously read via
+            // `stmxcsr` (or derived from it by clearing valid control flags) is
+            // unconditionally safe on x86-64.
+            unsafe {
+                core::arch::asm!("ldmxcsr [{0}]", in(reg) &val);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: `msr fpcr` with a value previously read from `fpcr` (or
+            // derived by clearing bit 24) is unprivileged and thread-local.
+            unsafe {
+                core::arch::asm!(
+                    "msr fpcr, {0}",
+                    in(reg) val,
+                    options(nomem, nostack, preserves_flags),
+                );
+            }
         }
     }
 
@@ -89,7 +126,7 @@ mod tests {
         )
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn ensure_isolated_crash_dir() {
         if std::env::var_os("NAM_CRASH_DIR").is_none() {
             let temp_dir = std::env::temp_dir().join("nam_plug_test_crashes");
@@ -102,63 +139,63 @@ mod tests {
     }
 
     /// Unit roundtrip: bits asserted while alive, host value restored verbatim.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn test_ftz_daz_guard_roundtrip_sets_and_restores() {
-        let before = read_mxcsr();
-        let cleared = before & !MXCSR_DAZ_FTZ;
-        write_mxcsr(cleared);
-        assert_eq!(read_mxcsr() & MXCSR_DAZ_FTZ, 0);
+        let before = read_fp_ctrl();
+        let cleared = before & !FP_DENORMAL_MASK;
+        write_fp_ctrl(cleared);
+        assert_eq!(read_fp_ctrl() & FP_DENORMAL_MASK, 0);
 
         {
             let _guard = super::super::FtzDazGuard::new();
             assert_eq!(
-                read_mxcsr() & MXCSR_DAZ_FTZ,
-                MXCSR_DAZ_FTZ,
-                "guard must assert DAZ+FTZ while alive"
+                read_fp_ctrl() & FP_DENORMAL_MASK,
+                FP_DENORMAL_MASK,
+                "guard must assert denormal flushing while alive"
             );
             assert_eq!(
-                read_mxcsr() & !MXCSR_DAZ_FTZ,
-                cleared & !MXCSR_DAZ_FTZ,
-                "guard must preserve every other MXCSR bit"
+                read_fp_ctrl() & !FP_DENORMAL_MASK,
+                cleared & !FP_DENORMAL_MASK,
+                "guard must preserve every other FP control bit"
             );
         }
 
         assert_eq!(
-            read_mxcsr(),
+            read_fp_ctrl(),
             cleared,
-            "guard must restore the host MXCSR verbatim on drop"
+            "guard must restore the host FP control register verbatim on drop"
         );
-        write_mxcsr(before);
+        write_fp_ctrl(before);
     }
 
     /// Unit unwind: `Drop` runs (and restores) when the scope panics.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn test_ftz_daz_guard_restores_on_unwind() {
         ensure_isolated_crash_dir();
-        let before = read_mxcsr();
-        let cleared = before & !MXCSR_DAZ_FTZ;
-        write_mxcsr(cleared);
+        let before = read_fp_ctrl();
+        let cleared = before & !FP_DENORMAL_MASK;
+        write_fp_ctrl(cleared);
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _guard = super::super::FtzDazGuard::new();
-            assert_eq!(read_mxcsr() & MXCSR_DAZ_FTZ, MXCSR_DAZ_FTZ);
+            assert_eq!(read_fp_ctrl() & FP_DENORMAL_MASK, FP_DENORMAL_MASK);
             panic!("intentional unwind through FtzDazGuard");
         }));
         assert!(result.is_err(), "inner scope must have panicked");
 
         assert_eq!(
-            read_mxcsr(),
+            read_fp_ctrl(),
             cleared,
-            "guard Drop must restore MXCSR during unwinding"
+            "guard Drop must restore FP control register during unwinding"
         );
-        write_mxcsr(before);
+        write_fp_ctrl(before);
     }
 
     /// Host preservation on every block, past the old 1024-block window: no
     /// FTZ/DAZ state may ever leak to the host, whatever the host had set.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn test_process_preserves_host_mxcsr_every_block() {
         use std::sync::atomic::Ordering;
@@ -180,18 +217,18 @@ mod tests {
             process_one(&mut started, &mut bufs).expect("warm-up process");
         }
 
-        // Host ships MXCSR with DAZ+FTZ clear — the guard must reassert them
-        // per block for the DSP yet hand the thread back untouched.
-        let host_before = read_mxcsr();
-        let cleared = host_before & !MXCSR_DAZ_FTZ;
-        write_mxcsr(cleared);
+        // Host ships FP control register with FTZ/DAZ clear — the guard must
+        // reassert them per block for the DSP yet hand the thread back untouched.
+        let host_before = read_fp_ctrl();
+        let cleared = host_before & !FP_DENORMAL_MASK;
+        write_fp_ctrl(cleared);
 
         for i in 0..1050 {
             process_one(&mut started, &mut bufs).expect("process");
             assert_eq!(
-                read_mxcsr(),
+                read_fp_ctrl(),
                 cleared,
-                "host MXCSR must be preserved after block {i} (no FTZ/DAZ leak)"
+                "host FP control register must be preserved after block {i} (no FTZ/DAZ leak)"
             );
         }
         assert!(
@@ -199,19 +236,19 @@ mod tests {
             "output must stay finite across the 1050-block run"
         );
 
-        // Guarded blocks allocate nothing on the audio thread (stack `u32`
-        // only — the static RT-alloc scan covers the rest structurally).
+        // Guarded blocks allocate nothing on the audio thread (stack register
+        // save only — the static RT-alloc scan covers the rest structurally).
         test_util::assert_zero_alloc("FtzDazGuard process() block", || {
             process_one(&mut started, &mut bufs).expect("audited process");
         });
-        assert_eq!(read_mxcsr(), cleared);
+        assert_eq!(read_fp_ctrl(), cleared);
 
-        write_mxcsr(host_before);
+        write_fp_ctrl(host_before);
     }
 
-    /// Panic path: MXCSR restored even when the DSP unwinds, and the poisoned
-    /// fast path (no guard) likewise leaves the host MXCSR untouched.
-    #[cfg(target_arch = "x86_64")]
+    /// Panic path: FP control restored even when the DSP unwinds, and the
+    /// poisoned fast path (no guard) likewise leaves the host register untouched.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn test_process_restores_host_mxcsr_on_panic_path() {
         use std::sync::atomic::Ordering;
@@ -232,9 +269,9 @@ mod tests {
         let mut bufs = StereoTestBuffers::new(64, 0.25, -0.25);
         process_one(&mut started, &mut bufs).expect("warm-up process");
 
-        let host_before = read_mxcsr();
-        let cleared = host_before & !MXCSR_DAZ_FTZ;
-        write_mxcsr(cleared);
+        let host_before = read_fp_ctrl();
+        let cleared = host_before & !FP_DENORMAL_MASK;
+        write_fp_ctrl(cleared);
 
         shared
             .cold
@@ -243,9 +280,9 @@ mod tests {
         let res = process_one(&mut started, &mut bufs);
         assert!(res.is_err(), "injected panic must surface as Err");
         assert_eq!(
-            read_mxcsr(),
+            read_fp_ctrl(),
             cleared,
-            "MXCSR must be restored even when the DSP panics"
+            "FP control register must be restored even when the DSP panics"
         );
         assert!(
             shared
@@ -255,12 +292,12 @@ mod tests {
             "panic must latch the poisoned state"
         );
 
-        // Poisoned fast path returns before the guard: MXCSR trivially kept.
+        // Poisoned fast path returns before the guard: host FP control trivially kept.
         let res2 = process_one(&mut started, &mut bufs);
         assert!(res2.is_ok());
-        assert_eq!(read_mxcsr(), cleared);
+        assert_eq!(read_fp_ctrl(), cleared);
 
-        write_mxcsr(host_before);
+        write_fp_ctrl(host_before);
     }
 
     /// Numerical stability: the guard changes no DSP bit. The same input —
