@@ -708,6 +708,13 @@ fn test_rt_panic_report_is_persisted_only_by_main_thread_housekeeping() {
         .test_panic_injection
         .store(true, Ordering::Relaxed);
     let res = process_block_prealloc(&mut started, &mut bufs);
+    eprintln!(
+        "[DIAG] rt_panic_report before={} after_process={} res_err={} dropped={}",
+        before,
+        count_injected_panic_reports(&dir),
+        res.is_err(),
+        neural_amp_modeler_rs::common::panic_hook::deferred_panic_reports_dropped()
+    );
     assert!(
         res.is_err(),
         "injected panic must surface as processing failure"
@@ -719,6 +726,11 @@ fn test_rt_panic_report_is_persisted_only_by_main_thread_housekeeping() {
     );
 
     main_thread.housekeeping();
+    eprintln!(
+        "[DIAG] rt_panic_report after_housekeeping={} dropped={}",
+        count_injected_panic_reports(&dir),
+        neural_amp_modeler_rs::common::panic_hook::deferred_panic_reports_dropped()
+    );
     assert_eq!(
         count_injected_panic_reports(&dir),
         before + 1,
