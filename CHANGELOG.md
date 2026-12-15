@@ -15,6 +15,14 @@ Control begins formally with version 1.0.0.
 
 ## [Unreleased]
 
+### Added [Unreleased]
+
+- **Long QA on Linux aarch64:** `long.yml` runs the hosted long suite on `ubuntu-26.04-arm` in parallel with x86-64-v3, using the identical phase list. The aarch64 leg compiles the pinned `clap-validator` revision from source because upstream publishes no Linux aarch64 asset.
+
+### Fixed [Unreleased]
+
+- **PGO on aarch64:** `utils/build-release.sh` resolves `llvm-profdata` from the host triple instead of the hardcoded `x86_64-unknown-linux-gnu` sysroot.
+
 ### Changed [Unreleased]
 
 - **Migrated to `NeuralAmpModeler-rs` 5.0 API:** `NamResampler::new` / `new_linear` replace the removed `new_simple*` constructors; `CabSimLoadedIr` replaces `CabSimIr` (the in-memory IR path no longer stages a temporary WAV file); `CabSimPair` is built through `CabSimPair::new` / `from_samples`; `DspPipelineContext` carries `channel_mode` (`DualMono`); `InstructionSet::Avx512VnniBf16` badge removed; cabinet and model loads use `ModelLoader`.
