@@ -708,13 +708,6 @@ fn test_rt_panic_report_is_persisted_only_by_main_thread_housekeeping() {
         .test_panic_injection
         .store(true, Ordering::Relaxed);
     let res = process_block_prealloc(&mut started, &mut bufs);
-    eprintln!(
-        "[DIAG] rt_panic_report before={} after_process={} res_err={} dropped={}",
-        before,
-        count_injected_panic_reports(&dir),
-        res.is_err(),
-        neural_amp_modeler_rs::common::panic_hook::deferred_panic_reports_dropped()
-    );
     assert!(
         res.is_err(),
         "injected panic must surface as processing failure"
@@ -726,13 +719,21 @@ fn test_rt_panic_report_is_persisted_only_by_main_thread_housekeeping() {
     );
 
     main_thread.housekeeping();
-    eprintln!(
-        "[DIAG] rt_panic_report after_housekeeping={} dropped={}",
-        count_injected_panic_reports(&dir),
-        neural_amp_modeler_rs::common::panic_hook::deferred_panic_reports_dropped()
-    );
+    let after = count_injected_panic_reports(&dir);
+    if after != before + 1 {
+        let diag = format!(
+            "before={before} after={after} dropped={} shutdown={} latch_armed={} res_err={}",
+            neural_amp_modeler_rs::common::panic_hook::deferred_panic_reports_dropped(),
+            neural_amp_modeler_rs::common::panic_hook::is_shutdown_in_progress(),
+            shared.cold.test_panic_injection.load(Ordering::Relaxed),
+            res.is_err(),
+        );
+        eprintln!("[DIAG] rt_panic_report {diag}");
+        let _ = std::fs::create_dir_all("target/logs");
+        let _ = std::fs::write("target/logs/poisoning-diag.log", format!("{diag}\n"));
+    }
     assert_eq!(
-        count_injected_panic_reports(&dir),
+        after,
         before + 1,
         "main-thread housekeeping must persist the deferred RT report exactly once (dropped={})",
         neural_amp_modeler_rs::common::panic_hook::deferred_panic_reports_dropped()
