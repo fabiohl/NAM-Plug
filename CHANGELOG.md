@@ -21,6 +21,7 @@ Control begins formally with version 1.0.0.
 
 ### Fixed [Unreleased]
 
+- **Release build on aarch64:** `utils/build-release.sh` no longer applies `-Ctarget-cpu=x86-64-v3` on non-x86_64 hosts. The `.cargo/config.toml` scope (`cfg(target_arch = "x86_64")`) was lost by the rustflags extraction, and on aarch64 an explicit `target-cpu` discards the default target features and crashes `rustc` (SIGSEGV in LLVM scheduling-model lookup) under PGO instrumentation.
 - **PGO on aarch64:** `utils/build-release.sh` resolves `llvm-profdata` from the host triple instead of the hardcoded `x86_64-unknown-linux-gnu` sysroot.
 
 ### Changed [Unreleased]
