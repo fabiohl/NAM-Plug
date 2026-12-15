@@ -265,14 +265,23 @@ if [ -z "${CONFIG_RUSTFLAGS:-}" ]; then
     finish
     exit 1
 fi
+# The awk extraction above is scope-blind: it also collects `-Ctarget-cpu=x86-64-v3`, which
+# `.cargo/config.toml` scopes to `cfg(target_arch = "x86_64")`. On a non-x86_64 host an explicit
+# `-Ctarget-cpu` discards the default target features (NEON) and crashes LLVM scheduling-model
+# lookups under PGO instrumentation, so the CPU selection is dropped here.
+RUST_HOST="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+case "$RUST_HOST" in
+    x86_64-*) ;;
+    *) CONFIG_RUSTFLAGS="$(printf '%s' "$CONFIG_RUSTFLAGS" | tr ' ' '\n' | grep -v '^-Ctarget-cpu=' | tr '\n' ' ' || true)" ;;
+esac
 ORIG_RUSTFLAGS="${RUSTFLAGS:-}"
 BASE_RUSTFLAGS="$CONFIG_RUSTFLAGS $ORIG_RUSTFLAGS"
 
 # Toolchain detection for PGO & BOLT
 RUST_SYSROOT="$(rustc --print sysroot 2>/dev/null || echo "")"
 LLVM_PROFDATA=""
-if [ -n "$RUST_SYSROOT" ] && [ -x "$RUST_SYSROOT/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata" ]; then
-    LLVM_PROFDATA="$RUST_SYSROOT/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"
+if [ -n "$RUST_SYSROOT" ] && [ -x "$RUST_SYSROOT/lib/rustlib/$RUST_HOST/bin/llvm-profdata" ]; then
+    LLVM_PROFDATA="$RUST_SYSROOT/lib/rustlib/$RUST_HOST/bin/llvm-profdata"
 elif command -v llvm-profdata >/dev/null 2>&1; then
     LLVM_PROFDATA="llvm-profdata"
 fi
