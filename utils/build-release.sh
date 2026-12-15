@@ -270,9 +270,10 @@ BASE_RUSTFLAGS="$CONFIG_RUSTFLAGS $ORIG_RUSTFLAGS"
 
 # Toolchain detection for PGO & BOLT
 RUST_SYSROOT="$(rustc --print sysroot 2>/dev/null || echo "")"
+RUST_HOST="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
 LLVM_PROFDATA=""
-if [ -n "$RUST_SYSROOT" ] && [ -x "$RUST_SYSROOT/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata" ]; then
-    LLVM_PROFDATA="$RUST_SYSROOT/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"
+if [ -n "$RUST_SYSROOT" ] && [ -x "$RUST_SYSROOT/lib/rustlib/$RUST_HOST/bin/llvm-profdata" ]; then
+    LLVM_PROFDATA="$RUST_SYSROOT/lib/rustlib/$RUST_HOST/bin/llvm-profdata"
 elif command -v llvm-profdata >/dev/null 2>&1; then
     LLVM_PROFDATA="llvm-profdata"
 fi

@@ -9,6 +9,9 @@ name: Long QA Suite
 # phase list (catch-all,gui,artifact,heap-audit) and certification remains
 # operator-only. clap-validator and the C++ parity oracle are provisioned below.
 # `perf` and `rt-heap` are never selected here.
+#
+# The matrix mirrors the Linux platforms of the quick CI (ci.yml): x86-64-v3 and
+# aarch64. Both legs run in parallel and are independent (fail-fast disabled).
 on:
   workflow_dispatch:
 
@@ -26,9 +29,17 @@ env:
 
 jobs:
   long-qa:
-    name: long-qa (x86_64-linux)
-    runs-on: ubuntu-26.04
+    name: long-qa (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64-linux
+            os: ubuntu-26.04
+          - name: linux-arm64
+            os: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,16 +56,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config cmake libgl1-mesa-dev \
             libx11-dev libxcursor-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev binutils xvfb
-      - name: Install clap-validator
-        run: |
-          set -o pipefail
-          curl -fsSL --retry 3 --retry-delay 2 "$CLAP_VALIDATOR_URL" -o /tmp/clap-val.zip
-          echo "$CLAP_VALIDATOR_SHA256  /tmp/clap-val.zip" | sha256sum -c -
-          unzip -p /tmp/clap-val.zip | sudo tar -xz -C /usr/local/bin clap-validator
-          sudo chmod +x /usr/local/bin/clap-validator
-          rm -f /tmp/clap-val.zip
-          test -x /usr/local/bin/clap-validator
-          clap-validator validate --help >/dev/null
       - name: Provision C++ parity oracle
         run: |
           cd "$GITHUB_WORKSPACE/NeuralAmpModeler-rs"
@@ -69,6 +70,24 @@ jobs:
           rustup update --no-self-update stable
           rustup component add llvm-tools-preview
           rustc --version
+      - name: Install clap-validator
+        # x86-64 uses the pinned upstream archive. aarch64 has no upstream Linux asset,
+        # so the pinned revision is compiled with the runner's toolchain (--locked).
+        run: |
+          set -o pipefail
+          if [ "$RUNNER_ARCH" = "ARM64" ]; then
+            cargo install --locked --git "$CLAP_VALIDATOR_SOURCE_REPO" --rev "$CLAP_VALIDATOR_SOURCE_COMMIT" \
+              --root "$RUNNER_TEMP/clap-validator" clap-validator
+            sudo install -m 0755 "$RUNNER_TEMP/clap-validator/bin/clap-validator" /usr/local/bin/clap-validator
+          else
+            curl -fsSL --retry 3 --retry-delay 2 "$CLAP_VALIDATOR_URL" -o /tmp/clap-val.zip
+            echo "$CLAP_VALIDATOR_SHA256  /tmp/clap-val.zip" | sha256sum -c -
+            unzip -p /tmp/clap-val.zip | sudo tar -xz -C /usr/local/bin clap-validator
+            sudo chmod +x /usr/local/bin/clap-validator
+            rm -f /tmp/clap-val.zip
+          fi
+          test -x /usr/local/bin/clap-validator
+          clap-validator validate --help >/dev/null
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/dev') }}
@@ -105,18 +124,18 @@ jobs:
           fi
           certify=false
           if [ -f target/dist/release-receipt.json ]; then certify=true; fi
-          printf '{"run_id":"%s","build_receipt":%s,"long_receipt_scope":"%s","certification_receipt":%s}\n' \
-            "${{ github.run_id }}-${{ github.run_attempt }}" "$build" "$long_scope" "$certify" > target/logs/evidence-manifest.json
+          printf '{"run_id":"%s","platform":"%s","build_receipt":%s,"long_receipt_scope":"%s","certification_receipt":%s}\n' \
+            "${{ github.run_id }}-${{ github.run_attempt }}" "${{ matrix.name }}" "$build" "$long_scope" "$certify" > target/logs/evidence-manifest.json
       - name: Publish step summary
         if: always()
         uses: ./.github/actions/qa-summary
         with:
-          title: Long QA Suite
+          title: Long QA Suite (${{ matrix.name }})
       - name: Upload logs and receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: long-logs-receipts
+          name: long-logs-receipts-${{ matrix.name }}
           path: |
             target/logs/**
             target/dist/build-receipt.json
