@@ -296,7 +296,7 @@ impl<'a> NamClapMainThread<'a> {
 
         // Construct the resampler HERE with the real host sample rate
         // now that activate() has been called.
-        let new_resampler = match NamResampler::new_simple_typed(sample_rate, model_rate) {
+        let new_resampler = match NamResampler::new(sample_rate, model_rate) {
             Ok(r) => Box::new(r),
             Err(e) => {
                 restore.pending = Some(PendingModel {

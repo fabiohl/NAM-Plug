@@ -166,19 +166,16 @@ impl<'a> NamClapMainThread<'a> {
                 current_buffer_size,
             );
 
-            let adapted_resampler =
-                match NamResampler::new_simple_typed(current_host_rate, model_rate) {
-                    Ok(r) => Box::new(r),
-                    Err(e) => {
-                        self.note_commit_failure(
-                            &path,
-                            &format!(
-                                "failed to build polyphase resampler for the active epoch: {e:?}"
-                            ),
-                        );
-                        return;
-                    }
-                };
+            let adapted_resampler = match NamResampler::new(current_host_rate, model_rate) {
+                Ok(r) => Box::new(r),
+                Err(e) => {
+                    self.note_commit_failure(
+                        &path,
+                        &format!("failed to build polyphase resampler for the active epoch: {e:?}"),
+                    );
+                    return;
+                }
+            };
 
             let adapted_stream = match crate::clap::plugin::build_stream_adapter(
                 current_host_rate,

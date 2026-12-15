@@ -45,13 +45,12 @@ impl<'a> NamClapMainThread<'a> {
             )?;
 
         let path_label = path.to_string_lossy();
-        let model_pair = neural_amp_modeler_rs::loader::load_and_build_model_from_bytes_named(
+        let model_pair = neural_amp_modeler_rs::loader::ModelLoader::from_bytes_named(
             &bytes,
             path_label.as_ref(),
-            sys,
-            true,
-            neural_amp_modeler_rs::loader::LoadOptions::default(),
         )
+        .channel_mode(neural_amp_modeler_rs::loader::ChannelMode::DualMono)
+        .load(sys)
         .map_err(|e| {
             Box::new(
                 NamDiagnostic::new(e.code(), sys)
@@ -155,15 +154,15 @@ impl<'a> NamClapMainThread<'a> {
         let mut prewarm_cost_ns = None;
 
         if buffer_size > 0 {
-            new_resampler = Some(Box::new(
-                NamResampler::new_simple_typed(host_rate, model_rate).map_err(|e| {
+            new_resampler = Some(Box::new(NamResampler::new(host_rate, model_rate).map_err(
+                |e| {
                     Box::new(
                         NamDiagnostic::new(e, sys)
                             .message("Failed to build polyphase resampler for model")
                             .param("error", e.to_string()),
                     )
-                })?,
-            ));
+                },
+            )?));
 
             let max_amp_frames = crate::clap::extensions::state_transaction::validate::compute_amp_model_max_buffer_size(
                 buffer_size,

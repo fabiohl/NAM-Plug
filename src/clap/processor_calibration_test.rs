@@ -88,7 +88,7 @@ mod tests {
             "output_mult_adj must be finite and positive, got {output_mult}"
         );
 
-        use neural_amp_modeler_rs::dsp::pipeline::DENORMAL_DITHER_OFFSET;
+        const DENORMAL_DITHER_OFFSET: f32 = 1.0e-11;
         let mut direct_in = vec![0.5f32; n];
         for val in direct_in.iter_mut() {
             *val = *val * input_mult + DENORMAL_DITHER_OFFSET;

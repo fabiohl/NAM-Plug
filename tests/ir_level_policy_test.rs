@@ -19,8 +19,9 @@ use clack_extensions::state::PluginState;
 use clack_host::prelude::*;
 use nam_plug::clap::test_util::{self, TestHost};
 use neural_amp_modeler_rs::common::params::ProcessingParams;
+use neural_amp_modeler_rs::dsp::cabsim::IrLevelPolicy;
 use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
-use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
+use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimLoadedIr;
 use neural_amp_modeler_rs::testing::wav::write_wav_f32;
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
@@ -221,10 +222,11 @@ fn t03_1_long_ir_is_not_truncated_at_8192_samples() {
 
     let wav_path = temp_wav_path("long_ir_16k");
     write_wav_f32(&wav_path, &long_ir, 48_000).expect("write long wav");
-    let loaded = CabSimIr::load(&wav_path, 48_000, false).expect("load");
-    assert_eq!(loaded.samples.len(), ir_len);
+    let loaded =
+        CabSimLoadedIr::load_from_path(&wav_path, 48_000, IrLevelPolicy::Preserved).expect("load");
+    assert_eq!(loaded.samples_l.len(), ir_len);
 
-    let engine = ConvEngine::new(&loaded.samples, 256).expect("conv engine");
+    let engine = ConvEngine::new(&loaded.samples_l, 256).expect("conv engine");
     assert!(engine.num_partitions() * 256 >= ir_len);
     let _ = std::fs::remove_file(&wav_path);
 }

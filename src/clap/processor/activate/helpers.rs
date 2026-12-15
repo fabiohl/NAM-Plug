@@ -43,10 +43,10 @@ pub(super) fn build_cab_sim_from_raw_samples(
     partition_size: usize,
     host_rate: u32,
 ) -> Result<Option<Box<CabSimPair>>, PluginError> {
-    use crate::clap::extensions::ir_level_policy::{IrLevelPolicy, apply_ir_level_policy};
-    use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
-    use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
-    use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
+    use crate::clap::extensions::ir_level_policy::{
+        IrLevelPolicy, apply_ir_level_policy, resample_ir_unit_dc,
+    };
+    use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimPair;
 
     if partition_size == 0 {
         return Ok(None);
@@ -78,7 +78,7 @@ pub(super) fn build_cab_sim_from_raw_samples(
 
     // Step 2: High-fidelity sample rate conversion if stored IR sample rate differs from the host DAW rate.
     let mut resolved_samples: Vec<f32> = if stored_rate > 0 && stored_rate != host_rate {
-        CabSimIr::resample(&samples_cow, stored_rate, host_rate).map_err(|e| {
+        resample_ir_unit_dc(&samples_cow, stored_rate, host_rate).map_err(|e| {
             static_plugin_error(
                 errors::dsp_resources::CABSIM_IR_RESAMPLE_FAILED,
                 format_args!("{stored_rate} Hz → {host_rate} Hz: {e}"),
@@ -93,30 +93,15 @@ pub(super) fn build_cab_sim_from_raw_samples(
     let _ = apply_ir_level_policy(&mut resolved_samples, policy, host_rate);
 
     // Step 3: Instantiate Uniform-Partitioned Overlap-Save (UPOLS) frequency-domain convolution engines for L/R channels.
-    let build_adapter = || -> Result<CabSimAdapter, PluginError> {
-        let engine = ConvEngine::new(&resolved_samples, partition_size).map_err(|e| {
+    let pair = CabSimPair::from_samples(&resolved_samples, None, host_rate, partition_size)
+        .map_err(|e| {
             static_plugin_error(
                 errors::dsp_resources::CABSIM_BUILD_FAILED,
-                format_args!("ConvEngine::new failed: {e:?}"),
+                format_args!("CabSimPair::from_samples failed: {e:?}"),
             )
         })?;
-        CabSimAdapter::new(Box::new(engine)).map_err(|e| {
-            static_plugin_error(
-                errors::dsp_resources::CABSIM_BUILD_FAILED,
-                format_args!("CabSimAdapter::new failed: {e:?}"),
-            )
-        })
-    };
 
-    let l = build_adapter()?;
-    let r = build_adapter()?;
-
-    Ok(Some(Box::new(CabSimPair {
-        l: Box::new(l),
-        r: Box::new(r),
-        sample_rate: host_rate,
-        ir_is_mono: true, // both adapters built from the same resolved kernel
-    })))
+    Ok(Some(pair))
 }
 
 pub(super) fn build_cab_slot_from_cold_storage(
@@ -154,7 +139,7 @@ pub(super) fn adapt_staged_model_for_host_config(
         host_buffer
     );
     let model_rate = m.new_stream.model_rate();
-    let new_res = NamResampler::new_simple_typed(host_rate, model_rate).map_err(|e| {
+    let new_res = NamResampler::new(host_rate, model_rate).map_err(|e| {
         static_plugin_error(
             errors::dsp_resources::RESAMPLER_BUILD_FAILED,
             format_args!("{e:?}"),

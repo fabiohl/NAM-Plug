@@ -166,14 +166,14 @@ impl<'a> NamClapProcessor<'a> {
             let new_resampler = if rate_matches {
                 None
             } else {
-                Some(Box::new(
-                    NamResampler::new_simple_typed(host_rate, model_rate).map_err(|e| {
+                Some(Box::new(NamResampler::new(host_rate, model_rate).map_err(
+                    |e| {
                         static_plugin_error(
                             errors::dsp_resources::RESAMPLER_BUILD_FAILED,
                             format_args!("{e:?}"),
                         )
-                    })?,
-                ))
+                    },
+                )?))
             };
             let new_stream = if stream_matches {
                 None

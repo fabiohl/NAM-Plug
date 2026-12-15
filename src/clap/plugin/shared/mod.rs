@@ -29,8 +29,8 @@ pub use state_blocks::{
 use crate::clap::plugin::lock::lock_cold;
 use clack_plugin::prelude::*;
 use neural_amp_modeler_rs::common::diagnostics::NamErrorCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Active plugin instance counter.
 /// Incremented in `new_shared()`, decremented in `NamClapShared::drop()`.
@@ -38,13 +38,21 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 /// so crash-reporting remains active as long as at least one instance exists.
 static ACTIVE_INSTANCES: AtomicU32 = AtomicU32::new(0);
 
+/// Serializes `ACTIVE_INSTANCES` transitions with `clear_shutdown_in_progress()` /
+/// `set_shutdown_in_progress()` so concurrent host teardown + creation cannot leave
+/// `SHUTDOWN_IN_PROGRESS` stuck `true` while an instance is active.
+static INSTANCE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
+
 /// Monotonic instance identifier generator for per-instance logging and diagnostics isolation.
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Increments the active instance counter.
 #[inline]
 pub(crate) fn bump_active_instances() {
-    let prev = ACTIVE_INSTANCES.fetch_add(1, Ordering::Release);
+    let _guard = INSTANCE_LIFECYCLE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let prev = ACTIVE_INSTANCES.fetch_add(1, Ordering::AcqRel);
     if prev == 0 {
         neural_amp_modeler_rs::common::panic_hook::clear_shutdown_in_progress();
     }
@@ -114,8 +122,11 @@ impl Drop for NamClapShared {
         log::debug!("NAM-Plug: NamClapShared dropped.");
         self.gui.cold.alive_fence.store(false, Ordering::Release); // pairs with Acquire load
         // Only signal shutdown when the last instance is destroyed.
+        let _guard = INSTANCE_LIFECYCLE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let prev = ACTIVE_INSTANCES
-            .try_update(Ordering::Release, Ordering::Relaxed, |val| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |val| {
                 Some(val.saturating_sub(1))
             })
             .unwrap_or(0);

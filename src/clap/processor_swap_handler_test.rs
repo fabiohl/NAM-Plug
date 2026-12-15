@@ -145,12 +145,7 @@ mod tests {
             ))
             .expect("CabSimAdapter must build"),
         );
-        Box::new(CabSimPair {
-            l,
-            r,
-            sample_rate: 48000,
-            ir_is_mono: true,
-        })
+        Box::new(CabSimPair::new(l, r, 48000, true))
     }
 
     /// Model envelope with no weights: exercises the resampler/stream swap
@@ -160,9 +155,7 @@ mod tests {
             generation,
             model_l: None,
             model_r: None,
-            new_resampler: Box::new(
-                NamResampler::new_simple_typed(48_000, 48_000).expect("bypass resampler"),
-            ),
+            new_resampler: Box::new(NamResampler::new(48_000, 48_000).expect("bypass resampler")),
             new_stream: Box::new(
                 StreamingResampleBuffer::new(48_000, 48_000, N).expect("stream adapter"),
             ),
@@ -703,9 +696,7 @@ mod tests {
             generation,
             model_l: Some(make_linear()),
             model_r: Some(make_linear()),
-            new_resampler: Box::new(
-                NamResampler::new_simple_typed(48_000, 48_000).expect("resampler"),
-            ),
+            new_resampler: Box::new(NamResampler::new(48_000, 48_000).expect("resampler")),
             new_stream: Box::new(StreamingResampleBuffer::new(48_000, 48_000, N).expect("stream")),
             model_rate: 48_000,
             input_mult_adj: 1.0,
@@ -772,7 +763,7 @@ mod tests {
                         model_l: Some(make_linear()),
                         model_r: Some(make_linear()),
                         new_resampler: Box::new(
-                            NamResampler::new_simple_typed(48_000, 48_000).expect("resampler"),
+                            NamResampler::new(48_000, 48_000).expect("resampler"),
                         ),
                         new_stream: Box::new(
                             StreamingResampleBuffer::new(48_000, 48_000, N).expect("stream"),

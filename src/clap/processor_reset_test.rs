@@ -36,7 +36,6 @@ mod tests {
         make_test_plugin_with_harness, perform_restart, process_block_harness,
     };
     use crate::clap::plugin::shared::CONFIG_ID_MONO;
-    #[cfg(any(feature = "dual-mono", feature = "heap-audit"))]
     use crate::clap::plugin::shared::CONFIG_ID_STEREO;
     #[cfg(feature = "heap-audit")]
     use crate::clap::test_util::{StereoTestBuffers, process_stereo_block_prealloc};
@@ -774,7 +773,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_reset_dual_mono_stereo_mode_equivalence_and_tail_clear() {
         let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
@@ -919,7 +917,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "dual-mono")]
     #[test]
     fn test_non_finite_containment_dual_mono_stereo_recovers() {
         use neural_amp_modeler_rs::common::spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED;
@@ -1341,7 +1338,6 @@ mod tests {
 
         let layouts: &[(u32, &str)] = &[
             (CONFIG_ID_MONO, "Mono (1 chain)"),
-            #[cfg(feature = "dual-mono")]
             (CONFIG_ID_STEREO, "Stereo (2 chains)"),
         ];
 

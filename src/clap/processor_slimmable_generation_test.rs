@@ -440,10 +440,8 @@ mod tests {
                 model_l,
                 model_r: None,
                 new_resampler: Box::new(
-                    neural_amp_modeler_rs::dsp::resampler::NamResampler::new_simple_typed(
-                        host_rate, model_rate,
-                    )
-                    .expect("resampler"),
+                    neural_amp_modeler_rs::dsp::resampler::NamResampler::new(host_rate, model_rate)
+                        .expect("resampler"),
                 ),
                 new_stream: crate::clap::plugin::build_stream_adapter(host_rate, model_rate, N)
                     .expect("streaming adapter"),

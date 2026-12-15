@@ -47,7 +47,6 @@ fn test_audio_ports_default_is_mono() {
 fn test_audio_ports_config_declarations_and_switching() {
     let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
     let handle = instance.plugin_handle();
-    #[cfg_attr(not(feature = "dual-mono"), expect(unused_variables))]
     let ports_ext = handle
         .get_extension::<PluginAudioPorts>()
         .expect("PluginAudioPorts must be declared");
@@ -59,10 +58,7 @@ fn test_audio_ports_config_declarations_and_switching() {
         .expect("PluginAudioPortsConfigInfo must be declared");
 
     // Configurations declared: Mono (and Stereo only when dual-mono is enabled).
-    #[cfg(feature = "dual-mono")]
     assert_eq!(config_ext.count(&handle), 2);
-    #[cfg(not(feature = "dual-mono"))]
-    assert_eq!(config_ext.count(&handle), 1);
 
     let mut cfg_buf = AudioPortsConfigBuffer::new();
     let cfg0 = config_ext
@@ -76,7 +72,6 @@ fn test_audio_ports_config_declarations_and_switching() {
     assert_eq!(main_in0.channel_count, 1);
     assert_eq!(main_in0.port_type, Some(AudioPortType::MONO));
 
-    #[cfg(feature = "dual-mono")]
     {
         let cfg1 = config_ext
             .get(&handle, 1, &mut cfg_buf)
@@ -96,7 +91,6 @@ fn test_audio_ports_config_declarations_and_switching() {
         Some(ClapId::new(CONFIG_ID_MONO))
     );
 
-    #[cfg(feature = "dual-mono")]
     {
         // Switch to Stereo configuration.
         config_ext
@@ -131,14 +125,6 @@ fn test_audio_ports_config_declarations_and_switching() {
         assert_eq!(port_in_mono.channel_count, 1);
         assert_eq!(port_in_mono.port_type, Some(AudioPortType::MONO));
     }
-    #[cfg(not(feature = "dual-mono"))]
-    {
-        assert!(
-            config_ext
-                .select(&handle, ClapId::new(CONFIG_ID_STEREO))
-                .is_err()
-        );
-    }
 
     // Unknown configuration ID must be rejected.
     assert!(config_ext.select(&handle, ClapId::new(999)).is_err());
@@ -158,7 +144,6 @@ fn test_audio_ports_config_rejected_while_active() {
         .get_extension::<PluginAudioPortsConfig>()
         .expect("PluginAudioPortsConfig must be declared");
 
-    #[cfg(feature = "dual-mono")]
     {
         // Selecting configuration while active must fail.
         assert!(
@@ -175,14 +160,6 @@ fn test_audio_ports_config_rejected_while_active() {
                 .select(&handle, ClapId::new(CONFIG_ID_STEREO))
                 .is_ok(),
             "Audio ports configuration change must succeed when deactivated"
-        );
-    }
-    #[cfg(not(feature = "dual-mono"))]
-    {
-        assert!(
-            config_ext
-                .select(&handle, ClapId::new(CONFIG_ID_STEREO))
-                .is_err()
         );
     }
 }
@@ -270,8 +247,5 @@ fn test_audio_ports_config_vs_two_mono_ports_protocol_comparison() {
     assert_eq!(ports_ext.count(&handle, false), 1);
 
     // The configuration count is 2 with dual-mono, or 1 without.
-    #[cfg(feature = "dual-mono")]
     assert_eq!(config_ext.count(&handle), 2);
-    #[cfg(not(feature = "dual-mono"))]
-    assert_eq!(config_ext.count(&handle), 1);
 }

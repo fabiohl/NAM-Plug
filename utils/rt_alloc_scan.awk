@@ -22,6 +22,15 @@
 #     rings. It is called only from `activate()`, i.e. the plugin-side
 #     continuation of the documented off-RT allocation site.
 #   - `Arc::clone` is a refcount bump, never an allocation — not flagged.
+#   - `extensions/cabinet.rs` is scanned in full; its off-RT builders/UI helpers
+#     (`impl CabUiMeta`, `disambiguated_cab_label`, `prewarm_model_to_completion`,
+#     `build_cab_nam_from_bytes`, `build_cab_nam_slot_for_host`,
+#     `build_cab_nam_from_cold`, `build_cab_nam_from_shared`,
+#     `reset_and_prewarm_off_rt`) are skipped by name. Every remaining item in
+#     the file is reachable from the RT path or is allocation-free.
+#   - `plugin/command_scheduler.rs` is scanned only from
+#     `impl<'a> CommandConsumer<'a> {` onward (the RT-reachable consumer and
+#     `SwapRing` surface); everything above it is the main-thread push path.
 #
 # Exit status: 0 when the scanned code is clean, 1 when any pattern matches
 # (fail-closed). This is a structural guard that complements the dynamic
@@ -178,6 +187,7 @@ FNR == 1 {
     pending_test = 0
     region_depth = 0
     seen_open = 0
+    cmd_rt_started = 0
 }
 
 {
@@ -228,6 +238,30 @@ FNR == 1 {
         depth_count(s)
         maybe_close_region()
         next
+    }
+
+    # --- Off-RT regions inside RT-reachable `extensions/cabinet.rs` ---
+    # The RT surface (slot accessors, `process_block`, `drain_tail`,
+    # `retire_to_gc`) performs no allocation; every skip below is an
+    # off-RT builder / UI / prewarm helper.
+    if (skipping == 0 && FILENAME ~ /extensions\/cabinet\.rs$/ &&
+        ($0 ~ /^[ \t]*impl[ \t]+CabUiMeta[ \t]*\{/ ||
+         $0 ~ /^[ \t]*(pub(\(crate\)|\(super\))?[ \t]+)?fn[ \t]+(disambiguated_cab_label|prewarm_model_to_completion|build_cab_nam_from_bytes|build_cab_nam_slot_for_host|build_cab_nam_from_cold|build_cab_nam_from_shared|reset_and_prewarm_off_rt)[ \t]*\(/)) {
+        begin_region()
+        depth_count(s)
+        maybe_close_region()
+        next
+    }
+
+    # --- `plugin/command_scheduler.rs`: only the consumer half is RT-reachable ---
+    # Everything above `impl<'a> CommandConsumer<'a> {` is the main-thread
+    # push path (coalescing, boxed payloads) and is skipped wholesale.
+    if (skipping == 0 && FILENAME ~ /plugin\/command_scheduler\.rs$/ && !cmd_rt_started) {
+        if ($0 ~ /^impl<'a> CommandConsumer<'a> \{/) {
+            cmd_rt_started = 1
+        } else {
+            next
+        }
     }
 
     # --- Inside a skip region: only track braces ---

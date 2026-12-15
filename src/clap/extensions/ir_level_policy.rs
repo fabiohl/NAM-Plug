@@ -8,10 +8,10 @@
 //! All operations here are strictly off-RT.
 
 use neural_amp_modeler_rs::common::diagnostics::{NamDiagnostic, NamErrorCode, SystemSnapshot};
-use neural_amp_modeler_rs::dsp::cabsim::adapter::{CabSimAdapter, CabSimPair};
-use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
-use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
+use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimPair;
+use neural_amp_modeler_rs::dsp::cabsim::resample_ir_aligned;
 use std::borrow::Cow;
+use std::io;
 
 /// Level policy applied to a cabinet impulse response before convolution.
 ///
@@ -30,6 +30,18 @@ pub(crate) fn apply_ir_level_policy(
     neural_amp_modeler_rs::dsp::cabsim::apply_ir_level_policy(samples, policy, target_rate)
 }
 
+/// Resamples a raw IR to `to` Hz with unit DC gain, matching the legacy plugin
+/// convention: the engine's aligned resampler scales by `from / to` to preserve
+/// the physical integral, which the plugin level policy compensates explicitly.
+pub(crate) fn resample_ir_unit_dc(samples: &[f32], from: u32, to: u32) -> io::Result<Vec<f32>> {
+    let mut resampled = resample_ir_aligned(samples, from, to)?;
+    let restore = to as f32 / from as f32;
+    for sample in &mut resampled {
+        *sample *= restore;
+    }
+    Ok(resampled)
+}
+
 /// Resamples the raw IR to `host_rate` (when `original_rate` differs) and applies
 /// `policy` at `host_rate`, returning the leveled kernel and the policy gain.
 pub(crate) fn resolve_leveled_kernel(
@@ -40,15 +52,16 @@ pub(crate) fn resolve_leveled_kernel(
     sys: &SystemSnapshot,
 ) -> Result<(Vec<f32>, f32), Box<NamDiagnostic>> {
     let resolved: Cow<'_, [f32]> = if original_rate > 0 && original_rate != host_rate {
-        let resampled = CabSimIr::resample(raw_samples, original_rate, host_rate).map_err(|e| {
-            Box::new(
-                NamDiagnostic::new(NamErrorCode::IrLoadFailed, sys)
-                    .message(format!(
-                        "Failed to resample cab-sim IR ({original_rate} Hz -> {host_rate} Hz)"
-                    ))
-                    .param("error", e.to_string()),
-            )
-        })?;
+        let resampled =
+            resample_ir_unit_dc(raw_samples, original_rate, host_rate).map_err(|e| {
+                Box::new(
+                    NamDiagnostic::new(NamErrorCode::IrLoadFailed, sys)
+                        .message(format!(
+                            "Failed to resample cab-sim IR ({original_rate} Hz -> {host_rate} Hz)"
+                        ))
+                        .param("error", e.to_string()),
+                )
+            })?;
         Cow::Owned(resampled)
     } else {
         Cow::Borrowed(raw_samples)
@@ -72,34 +85,15 @@ pub(crate) fn build_cabsim_pair_from_raw(
     let (leveled, _gain) =
         resolve_leveled_kernel(raw_samples, original_rate, host_rate, policy, sys)?;
 
-    let build_adapter = || {
-        ConvEngine::new(&leveled, partition_size)
-            .map_err(|e| {
-                Box::new(
-                    NamDiagnostic::new(e, sys)
-                        .message("Failed to build convolution engine for cab-sim IR")
-                        .hint("The IR samples require more memory than available."),
-                )
-            })
-            .and_then(|engine| {
-                CabSimAdapter::new(Box::new(engine)).map_err(|e| {
-                    Box::new(
-                        NamDiagnostic::new(e, sys)
-                            .message("Failed to build cab-sim convolution adapter")
-                            .hint("The IR samples require more memory than available."),
-                    )
-                })
-            })
-    };
-
-    let l = build_adapter()?;
-    let r = build_adapter()?;
-    Ok(CabSimPair {
-        l: Box::new(l),
-        r: Box::new(r),
-        sample_rate: host_rate,
-        ir_is_mono: true, // both adapters built from the same leveled kernel
-    })
+    CabSimPair::from_samples(&leveled, None, host_rate, partition_size)
+        .map(|pair| *pair)
+        .map_err(|e| {
+            Box::new(
+                NamDiagnostic::new(e, sys)
+                    .message("Failed to build cab-sim convolution adapter")
+                    .hint("The IR samples require more memory than available."),
+            )
+        })
 }
 
 #[cfg(test)]

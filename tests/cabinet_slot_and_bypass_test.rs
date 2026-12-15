@@ -690,10 +690,8 @@ fn t08_2_single_slot_exclusivity_metadata_isolation_and_oracle_parity() {
 
     let data = parse_nam_json(&lin_json).expect("parse");
     let in_l64: Vec<f64> = in_l.iter().map(|&x| f64::from(x)).collect();
-    #[cfg(feature = "dual-mono")]
     let in_r64: Vec<f64> = in_r.iter().map(|&x| f64::from(x)).collect();
     let oracle_l = oracle_forward(&data, &in_l64, &PrecisionConfig::default());
-    #[cfg(feature = "dual-mono")]
     let oracle_r = oracle_forward(&data, &in_r64, &PrecisionConfig::default());
     for i in 4..BLOCK {
         assert!(
@@ -702,7 +700,6 @@ fn t08_2_single_slot_exclusivity_metadata_isolation_and_oracle_parity() {
             out_l[i],
             oracle_l[i]
         );
-        #[cfg(feature = "dual-mono")]
         assert!(
             (f64::from(_out_r[i]) - oracle_r[i]).abs() < 1e-6,
             "Linear dual-mono R mismatch at {i}: got {}, expected {}",
@@ -752,7 +749,6 @@ fn t08_2_single_slot_exclusivity_metadata_isolation_and_oracle_parity() {
     let (namb_l, _namb_r) = process_blocks(&mut proc, &in_l, &in_r, BLOCK, |_, _| {});
     for i in 4..BLOCK {
         assert!((f64::from(namb_l[i]) - oracle_l[i]).abs() < 1e-6);
-        #[cfg(feature = "dual-mono")]
         assert!((f64::from(_namb_r[i]) - oracle_r[i]).abs() < 1e-6);
     }
     instance.deactivate(proc.stop_processing());
@@ -1058,7 +1054,6 @@ fn t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit() {
     assert!(out_l.iter().chain(out_r.iter()).all(|x| x.is_finite()));
     assert!(audit_l.iter().chain(audit_r.iter()).all(|x| x.is_finite()));
     // In steady 1->2 cab (blk 5), 0.8 != 0.4 keeps L and R genuinely distinct (never mono-mirrored).
-    #[cfg(feature = "dual-mono")]
     {
         let idx = BLOCK * 5 + 32;
         assert!(
@@ -1089,7 +1084,6 @@ fn t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit() {
     let in_r = vec![-0.1f32; BLOCK * 2]; // amp outputs 0.5, -0.1 -> cab averages 0.2 -> L=0.16, R=0.08
     let (dm_l, _dm_r) = process_blocks(&mut proc2, &in_l, &in_r, BLOCK, |_, _| {});
     let chk = BLOCK + 32;
-    #[cfg(feature = "dual-mono")]
     {
         assert!(
             (dm_l[chk] - 0.16).abs() < 1e-4,
@@ -1102,12 +1096,6 @@ fn t08_4_1to2_amp_and_1to2_cab_daw_matrix_and_zero_alloc_audit() {
             _dm_r[chk]
         );
     }
-    #[cfg(not(feature = "dual-mono"))]
-    assert!(
-        (dm_l[chk] - 0.40).abs() < 1e-4,
-        "mono expected 0.40, got {}",
-        dm_l[chk]
-    );
     instance.deactivate(proc2.stop_processing());
 
     for p in [seq_1x2_amp, cab_1x2_path, amp_1x1] {

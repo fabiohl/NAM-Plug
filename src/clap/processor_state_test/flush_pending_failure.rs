@@ -3,7 +3,7 @@
 
 //! T1.1 (F-RB-01): `flush_pending_model` must not silently discard a deferred
 //! model on resource-build failure. A deferred load flushed with an invalid
-//! host rate (forcing `NamResampler::new_simple` to fail) must return `Err`,
+//! host rate (forcing `NamResampler::new` to fail) must return `Err`,
 //! retain the `PendingModel` for retry, set `RT_STATUS_MODEL_LOAD_FAILED` and
 //! surface `ui_load_error` + `ui_load_error_msg`.
 //!
@@ -42,7 +42,7 @@ fn test_flush_pending_failure_retains_model_and_signals_error() {
         "model must be deferred in pending_model before activation"
     );
 
-    // Force `NamResampler::new_simple` to fail at flush time: host rate 1000 Hz
+    // Force `NamResampler::new` to fail at flush time: host rate 1000 Hz
     // is outside the supported 4_000..=384_000 Hz range. buffer_size > 0 so the
     // flush proceeds past the still-deferred early return.
     mt.shared.cold.sample_rate.store(1000, Ordering::Relaxed);

@@ -792,10 +792,7 @@ fn test_watchdog_timer_drains_gc_channel() {
         let tx = tx_guard.as_mut().expect("gc_tx present in ColdShared");
         for _ in 0..30 {
             let item = neural_amp_modeler_rs::common::spsc::GcItem::CabSimSwap(Box::new(
-                neural_amp_modeler_rs::common::spsc::CabSimSwapPayload {
-                    generation: 42,
-                    pair: None,
-                },
+                neural_amp_modeler_rs::common::spsc::CabSimSwapPayload::new(42, None),
             ));
             let _ = tx.push(item);
         }

@@ -414,9 +414,6 @@ fn process_through_clap_stereo(
 
     // Stereo parity requires the plugin's dual-mono port config: with the
     // default mono config the right channel is a dry passthrough by design.
-    #[cfg(not(feature = "dual-mono"))]
-    let _ = select_stereo;
-    #[cfg(feature = "dual-mono")]
     if select_stereo {
         use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
         let handle = instance.plugin_handle();
@@ -569,7 +566,7 @@ fn reference_resample(signal: &[f32], from_sr: u32, to_sr: u32) -> Vec<f32> {
     if from_sr == to_sr {
         return signal.to_vec();
     }
-    let mut rs = NamResampler::new_simple(to_sr, from_sr)
+    let mut rs = NamResampler::new(to_sr, from_sr)
         .unwrap_or_else(|e| panic!("reference_resample {from_sr} Hz → {to_sr} Hz failed: {e}"));
     let est = (signal.len() as f64 * to_sr as f64 / from_sr as f64).ceil() as usize + 512;
     let mut out_l = vec![0.0f32; est];
@@ -612,8 +609,8 @@ fn resampler_latency_samples(host_sr: u32, model_sr: u32) -> usize {
     if host_sr == model_sr {
         return 0;
     }
-    NamResampler::new_simple(host_sr, model_sr)
-        .map(|r| r.latency_samples(host_sr) as usize)
+    NamResampler::new(host_sr, model_sr)
+        .map(|r| r.latency_samples() as usize)
         .unwrap_or(0)
 }
 
@@ -1292,7 +1289,6 @@ fn test_clap_parity_smoke() {
 /// Deterministic, content-distinct signal for the right channel: a reversed
 /// sweep (2 kHz → 20 Hz) with a different harmonic mix, so the two channels
 /// never carry the same waveform.
-#[cfg(feature = "dual-mono")]
 fn generate_stress_signal_right(sample_rate: f64, duration_secs: f64) -> Vec<f32> {
     let n = (sample_rate * duration_secs) as usize;
     let mut signal = Vec::with_capacity(n);
@@ -1318,7 +1314,6 @@ fn generate_stress_signal_right(sample_rate: f64, duration_secs: f64) -> Vec<f32
 /// This closes the matrix gap where L≡R input cannot distinguish per-channel
 /// processing from a duplicated mono path (e.g. an accidental L→R copy or a
 /// cross-wired channel swap would pass the identical-input tests).
-#[cfg(feature = "dual-mono")]
 #[test]
 #[ignore = "requires NAMCore C++ render + release CLAP .so"]
 fn test_clap_parity_asymmetric_stereo() {

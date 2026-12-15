@@ -217,67 +217,18 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
     input_clipped: &mut bool,
     process_mono: bool,
 ) {
-    #[cfg(feature = "dual-mono")]
     let stereo = !process_mono;
-    #[cfg(not(feature = "dual-mono"))]
-    let _stereo = false;
-    #[cfg(not(feature = "dual-mono"))]
-    let _ = (_stereo, process_mono);
     // Fast path: gain is stable — single SIMD multiply with the exact target.
     if smoother.is_settled() {
         smoother.snap_to_target();
         let gain = smoother.target_value();
-        #[cfg(feature = "dual-mono")]
-        {
-            if stereo {
-                if detect_clip {
-                    // SAFETY: buf_l and buf_r slices are valid for length n.
-                    let clipped = unsafe {
-                        neural_amp_modeler_rs::math::dsp::gain::apply_gain_and_detect_clipping_stereo(
-                            &mut buf_l[offset..offset + n],
-                            &mut buf_r[offset..offset + n],
-                            gain,
-                        )
-                    };
-                    if clipped {
-                        *input_clipped = true;
-                    }
-                } else {
-                    // SAFETY: buf_l and buf_r slices are valid for length n.
-                    unsafe {
-                        neural_amp_modeler_rs::math::dsp::gain::apply_gain_stereo(
-                            &mut buf_l[offset..offset + n],
-                            &mut buf_r[offset..offset + n],
-                            gain,
-                        );
-                    }
-                }
-            } else if detect_clip {
-                // SAFETY: buf_l slice is valid for length n.
-                let clipped = unsafe {
-                    neural_amp_modeler_rs::math::dsp::gain::apply_gain_and_detect_clipping_mono(
-                        &mut buf_l[offset..offset + n],
-                        gain,
-                    )
-                };
-                if clipped {
-                    *input_clipped = true;
-                }
-            } else {
-                neural_amp_modeler_rs::math::dsp::gain::apply_gain_simd(
-                    &mut buf_l[offset..offset + n],
-                    gain,
-                );
-            }
-        }
-        #[cfg(not(feature = "dual-mono"))]
-        {
-            let _ = buf_r;
+        if stereo {
             if detect_clip {
-                // SAFETY: buf_l slice is valid for length n.
+                // SAFETY: buf_l and buf_r slices are valid for length n.
                 let clipped = unsafe {
-                    neural_amp_modeler_rs::math::dsp::gain::apply_gain_and_detect_clipping_mono(
+                    neural_amp_modeler_rs::math::dsp::gain::apply_gain_and_detect_clipping_stereo(
                         &mut buf_l[offset..offset + n],
+                        &mut buf_r[offset..offset + n],
                         gain,
                     )
                 };
@@ -285,11 +236,31 @@ pub(crate) fn apply_iir_gain_ramp_sub_block(
                     *input_clipped = true;
                 }
             } else {
-                neural_amp_modeler_rs::math::dsp::gain::apply_gain_simd(
+                // SAFETY: buf_l and buf_r slices are valid for length n.
+                unsafe {
+                    neural_amp_modeler_rs::math::dsp::gain::apply_gain_stereo(
+                        &mut buf_l[offset..offset + n],
+                        &mut buf_r[offset..offset + n],
+                        gain,
+                    );
+                }
+            }
+        } else if detect_clip {
+            // SAFETY: buf_l slice is valid for length n.
+            let clipped = unsafe {
+                neural_amp_modeler_rs::math::dsp::gain::apply_gain_and_detect_clipping_mono(
                     &mut buf_l[offset..offset + n],
                     gain,
-                );
+                )
+            };
+            if clipped {
+                *input_clipped = true;
             }
+        } else {
+            neural_amp_modeler_rs::math::dsp::gain::apply_gain_simd(
+                &mut buf_l[offset..offset + n],
+                gain,
+            );
         }
         return;
     }
@@ -322,20 +293,13 @@ fn apply_iir_gain_ramp_slow(
     input_clipped: &mut bool,
     process_mono: bool,
 ) {
-    #[cfg(feature = "dual-mono")]
     let stereo = !process_mono;
-    #[cfg(not(feature = "dual-mono"))]
-    let _ = process_mono;
 
     let slice_l = &mut buf_l[offset..offset + n];
-    #[cfg(feature = "dual-mono")]
     let slice_r = &mut buf_r[offset..offset + n];
-    #[cfg(not(feature = "dual-mono"))]
-    let _ = buf_r;
 
     // `tick()` keeps the accumulator in f64 and snaps exactly on convergence,
     // so the ramp can never stall at an f32 ULP fixed point.
-    #[cfg(feature = "dual-mono")]
     if stereo {
         for (p_l, p_r) in slice_l.iter_mut().zip(slice_r.iter_mut()) {
             let gain = smoother.tick();
@@ -347,22 +311,15 @@ fn apply_iir_gain_ramp_slow(
             *p_l *= smoother.tick();
         }
     }
-    #[cfg(not(feature = "dual-mono"))]
-    for p_l in slice_l.iter_mut() {
-        *p_l *= smoother.tick();
-    }
 
     if detect_clip {
         let max_l = slice_l.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
-        #[cfg(feature = "dual-mono")]
         let clipped = if stereo {
             let max_r = slice_r.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
             max_l > 1.0 || max_r > 1.0
         } else {
             max_l > 1.0
         };
-        #[cfg(not(feature = "dual-mono"))]
-        let clipped = max_l > 1.0;
 
         if clipped {
             *input_clipped = true;

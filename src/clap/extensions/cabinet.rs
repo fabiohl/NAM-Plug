@@ -23,33 +23,10 @@ use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimPair;
 use neural_amp_modeler_rs::dsp::cabsim::compute_nam_tail_budget;
 use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
 use neural_amp_modeler_rs::dsp::resampling::{MAX_STREAM_BLOCK, StreamingResampleBuffer};
-use neural_amp_modeler_rs::loader::{LoadOptions, load_and_build_model_from_bytes_named};
+use neural_amp_modeler_rs::loader::{ChannelMode, ModelLoader, validate_host_model_geometry};
 use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-
-/// Validates that `model` exposes `1 -> 1` or `1 -> 2` external channel geometry
-/// and that any nested `Container` submodels match that geometry uniformly.
-pub(crate) fn validate_supported_host_model_geometry(
-    model: &StaticModel,
-) -> Result<(usize, usize), (usize, usize)> {
-    let in_ch = model.in_channels();
-    let out_ch = model.num_output_channels();
-    if !matches!((in_ch, out_ch), (1, 1) | (1, 2)) {
-        return Err((in_ch, out_ch));
-    }
-    if let StaticModel::Container(container) = model {
-        for (_, sub) in container.submodels() {
-            let sub_in = sub.in_channels();
-            let sub_out = sub.num_output_channels();
-            if sub_in != in_ch || sub_out != out_ch {
-                return Err((sub_in, sub_out));
-            }
-            validate_supported_host_model_geometry(sub)?;
-        }
-    }
-    Ok((in_ch, out_ch))
-}
 
 /// Supported file formats for the single cabinet slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -563,14 +540,15 @@ pub fn build_cab_nam_from_bytes(
     }
 
     let source_label = path_for_diag.to_string_lossy();
-    let loaded = load_and_build_model_from_bytes_named(
-        bytes,
-        source_label.as_ref(),
-        sys,
-        dual_mono,
-        LoadOptions::default(),
-    )
-    .map_err(|e| Box::new(NamDiagnostic::new(e.code(), sys).message(e.to_string())))?;
+    let channel_mode = if dual_mono {
+        ChannelMode::DualMono
+    } else {
+        ChannelMode::Mono
+    };
+    let loaded = ModelLoader::from_bytes_named(bytes, source_label.as_ref())
+        .channel_mode(channel_mode)
+        .load(sys)
+        .map_err(|e| Box::new(NamDiagnostic::new(e.code(), sys).message(e.to_string())))?;
 
     let mut model_l = loaded.model_l.ok_or_else(|| {
         Box::new(
@@ -578,7 +556,8 @@ pub fn build_cab_nam_from_bytes(
                 .message("Cabinet NAM build returned empty left model"),
         )
     })?;
-    let (cab_in_ch, cab_out_ch) = validate_supported_host_model_geometry(&model_l).map_err(|(in_ch, out_ch)| {
+    validate_host_model_geometry(&model_l).map_err(|e| {
+        let (in_ch, out_ch) = e.channels();
         Box::new(
             NamDiagnostic::new(NamErrorCode::InvalidModelTopology, sys)
                 .message(format!(
@@ -587,6 +566,7 @@ pub fn build_cab_nam_from_bytes(
                 .hint("Multi-input, >2-channel, or inconsistent container models are not supported in the cabinet slot."),
         )
     })?;
+    let (cab_in_ch, cab_out_ch) = (model_l.in_channels(), model_l.num_output_channels());
     let mut model_r = if cab_out_ch == 2 {
         None
     } else {
@@ -594,10 +574,12 @@ pub fn build_cab_nam_from_bytes(
     };
     if cab_out_ch == 1
         && let Some(ref mr) = model_r
-        && let Err((in_ch, out_ch)) =
-            validate_supported_host_model_geometry(mr).and_then(|(ri, ro)| {
+        && let Err((in_ch, out_ch)) = validate_host_model_geometry(mr)
+            .map_err(|e| e.channels())
+            .and_then(|()| {
+                let (ri, ro) = (mr.in_channels(), mr.num_output_channels());
                 if ri == cab_in_ch && ro == cab_out_ch {
-                    Ok((ri, ro))
+                    Ok(())
                 } else {
                     Err((ri, ro))
                 }
@@ -699,17 +681,9 @@ pub fn build_cab_nam_slot_for_host(
     max_block: usize,
 ) -> Result<(CabSlotDsp, CabNamMeta), String> {
     let sys = SystemSnapshot::capture();
-    build_cab_nam_from_bytes(
-        bytes,
-        kind,
-        path_for_diag,
-        host_rate,
-        max_block,
-        cfg!(feature = "dual-mono"),
-        &sys,
-    )
-    .map(|(slot, meta)| (CabSlotDsp::NamModel(slot), meta))
-    .map_err(|e| e.to_string())
+    build_cab_nam_from_bytes(bytes, kind, path_for_diag, host_rate, max_block, true, &sys)
+        .map(|(slot, meta)| (CabSlotDsp::NamModel(slot), meta))
+        .map_err(|e| e.to_string())
 }
 
 /// Rebuilds a neural [`CabSlotDsp`] from `ColdShared::cab_nam_raw_bytes`

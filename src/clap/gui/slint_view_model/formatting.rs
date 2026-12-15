@@ -243,15 +243,10 @@ impl StatusBarCache {
 /// Human-readable label for the runtime-detected SIMD backend actually
 /// dispatching the neural inference math (Finding F6).
 #[inline]
-#[expect(
-    deprecated,
-    reason = "Avx512VnniBf16 must stay handled for match exhaustiveness"
-)]
 pub(super) fn simd_badge_text(isa: InstructionSet) -> &'static str {
     match isa {
         InstructionSet::Avx2 => "AVX2+FMA",
         InstructionSet::Avx512 => "AVX-512",
-        InstructionSet::Avx512VnniBf16 => "AVX-512 VNNI+BF16",
         _ => "UNKNOWN",
     }
 }

@@ -91,7 +91,6 @@ The underlying DSP engine (`NeuralAmpModeler-rs`) provides an optional `rt-harde
 
 | Feature Flag | Default | Description                                                                                                                                                                                                                                                   |
 |:------------ |:------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dual-mono`  | Yes     | Enables two independent, identical L/R dual-mono inference and CabSim IR convolution chains with zero channel crosstalk, plus dynamic adaptive stereo VU metering and port announcement. Without this feature, only the Mono port configuration is announced. |
 | `testing`    | No      | Enables internal test harnesses, fixture resolution, and the testing-only binaries listed above.                                                                                                                                                              |
 | `heap-audit` | No      | Activates the global allocation counting allocator (`CountingAllocator`) for RT-safety verification.                                                                                                                                                          |
 | `gui-x11`    | No      | Enables display-server GUI lifecycle tests; exercised only by the dedicated Xvfb `gui` phase of `utils/tests-long.sh`.                                                                                                                                        |
@@ -237,7 +236,7 @@ NAM-Plug negotiates channel configurations using standard CLAP `audio-ports-conf
 
 - **Design Comparison:** Declaring two independent mono ports (`Port 0` and `Port 1`) violates standard DAW track semantics; DAWs (such as Bitwig, Reaper) treat `Port 1` as an auxiliary sidechain or secondary bus rather than the Right channel of a stereo track. In contrast, `audio-ports-config` allows declaring full layout sets over a single main port:
   - **Config 0 (`Mono`, default):** 1 main port with 1 channel. Maintains backward compatibility with mono-only sessions and provides zero-overhead mono processing. In mono mode, only the active channel (L) is processed; the inactive side remains in full bypass with zero DSP CPU consumption.
-  - **Config 1 (`Stereo` / Dual-Mono):** 1 main port with 2 channels (announced strictly when compiled with the `dual-mono` feature). Enables two independent, identical L/R dual-mono inference chains and independent CabSim IR convolution pairs (`CabSimPair`) with zero channel crosstalk.
+  - **Config 1 (`Stereo` / Dual-Mono):** 1 main port with 2 channels (always announced; the former `dual-mono` Cargo feature no longer exists). Enables two independent, identical L/R dual-mono inference chains and independent CabSim IR convolution pairs (`CabSimPair`) with zero channel crosstalk.
 - **Strict Host Negotiation (No Automatic Track Adaptation):** If the host does not invoke `PluginAudioPortsConfig::select()`, Config 0 (`Mono`) remains active. The plugin does NOT attempt automatic, heuristic content-based or track-type sniffing; audio routing and port width are negotiated strictly through the CLAP extension contract.
 - **Deactivation Invariant:** Reconfiguration via `PluginAudioPortsConfig::select()` is permitted only while the plugin is deactivated (`is_processing == false`).
 - **Activation & Precision Safety:** `PluginAudioPortsActivation` governs port 0 activation. Requests with `SampleSize::Float64` are strictly rejected (`return false`) because NAM-Plug's DSP kernels run exclusively in IEEE-754 32-bit float (`f32`).
@@ -707,7 +706,7 @@ To protect legacy CPUs from crashing with `SIGILL` upon plugin load:
 Enforces zero heap allocation on the audio thread:
 
 - Global memory interceptor (`CountingAllocator`) active under `--features "testing,heap-audit"`.
-- Static AST scanner (`utils/verify_no_rt_alloc.sh`) asserting zero `Box`, `Vec`, or `format!` calls in `src/clap/processor/`.
+- Static AST scanner (`utils/verify_no_rt_alloc.sh`) asserting zero `Box`, `Vec`, or `format!` calls in `src/clap/processor/` and in the RT-reachable regions of `src/clap/extensions/cabinet.rs` and `src/clap/plugin/command_scheduler.rs`.
 - Codegen verifier (`utils/verify_rt_codegen.sh`) disassembling the `.so` with `objdump` to verify zero `malloc`/`free`, zero `div`/`idiv` in hot loops, and zero `__tls_get_addr` calls.
 
 ### 9.5 Headless GUI Testing (Xvfb)

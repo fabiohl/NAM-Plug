@@ -364,7 +364,7 @@ mod tests {
             generation,
             model_l: None,
             model_r: None,
-            new_resampler: Box::new(NamResampler::new_simple_typed(48000, rate).unwrap()),
+            new_resampler: Box::new(NamResampler::new(48000, rate).unwrap()),
             new_stream: build_stream_adapter(48000, rate, 256).unwrap(),
             model_rate: rate,
             input_mult_adj: 1.0,
@@ -435,7 +435,7 @@ mod tests {
                 generation: 5,
                 model_l: None,
                 model_r: None,
-                new_resampler: Box::new(NamResampler::new_simple_typed(48000, 48000).unwrap()),
+                new_resampler: Box::new(NamResampler::new(48000, 48000).unwrap()),
                 new_stream: crate::clap::plugin::shared::build_stream_adapter(48000, 48000, 256)
                     .unwrap(),
                 model_rate: 48000,
@@ -478,7 +478,7 @@ mod tests {
         let (box_gc_tx, _box_gc_rx) = rtrb::RingBuffer::new(8);
         let (_slimmable_tx, slimmable_rx) = rtrb::RingBuffer::new(8);
 
-        let resampler = Box::new(NamResampler::new_linear_simple(48000, 48000).unwrap());
+        let resampler = Box::new(NamResampler::new_linear(48000, 48000).unwrap());
         let stream = build_stream_adapter(48000, 48000, 256).unwrap();
 
         let payload = ClapParamPayload::LoadModel {

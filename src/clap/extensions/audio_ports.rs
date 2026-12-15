@@ -63,16 +63,9 @@ impl PluginAudioPortsImpl for NamClapMainThread<'_> {
 impl PluginAudioPortsConfigImpl for NamClapMainThread<'_> {
     /// Returns the number of available audio port configurations:
     /// - 0: Mono (1 input [1 ch], 1 output [1 ch])
-    /// - 1: Stereo / Dual-Mono (1 input [2 ch], 1 output [2 ch]) [only with dual-mono feature]
+    /// - 1: Stereo / Dual-Mono (1 input [2 ch], 1 output [2 ch])
     fn count(&self) -> u32 {
-        #[cfg(feature = "dual-mono")]
-        {
-            2
-        }
-        #[cfg(not(feature = "dual-mono"))]
-        {
-            1
-        }
+        2
     }
 
     fn get(&self, index: u32, writer: &mut AudioPortConfigWriter) {
@@ -93,7 +86,6 @@ impl PluginAudioPortsConfigImpl for NamClapMainThread<'_> {
                     }),
                 });
             }
-            #[cfg(feature = "dual-mono")]
             1 => {
                 writer.write(&AudioPortsConfiguration {
                     id: ClapId::new(CONFIG_ID_STEREO),
@@ -129,7 +121,6 @@ impl PluginAudioPortsConfigImpl for NamClapMainThread<'_> {
                     .store(CONFIG_ID_MONO, Ordering::Release);
                 Ok(())
             }
-            #[cfg(feature = "dual-mono")]
             CONFIG_ID_STEREO => {
                 self.shared
                     .cold
@@ -137,10 +128,6 @@ impl PluginAudioPortsConfigImpl for NamClapMainThread<'_> {
                     .store(CONFIG_ID_STEREO, Ordering::Release);
                 Ok(())
             }
-            #[cfg(not(feature = "dual-mono"))]
-            CONFIG_ID_STEREO => Err(PluginError::Message(
-                "Stereo audio ports configuration requires the 'dual-mono' feature",
-            )),
             _ => Err(PluginError::Message("Unknown audio ports configuration ID")),
         }
     }

@@ -25,7 +25,7 @@ use crate::clap::test_util::assert_zero_alloc;
 use clack_host::prelude::*;
 use clack_plugin::plugin::PluginError;
 use neural_amp_modeler_rs::common::spsc::RT_STATUS_PROCESSOR_POISONED;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const BLOCK: usize = 64;
 /// Serializes every panic-injection test in this binary. The injection latch
@@ -33,6 +33,38 @@ const BLOCK: usize = 64;
 /// one callback consume the other's expectation. `pub(crate)` so sibling
 /// test modules that arm the same latch lock against this suite too.
 pub(crate) static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+static NEXT_THREAD_TAG: AtomicU64 = AtomicU64::new(1);
+static EXCLUSIVE_DEFERRED_FLUSH_OWNER: AtomicU64 = AtomicU64::new(0);
+
+fn current_thread_tag() -> u64 {
+    std::thread_local! {
+        static TAG: u64 = NEXT_THREAD_TAG.fetch_add(1, Ordering::Relaxed);
+    }
+    TAG.with(|&tag| tag)
+}
+
+/// Returns `true` when the current thread is allowed to drain the global
+/// deferred-panic ring buffer during `housekeeping()` in test builds.
+pub(crate) fn may_flush_deferred_panic_reports_on_current_thread() -> bool {
+    let owner = EXCLUSIVE_DEFERRED_FLUSH_OWNER.load(Ordering::Acquire);
+    owner == 0 || owner == current_thread_tag()
+}
+
+struct DeferredFlushExclusiveGuard;
+
+impl DeferredFlushExclusiveGuard {
+    fn acquire() -> Self {
+        EXCLUSIVE_DEFERRED_FLUSH_OWNER.store(current_thread_tag(), Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for DeferredFlushExclusiveGuard {
+    fn drop(&mut self) {
+        EXCLUSIVE_DEFERRED_FLUSH_OWNER.store(0, Ordering::Release);
+    }
+}
 
 fn audio_config() -> PluginAudioConfiguration {
     PluginAudioConfiguration {
@@ -628,6 +660,7 @@ fn count_injected_panic_reports(dir: &std::path::Path) -> usize {
 #[test]
 fn test_rt_panic_report_is_persisted_only_by_main_thread_housekeeping() {
     let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let _flush_guard = DeferredFlushExclusiveGuard::acquire();
     let dir = std::env::temp_dir().join(format!(
         "nam_plug_rt_defer_{}_{}",
         std::process::id(),

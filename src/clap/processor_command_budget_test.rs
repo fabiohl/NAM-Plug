@@ -126,12 +126,7 @@ fn make_pair(ir_len: usize) -> Box<CabSimPair> {
         ))
         .expect("CabSimAdapter must build"),
     );
-    Box::new(CabSimPair {
-        l,
-        r,
-        sample_rate: 48000,
-        ir_is_mono: true,
-    })
+    Box::new(CabSimPair::new(l, r, 48000, true))
 }
 
 /// Structural command deferred by the final callback must be resolved at

@@ -74,22 +74,18 @@ type ParkingLot = [Option<GcItem>; PARKING_LOT_SLOTS];
 /// boxed resource travels the same SPSC → lot → overflow tiers.
 fn make_swap_item(id: u64) -> GcItem {
     if id.is_multiple_of(2) {
-        GcItem::CabSimSwap(Box::new(CabSimSwapPayload {
-            generation: id,
-            pair: None,
-        }))
+        GcItem::CabSimSwap(Box::new(CabSimSwapPayload::new(id, None)))
     } else {
-        GcItem::ResamplerSwap(Box::new(ResamplerSwapPayload {
-            generation: id,
-            resampler: Box::new(
-                NamResampler::new_simple(HOST_RATE, MODEL_RATE)
-                    .expect("equal-rate resampler builds"),
+        GcItem::ResamplerSwap(Box::new(ResamplerSwapPayload::new(
+            id,
+            Box::new(
+                NamResampler::new(HOST_RATE, MODEL_RATE).expect("equal-rate resampler builds"),
             ),
-            stream: Box::new(
+            Box::new(
                 StreamingResampleBuffer::new(HOST_RATE, MODEL_RATE, MAX_BLOCK)
                     .expect("equal-rate streaming adapter builds"),
             ),
-        }))
+        )))
     }
 }
 

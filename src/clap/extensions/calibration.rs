@@ -35,6 +35,7 @@ mod output_mode_serde {
             OutputMode::Raw => "raw",
             OutputMode::Normalized => "normalized",
             OutputMode::Calibrated => "calibrated",
+            _ => "normalized",
         })
     }
 

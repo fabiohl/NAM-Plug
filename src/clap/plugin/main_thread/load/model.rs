@@ -85,15 +85,13 @@ impl<'a> NamClapMainThread<'a> {
         neural_amp_modeler_rs::common::diagnostics::ACTIVE_SAMPLE_RATE.store(0, Ordering::Relaxed);
 
         if buffer_size > 0 {
-            let new_resampler = Box::new(
-                NamResampler::new_simple_typed(host_rate, host_rate).map_err(|e| {
-                    Box::new(
-                        NamDiagnostic::new(e, &self.sys)
-                            .message("Failed to build dummy resampler for clear")
-                            .param("error", e.to_string()),
-                    )
-                })?,
-            );
+            let new_resampler = Box::new(NamResampler::new(host_rate, host_rate).map_err(|e| {
+                Box::new(
+                    NamDiagnostic::new(e, &self.sys)
+                        .message("Failed to build dummy resampler for clear")
+                        .param("error", e.to_string()),
+                )
+            })?);
 
             let new_stream =
                 crate::clap::plugin::build_stream_adapter(host_rate, host_rate, buffer_size)

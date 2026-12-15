@@ -12,9 +12,10 @@ use crate::clap::plugin::errors::{self, static_plugin_error};
 use clack_plugin::prelude::*;
 use neural_amp_modeler_rs::common::diagnostics::{ModelInfo, NamDiagnostic, NamErrorCode};
 use neural_amp_modeler_rs::common::params::ProcessingParams;
-use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
+use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimLoadedIr;
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::dsp::resampling::StreamingResampleBuffer;
+use neural_amp_modeler_rs::loader::validate_host_model_geometry;
 use neural_amp_modeler_rs::models::NamModel;
 use neural_amp_modeler_rs::models::StaticModel;
 #[cfg(any(test, feature = "testing"))]
@@ -322,35 +323,35 @@ pub(crate) fn validate_amp_model_pair_geometry(
         ));
     };
 
-    let (l_in, l_out) =
-        crate::clap::extensions::cabinet::validate_supported_host_model_geometry(model_l).map_err(
-            |(in_ch, out_ch)| {
-                Box::new(
-                    NamDiagnostic::new(NamErrorCode::InvalidModelTopology, sys)
-                        .message(format!(
-                            "Unsupported amp model channel geometry (left: {in_ch}-in/{out_ch}-out) in {:?}",
-                            path
-                        ))
-                        .hint(
-                            "This host supports 1-in/1-out and 1-in/2-out external amp models; multi-input, >2-channel, or mismatched container models are rejected before activation.",
-                        )
-                        .param("in_channels", in_ch.to_string())
-                        .param("out_channels", out_ch.to_string()),
+    validate_host_model_geometry(model_l).map_err(|e| {
+        let (in_ch, out_ch) = e.channels();
+        Box::new(
+            NamDiagnostic::new(NamErrorCode::InvalidModelTopology, sys)
+                .message(format!(
+                    "Unsupported amp model channel geometry (left: {in_ch}-in/{out_ch}-out) in {:?}",
+                    path
+                ))
+                .hint(
+                    "This host supports 1-in/1-out and 1-in/2-out external amp models; multi-input, >2-channel, or mismatched container models are rejected before activation.",
                 )
-            },
-        )?;
+                .param("in_channels", in_ch.to_string())
+                .param("out_channels", out_ch.to_string()),
+        )
+    })?;
+    let (l_in, l_out) = (model_l.in_channels(), model_l.num_output_channels());
 
     if l_out == 1
         && let Some(model_r) = pair.model_r.as_deref()
-        && let Err((in_ch, out_ch)) =
-            crate::clap::extensions::cabinet::validate_supported_host_model_geometry(model_r)
-                .and_then(|(ri, ro)| {
-                    if ri == l_in && ro == l_out {
-                        Ok((ri, ro))
-                    } else {
-                        Err((ri, ro))
-                    }
-                })
+        && let Err((in_ch, out_ch)) = validate_host_model_geometry(model_r)
+            .map_err(|e| e.channels())
+            .and_then(|()| {
+                let (ri, ro) = (model_r.in_channels(), model_r.num_output_channels());
+                if ri == l_in && ro == l_out {
+                    Ok(())
+                } else {
+                    Err((ri, ro))
+                }
+            })
     {
         return Err(Box::new(
             NamDiagnostic::new(NamErrorCode::InvalidModelTopology, sys)
@@ -399,20 +400,17 @@ pub(crate) fn build_model_resources_from_bytes(
     sys: &neural_amp_modeler_rs::common::diagnostics::SystemSnapshot,
 ) -> Result<ModelResources, Box<NamDiagnostic>> {
     let path_label = path.to_string_lossy();
-    let model_pair = neural_amp_modeler_rs::loader::load_and_build_model_from_bytes_named(
-        bytes,
-        path_label.as_ref(),
-        sys,
-        true,
-        neural_amp_modeler_rs::loader::LoadOptions::default(),
-    )
-    .map_err(|e| {
-        Box::new(
-            NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)
-                .message(format!("Failed to load model: {:?}", path))
-                .param("error", e.to_string()),
-        )
-    })?;
+    let model_pair =
+        neural_amp_modeler_rs::loader::ModelLoader::from_bytes_named(bytes, path_label.as_ref())
+            .channel_mode(neural_amp_modeler_rs::loader::ChannelMode::DualMono)
+            .load(sys)
+            .map_err(|e| {
+                Box::new(
+                    NamDiagnostic::new(NamErrorCode::ModelBuildFailed, sys)
+                        .message(format!("Failed to load model: {:?}", path))
+                        .param("error", e.to_string()),
+                )
+            })?;
 
     validate_amp_model_pair_geometry(&model_pair, path, sys)?;
 
@@ -470,15 +468,13 @@ pub(crate) fn build_model_resources_from_bytes(
         ));
     }
 
-    let new_resampler = Box::new(
-        NamResampler::new_simple_typed(host_rate, model_rate).map_err(|e| {
-            Box::new(
-                NamDiagnostic::new(e, sys)
-                    .message("Failed to build resampler")
-                    .param("error", e.to_string()),
-            )
-        })?,
-    );
+    let new_resampler = Box::new(NamResampler::new(host_rate, model_rate).map_err(|e| {
+        Box::new(
+            NamDiagnostic::new(e, sys)
+                .message("Failed to build resampler")
+                .param("error", e.to_string()),
+        )
+    })?);
 
     // Streaming resample adapter, sized for the host buffer.
     // When `buffer_size` is 0 (pre-activation restore), `flush_pending_model()`
@@ -869,72 +865,21 @@ pub(crate) fn read_ir_file_bytes(path: &Path) -> Result<Vec<u8>, PluginError> {
     Ok(data)
 }
 
-/// Loads [`CabSimIr`] from verified in-memory bytes, eliminating TOCTOU races
-/// with external filesystem replacement.
+/// Loads [`CabSimLoadedIr`] from verified in-memory bytes, eliminating TOCTOU races
+/// with external filesystem replacement. The raw IR is kept unleveled; the
+/// active level policy is applied when the convolution kernel is built.
 pub(crate) fn load_cabsim_from_verified_bytes(
     data: &[u8],
     _host_rate: u32,
     sys: &neural_amp_modeler_rs::common::diagnostics::SystemSnapshot,
     path_for_log: &Path,
-) -> Result<Box<CabSimIr>, Box<NamDiagnostic>> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    // GAP-IR-INMEMORY-DECODE: the pinned engine exposes only
-    // `CabSimIr::load(&Path, ..)`; it cannot decode a WAV from an in-memory
-    // slice. The verified bytes therefore have to be staged to a private temp
-    // file and re-opened by the engine. Identity is still coherent because the
-    // exact verified buffer is written (never the source path again) and the
-    // file is created exclusively (`create_new`), so no symlink or pre-existing
-    // file can substitute different content. Removing the temp round-trip
-    // requires an upstream `CabSimIr::load_from_bytes` API.
-    static IR_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let pid = std::process::id();
-
-    let (tmp_path, mut file) = loop {
-        let count = IR_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = std::env::temp_dir().join(format!("nam_ir_{pid}_{count}.wav"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-        {
-            Ok(file) => break (tmp_path, file),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(Box::new(
-                    NamDiagnostic::new(NamErrorCode::IrLoadFailed, sys)
-                        .message(format!(
-                            "Failed to stage verified IR bytes: {:?}",
-                            path_for_log
-                        ))
-                        .param("error", e.to_string()),
-                ));
-            }
-        }
-    };
-
-    struct TempFileGuard<'a>(&'a Path);
-    impl Drop for TempFileGuard<'_> {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(self.0);
-        }
-    }
-    let _guard = TempFileGuard(&tmp_path);
-
-    file.write_all(data).map_err(|e| {
-        Box::new(
-            NamDiagnostic::new(NamErrorCode::IrLoadFailed, sys)
-                .message(format!(
-                    "Failed to stage verified IR bytes: {:?}",
-                    path_for_log
-                ))
-                .param("error", e.to_string()),
-        )
-    })?;
-    drop(file);
-
-    CabSimIr::load(&tmp_path, 0, false).map_err(|e| {
+) -> Result<Box<CabSimLoadedIr>, Box<NamDiagnostic>> {
+    CabSimLoadedIr::load_from_memory(
+        data,
+        0,
+        crate::clap::extensions::ir_level_policy::IrLevelPolicy::Preserved,
+    )
+    .map_err(|e| {
         Box::new(
             NamDiagnostic::new(NamErrorCode::IrLoadFailed, sys)
                 .message(format!("Failed to load cab-sim IR: {:?}", path_for_log))
@@ -984,7 +929,7 @@ pub(crate) fn build_cab_resources_from_bytes(
             let cabsim =
                 load_cabsim_from_verified_bytes(data, host_rate, sys, path_for_diagnostic)?;
             let pair = crate::clap::extensions::ir_level_policy::build_cabsim_pair_from_raw(
-                &cabsim.samples,
+                &cabsim.samples_l,
                 cabsim.original_rate,
                 host_rate,
                 partition_size,
@@ -993,13 +938,13 @@ pub(crate) fn build_cab_resources_from_bytes(
             )?;
             let ui_meta = CabUiMeta::from_wav(
                 path_for_diagnostic,
-                cabsim.samples.len(),
+                cabsim.samples_l.len(),
                 cabsim.original_rate,
             );
             Ok(IrResources {
                 slot: Some(CabSlotDsp::WavIr(Box::new(pair))),
                 kind: CabAssetKind::WavIr,
-                samples: cabsim.samples,
+                samples: cabsim.samples_l,
                 sample_rate: cabsim.original_rate,
                 nam_raw: None,
                 ui_meta,
@@ -1012,7 +957,7 @@ pub(crate) fn build_cab_resources_from_bytes(
                 path_for_diagnostic,
                 host_rate,
                 partition_size,
-                cfg!(feature = "dual-mono"),
+                true,
                 sys,
             )?;
             let ui_meta = CabUiMeta::from_nam(path_for_diagnostic, &meta);

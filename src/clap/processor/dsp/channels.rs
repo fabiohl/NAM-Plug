@@ -54,15 +54,7 @@ pub(super) fn extract_channels<'a>(
         active_channel_count.store(channel_count, Ordering::Relaxed);
     }
 
-    #[cfg(feature = "dual-mono")]
-    {
-        *process_mono = !has_r_input;
-    }
-    #[cfg(not(feature = "dual-mono"))]
-    {
-        let _ = has_r_input;
-        *process_mono = true;
-    }
+    *process_mono = !has_r_input;
 
     let mut out_l: Option<&mut [f32]> = None;
     let mut out_r: Option<&mut [f32]> = None;
@@ -270,10 +262,7 @@ mod tests {
         assert_eq!(buf_r, vec![0.2; N]);
         assert_eq!(ol, Some(out_l_ptr));
         assert_eq!(or, Some(out_r_ptr));
-        #[cfg(feature = "dual-mono")]
         assert!(!process_mono, "stereo port must start in stereo mode");
-        #[cfg(not(feature = "dual-mono"))]
-        assert!(process_mono, "lean build forces the mono path");
         assert_eq!(count, 2);
     }
 
@@ -385,10 +374,7 @@ mod tests {
         assert_eq!(buf_host_r, vec![0.7; N]);
         assert_eq!(ol, Some(l_ptr));
         assert_eq!(or, Some(r_ptr));
-        #[cfg(feature = "dual-mono")]
         assert!(!process_mono);
-        #[cfg(not(feature = "dual-mono"))]
-        assert!(process_mono);
         assert_eq!(active_channel_count.load(Ordering::Relaxed), 2);
     }
 
@@ -407,10 +393,7 @@ mod tests {
         assert_eq!(buf_r, vec![0.9; N]);
         assert_eq!(ol, Some(out_l_ptr));
         assert_eq!(or, None);
-        #[cfg(feature = "dual-mono")]
         assert!(!process_mono, "a real R input marks the port stereo");
-        #[cfg(not(feature = "dual-mono"))]
-        assert!(process_mono, "lean build forces the mono path");
         assert_eq!(count, 2);
     }
 

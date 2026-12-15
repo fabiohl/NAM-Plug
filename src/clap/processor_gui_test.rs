@@ -331,15 +331,9 @@ mod tests {
         // (measured peak_r ~ 2.38 > 1.0 with this fixture), so ui_clipped must be set.
         // Lean mode mirrors L onto R (peak stays ~0.51), so no clip is expected.
         let clipped = shared.rt_to_ui.ui_clipped.load(Ordering::Relaxed);
-        #[cfg(feature = "dual-mono")]
         assert!(
             clipped,
             "ui_clipped should be true (stereo channel output exceeds 1.0)"
-        );
-        #[cfg(not(feature = "dual-mono"))]
-        assert!(
-            !clipped,
-            "lean mono mirrors L to R; no channel exceeds 1.0 here"
         );
     }
 

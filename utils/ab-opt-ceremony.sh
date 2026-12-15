@@ -214,43 +214,58 @@ if [ "$USE_PGO" = 1 ]; then
             LBR=1
         fi
         if [ "$LBR" = 1 ]; then
+            LBR_ERR=""
             if ! stage_exec run_timed "$VARIANT_TIMEOUT_S" perf record -F 99 -e cycles:u -j any,u -o "$PGO_DIR/perf.data" -- \
                 "$AB_BUILD_DIR/dist/ab_opt_bench" --variant pgo-gen --runs 1 \
                 "${AB_BENCH_FLAGS[@]}" --receipt "$AB_DIR/ab-opt-bolt-probe.json"; then
-                BOLT_CAUSE="BOLT_FAILED: perf record session failed."
+                LBR_ERR="BOLT_FAILED: perf record session failed."
             elif [ ! -s "$PGO_DIR/perf.data" ]; then
-                BOLT_CAUSE="BOLT_FAILED: perf.data empty or missing."
+                LBR_ERR="BOLT_FAILED: perf.data empty or missing."
+            elif [ "$(perf script -i "$PGO_DIR/perf.data" -F brstack 2>/dev/null | grep -cE '0x[0-9a-fA-F]+/0x[0-9a-fA-F]+' || true)" -eq 0 ]; then
+                LBR_ERR="BOLT_FAILED: perf.data captured 0 LBR branch samples."
             elif ! chmod 644 "$PGO_DIR/perf.data" 2>/dev/null || ! run_timed "$VARIANT_TIMEOUT_S" "$PERF2BOLT" \
                 -p "$PGO_DIR/perf.data" "$AB_BUILD_DIR/dist/ab_opt_bench" \
                 -o "$PGO_DIR/perf.fdata" >"$PGO_DIR/perf2bolt.log" 2>&1; then
                 cat "$PGO_DIR/perf2bolt.log" >>"$CUR_LOG" 2>/dev/null || true
-                BOLT_CAUSE="BOLT_FAILED: perf2bolt conversion failed: $(tail -n1 "$PGO_DIR/perf2bolt.log" 2>/dev/null || true)"
+                LBR_ERR="BOLT_FAILED: perf2bolt conversion failed: $(tail -n1 "$PGO_DIR/perf2bolt.log" 2>/dev/null || true)"
             fi
-        elif [ -n "$MERGE_FDATA" ]; then
-            echo "  hardware LBR unavailable; using llvm-bolt -instrument fallback" | tee -a "$CUR_LOG"
-            if ! run_timed "$VARIANT_TIMEOUT_S" "$LLVM_BOLT" "$AB_BUILD_DIR/dist/ab_opt_bench" \
-                -instrument -o "$AB_BUILD_DIR/dist/ab_opt_bench.instrumented" \
-                --instrumentation-file="$PGO_DIR/bolt.fdata" --instrumentation-file-append-pid \
-                >"$PGO_DIR/bolt-instrument.log" 2>&1; then
-                cat "$PGO_DIR/bolt-instrument.log" >>"$CUR_LOG" 2>/dev/null || true
-                BOLT_CAUSE="BOLT_FAILED: llvm-bolt instrumentation failed: $(tail -n1 "$PGO_DIR/bolt-instrument.log" 2>/dev/null || true)"
-            elif ! stage_exec run_timed "$VARIANT_TIMEOUT_S" "$AB_BUILD_DIR/dist/ab_opt_bench.instrumented" \
-                --variant pgo-gen --runs 1 "${AB_BENCH_FLAGS[@]}" \
-                --receipt "$AB_DIR/ab-opt-bolt-probe.json"; then
-                BOLT_CAUSE="BOLT_FAILED: instrumented workload failed."
-            else
-                FDATA_FILES=()
-                while IFS= read -r -d '' f; do [ -s "$f" ] && FDATA_FILES+=("$f"); done < <(find "$PGO_DIR" -maxdepth 1 -name 'bolt.fdata.*' -print0 2>/dev/null || true)
-                if [ ${#FDATA_FILES[@]} -eq 0 ] || ! run_timed "$VARIANT_TIMEOUT_S" "$MERGE_FDATA" \
-                    "${FDATA_FILES[@]}" >"$PGO_DIR/perf.fdata" 2>"$PGO_DIR/merge-fdata.log"; then
-                    cat "$PGO_DIR/merge-fdata.log" >>"$CUR_LOG" 2>/dev/null || true
-                    BOLT_CAUSE="BOLT_FAILED: merge-fdata produced no representative profile."
+            if [ -n "$LBR_ERR" ]; then
+                if [ -n "$MERGE_FDATA" ]; then
+                    echo "  $LBR_ERR; falling back to llvm-bolt -instrument" | tee -a "$CUR_LOG"
+                    LBR=0
+                    rm -f "$PGO_DIR/perf.data" "$PGO_DIR/perf.fdata"
+                else
+                    BOLT_CAUSE="$LBR_ERR"
                 fi
             fi
-        else
-            BOLT_CAUSE="BOLT_SKIPPED: hardware LBR unavailable and merge-fdata missing"
-            gap bolt_lbr_unsupported
-            echo "  reason: $BOLT_CAUSE" | tee -a "$CUR_LOG"
+        fi
+        if [ "$LBR" != 1 ] && [ -z "$BOLT_CAUSE" ]; then
+            if [ -n "$MERGE_FDATA" ]; then
+                echo "  hardware LBR unavailable; using llvm-bolt -instrument fallback" | tee -a "$CUR_LOG"
+                if ! run_timed "$VARIANT_TIMEOUT_S" "$LLVM_BOLT" "$AB_BUILD_DIR/dist/ab_opt_bench" \
+                    -instrument -o "$AB_BUILD_DIR/dist/ab_opt_bench.instrumented" \
+                    --instrumentation-file="$PGO_DIR/bolt.fdata" --instrumentation-file-append-pid \
+                    >"$PGO_DIR/bolt-instrument.log" 2>&1; then
+                    cat "$PGO_DIR/bolt-instrument.log" >>"$CUR_LOG" 2>/dev/null || true
+                    BOLT_CAUSE="BOLT_FAILED: llvm-bolt instrumentation failed: $(tail -n1 "$PGO_DIR/bolt-instrument.log" 2>/dev/null || true)"
+                elif ! stage_exec run_timed "$VARIANT_TIMEOUT_S" "$AB_BUILD_DIR/dist/ab_opt_bench.instrumented" \
+                    --variant pgo-gen --runs 1 "${AB_BENCH_FLAGS[@]}" \
+                    --receipt "$AB_DIR/ab-opt-bolt-probe.json"; then
+                    BOLT_CAUSE="BOLT_FAILED: instrumented workload failed."
+                else
+                    FDATA_FILES=()
+                    while IFS= read -r -d '' f; do [ -s "$f" ] && FDATA_FILES+=("$f"); done < <(find "$PGO_DIR" -maxdepth 1 -name 'bolt.fdata.*' -print0 2>/dev/null || true)
+                    if [ ${#FDATA_FILES[@]} -eq 0 ] || ! run_timed "$VARIANT_TIMEOUT_S" "$MERGE_FDATA" \
+                        "${FDATA_FILES[@]}" >"$PGO_DIR/perf.fdata" 2>"$PGO_DIR/merge-fdata.log"; then
+                        cat "$PGO_DIR/merge-fdata.log" >>"$CUR_LOG" 2>/dev/null || true
+                        BOLT_CAUSE="BOLT_FAILED: merge-fdata produced no representative profile."
+                    fi
+                fi
+            else
+                BOLT_CAUSE="BOLT_SKIPPED: hardware LBR unavailable and merge-fdata missing"
+                gap bolt_lbr_unsupported
+                echo "  reason: $BOLT_CAUSE" | tee -a "$CUR_LOG"
+            fi
         fi
         if [ -z "$BOLT_CAUSE" ] && run_timed "$VARIANT_TIMEOUT_S" "$LLVM_BOLT" \
             "$AB_BUILD_DIR/dist/ab_opt_bench" -o "$AB_BUILD_DIR/dist/ab_opt_bench.bolt" \

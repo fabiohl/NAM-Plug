@@ -402,7 +402,6 @@ fn amp_geometry_prepare_and_all_load_paths_fail_closed_off_rt() {
             // SAFETY: `extract_shared` returns a pointer into the live plugin instance owned by this test; the instance remains alive and unmoved across this borrow, and access goes through atomics/interior-mutable cold fields.
             // SAFETY: `extract_shared` returns a valid pointer into `inst`, which stays alive and unmoved while reading atomic cold fields.
             let shared = unsafe { &*test_util::extract_shared(&mut inst) };
-            #[cfg(feature = "dual-mono")]
             {
                 use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
                 let handle = inst.plugin_handle();
@@ -437,13 +436,10 @@ fn amp_geometry_prepare_and_all_load_paths_fail_closed_off_rt() {
                 (baseline_l0 - 1.35).abs() < 0.02,
                 "baseline L={baseline_l0}"
             );
-            #[cfg(feature = "dual-mono")]
             assert!(
                 (baseline_r0 - (-0.525)).abs() < 0.02,
                 "baseline R={baseline_r0}"
             );
-            #[cfg(not(feature = "dual-mono"))]
-            assert!((baseline_l0 - baseline_r0).abs() < 1e-6);
 
             let loads_before = shared.cold.model_load_counter.load(Ordering::Relaxed);
             shared
@@ -584,7 +580,6 @@ fn sequential_1x2x1_processes_stereo_mono_irregular_blocks_and_disconnected_port
         // SAFETY: `extract_shared` returns a pointer into the live plugin instance owned by this test; the instance remains alive and unmoved across this borrow, and access goes through atomics/interior-mutable cold fields.
         // SAFETY: `extract_shared` returns a valid pointer into `inst`, which stays alive and unmoved while reading atomic cold fields.
         let shared = unsafe { &*test_util::extract_shared(&mut inst) };
-        #[cfg(feature = "dual-mono")]
         {
             use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
             let handle = inst.plugin_handle();
@@ -619,14 +614,11 @@ fn sequential_1x2x1_processes_stereo_mono_irregular_blocks_and_disconnected_port
                     "{fmt} frames={frames} out_l[{i}]={}",
                     bufs.out_l[i]
                 );
-                #[cfg(feature = "dual-mono")]
                 assert!(
                     (bufs.out_r[i] - (-0.075)).abs() < 1e-2,
                     "{fmt} frames={frames} out_r[{i}]={}",
                     bufs.out_r[i]
                 );
-                #[cfg(not(feature = "dual-mono"))]
-                assert!((bufs.out_l[i] - bufs.out_r[i]).abs() < 1e-6);
             }
         }
 
@@ -675,7 +667,6 @@ fn daw_multichannel_amp_cab_bus_matrix_parity_bypass_and_swap() {
     let (_entry, _host, mut inst) = test_util::make_test_plugin();
     // SAFETY: `extract_shared` returns a valid pointer into `inst`, which stays alive and unmoved while reading atomic cold fields.
     let shared = unsafe { &*test_util::extract_shared(&mut inst) };
-    #[cfg(feature = "dual-mono")]
     {
         use clack_extensions::audio_ports_config::PluginAudioPortsConfig;
         let handle = inst.plugin_handle();
@@ -740,7 +731,6 @@ fn daw_multichannel_amp_cab_bus_matrix_parity_bypass_and_swap() {
         )
         .expect("stereo 1->2 DAW process");
 
-    #[cfg(feature = "dual-mono")]
     for i in 4..n {
         assert!(
             (f64::from(bufs.out_l[i]) - _oracle_out[0][i]).abs() < 1e-4,

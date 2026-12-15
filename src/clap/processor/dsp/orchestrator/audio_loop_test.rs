@@ -80,7 +80,6 @@ fn test_apply_iir_gain_ramp_instant_jump_beta_zero() {
         assert!(s.is_finite(), "buf_l[{i}] must be finite");
         assert_eq!(s, 0.8 * target, "buf_l[{i}] must equal initial * target");
     }
-    #[cfg(feature = "dual-mono")]
     for (i, &s) in buf_r.iter().enumerate() {
         assert!(s.is_finite(), "buf_r[{i}] must be finite");
         assert_eq!(s, 0.8 * target, "buf_r[{i}] must equal initial * target");
@@ -183,10 +182,7 @@ fn test_apply_iir_gain_ramp_bit_identity_equivalence() {
                     process_mono,
                 );
 
-                #[cfg(feature = "dual-mono")]
                 let stereo = !process_mono;
-                #[cfg(not(feature = "dual-mono"))]
-                let stereo = false;
 
                 // Run reference loop
                 let (ref_clipped, ref_final) = reference_ramp_apply(
@@ -623,7 +619,6 @@ fn test_ramp_input_clip_boundary_matrix_is_strictly_greater_than_one() {
             }
         }
 
-        #[cfg(feature = "dual-mono")]
         for (label, sample, expect_clip) in [
             ("exactly 1.0 product", exact, false),
             ("next f32 above", above, true),

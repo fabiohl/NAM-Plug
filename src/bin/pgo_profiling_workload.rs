@@ -754,8 +754,9 @@ fn run_standalone_scenario(
     sys: &SystemSnapshot,
     samples: &[f32],
 ) -> Result<ScenarioExecutionResult, Box<dyn std::error::Error>> {
-    let loaded =
-        loader::load_and_build_model(model_path, sys, true, loader::LoadOptions::default())?;
+    let loaded = loader::ModelLoader::from_path(model_path)
+        .channel_mode(loader::ChannelMode::DualMono)
+        .load(sys)?;
 
     let mut callbacks_count: u64 = 0;
     let mut samples_count: u64 = 0;

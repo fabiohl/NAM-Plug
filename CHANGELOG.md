@@ -15,6 +15,11 @@ Control begins formally with version 1.0.0.
 
 ## [Unreleased]
 
+### Changed [Unreleased]
+
+- **Migrated to `NeuralAmpModeler-rs` 5.0 API:** `NamResampler::new` / `new_linear` replace the removed `new_simple*` constructors; `CabSimLoadedIr` replaces `CabSimIr` (the in-memory IR path no longer stages a temporary WAV file); `CabSimPair` is built through `CabSimPair::new` / `from_samples`; `DspPipelineContext` carries `channel_mode` (`DualMono`); `InstructionSet::Avx512VnniBf16` badge removed; cabinet and model loads use `ModelLoader`.
+- **`dual-mono` Cargo feature removed:** stereo processing is always compiled and selected at runtime through the Stereo port configuration; default behaviour is unchanged. Unused `anyhow` dependency removed.
+
 ### Fixed [Unreleased]
 
 - **Audio-thread panics defer crash-report I/O to the main thread:** the processor marks its audio thread for the engine panic hook and the watchdog housekeeping persists the deferred report, so a contained panic no longer writes files inside the audio callback.

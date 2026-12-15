@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # tests-long.sh — suíte longa de auditoria, certificação e provas de artefato. Classe B.
 # Uso: utils/tests-long.sh [--strict] [--only <fase>[,<fase>]] [--artifact] [-h|--help]
-# Orçamento: 545         # +15: cobertura integral heap-audit em --lib e testes de integração
+# Orçamento: 580         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -o pipefail
 
@@ -137,6 +137,12 @@ if [ -z "$PLUG_LONG_RECEIPT_BIN" ]; then
     cargo build --locked --features testing --bin plug_long_receipt >> "$LOG_DIR/tests-long-receipt.log" 2>&1 || die "falha ao compilar plug_long_receipt"
     PLUG_LONG_RECEIPT_BIN="$CARGO_TARGET_DIR/debug/plug_long_receipt"
 fi
+HAS_CHRT_FIFO=0
+if command -v chrt >/dev/null 2>&1 && chrt -f 80 true >/dev/null 2>&1; then HAS_CHRT_FIFO=1; fi
+PLUG_AB_OPT_BIN=""
+for cand in "$CARGO_TARGET_DIR/release/plug_ab_opt" "$CARGO_TARGET_DIR/debug/plug_ab_opt" target/release/plug_ab_opt target/debug/plug_ab_opt; do
+    if [ -x "$cand" ]; then PLUG_AB_OPT_BIN="$cand"; break; fi
+done
 
 # append_receipt <phase-id> <nome> <status> <log> <ms> <tests> <exercised> [gaps]
 append_receipt() {
@@ -483,14 +489,43 @@ fi
 if should_run "rt-heap"; then
     t_start=$SECONDS; phase "rt-heap"
     plog="$LOG_DIR/long-rt-heap.log"; : > "$plog"
-    rt_rc=0; rt_cases=0; rt_to=${NAM_PHASE_TIMEOUT_S:-500}
-    run_rt_heap_test() { run_feature_test rt-heap "RT timing test" rt_rc "$rt_to" "$@"; }
+    rt_rc=0; rt_cases=0; rt_gaps=""; rt_to=${NAM_PHASE_TIMEOUT_S:-500}
+    if [ -z "$PLUG_AB_OPT_BIN" ]; then
+        if cargo build --locked --bin plug_ab_opt >> "$plog" 2>&1 && [ -x "$CARGO_TARGET_DIR/debug/plug_ab_opt" ]; then
+            PLUG_AB_OPT_BIN="$CARGO_TARGET_DIR/debug/plug_ab_opt"
+        else
+            gap "rt-heap:plug_ab_opt_unavailable"; rt_gaps="rt-heap:plug_ab_opt_unavailable"
+        fi
+    fi
+    if ! timeout --kill-after=30 600 cargo test --locked --features testing,heap-audit --profile release-nolto --lib --no-run >> "$plog" 2>&1; then
+        rt_rc=1
+    fi
+    run_rt_heap_test() {
+        local tname="${2:-lib}" sublog rc=0
+        sublog="$LOG_DIR/long-rt-heap-${tname##*::}.log"
+        LAST_SUBLOG="$sublog"
+        echo "--- Running RT timing test: $* ---" >> "$plog"
+        local -a rt_wrap=()
+        if [ -n "$PLUG_AB_OPT_BIN" ] && [ -x "$PLUG_AB_OPT_BIN" ]; then
+            rt_wrap=("$PLUG_AB_OPT_BIN" pin --)
+            [ "$HAS_CHRT_FIFO" = 1 ] && rt_wrap+=(chrt -f 80)
+        fi
+        if ! timeout --kill-after=30 "$rt_to" "${rt_wrap[@]}" cargo test --locked --features testing,heap-audit --profile release-nolto "$@" < /dev/null 2>&1 | tee "$sublog" >> "$plog"; then
+            rc=1
+        fi
+        if [ "$rc" -ne 0 ] || ! ran_tests "$sublog"; then
+            rt_rc=1; return 1
+        fi
+        return 0
+    }
 
-    if run_rt_heap_test --lib test_structural_burst_p99_within_contract -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
-    if run_rt_heap_test --lib processor_drain_latency_test -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 2)); fi
-    if run_rt_heap_test --lib test_reset_wall_clock_time_within_contract -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
+    if [ "$rt_rc" -eq 0 ]; then
+        if run_rt_heap_test --lib test_structural_burst_p99_within_contract -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
+        if run_rt_heap_test --lib processor_drain_latency_test -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 2)); fi
+        if run_rt_heap_test --lib test_reset_wall_clock_time_within_contract -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
+    fi
 
-    close_phase "phase6" "rt-heap" "$rt_rc" "$plog" $(( (SECONDS - t_start) * 1000 )) "$rt_cases" false
+    close_phase "phase6" "rt-heap" "$rt_rc" "$plog" $(( (SECONDS - t_start) * 1000 )) "$rt_cases" false "$rt_gaps"
 else
     skip_phase "phase6" "rt-heap"
 fi

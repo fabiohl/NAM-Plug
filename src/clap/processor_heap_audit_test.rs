@@ -231,12 +231,7 @@ mod tests {
                 ConvEngine::new(ir, n).expect("ConvEngine R must build"),
             ))
             .expect("CabSimAdapter R must build");
-            CabSimPair {
-                l: Box::new(l),
-                r: Box::new(r),
-                sample_rate: 48000,
-                ir_is_mono: true,
-            }
+            CabSimPair::new(Box::new(l), Box::new(r), 48000, true)
         };
         let pair_a = make_test_pair(&ir_a);
         let pair_b = make_test_pair(&ir_b);
@@ -510,12 +505,12 @@ mod tests {
                 ConvEngine::new(&ir, BLOCK).expect("ConvEngine R must build"),
             ))
             .expect("CabSimAdapter R must build");
-            Box::new(CabSimPair {
-                l: Box::new(adapter_l),
-                r: Box::new(adapter_r),
-                sample_rate: HOST_RATE,
-                ir_is_mono: true,
-            })
+            Box::new(CabSimPair::new(
+                Box::new(adapter_l),
+                Box::new(adapter_r),
+                HOST_RATE,
+                true,
+            ))
         };
         let build_model = |name: &str| -> (
             Option<Box<StaticModel>>,
@@ -536,9 +531,8 @@ mod tests {
             if let Some(ref mut m) = model_l {
                 m.set_max_buffer_size(BLOCK).expect("model pre-size failed");
             }
-            let new_resampler = Box::new(
-                NamResampler::new_simple_typed(HOST_RATE, pair.sample_rate).expect("resampler"),
-            );
+            let new_resampler =
+                Box::new(NamResampler::new(HOST_RATE, pair.sample_rate).expect("resampler"));
             let new_stream =
                 crate::clap::plugin::build_stream_adapter(HOST_RATE, pair.sample_rate, BLOCK)
                     .expect("streaming adapter");
@@ -2055,9 +2049,8 @@ mod tests {
         model_l
             .set_max_buffer_size(BLOCK)
             .expect("dynamic model pre-size failed");
-        let new_resampler = Box::new(
-            NamResampler::new_simple_typed(HOST_RATE, pair.sample_rate).expect("resampler"),
-        );
+        let new_resampler =
+            Box::new(NamResampler::new(HOST_RATE, pair.sample_rate).expect("resampler"));
         let new_stream =
             crate::clap::plugin::build_stream_adapter(HOST_RATE, pair.sample_rate, BLOCK)
                 .expect("streaming adapter");

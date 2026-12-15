@@ -26,7 +26,6 @@ use clack_host::events::event_types::ParamValueEvent;
 use clack_host::prelude::*;
 use nam_plug::clap::extensions::calibration::{CalibrationConfig, OutputMode};
 use nam_plug::clap::extensions::gate_mode::GateMode;
-#[cfg(feature = "dual-mono")]
 use nam_plug::clap::extensions::params::PARAM_GATE_ACTIVE;
 use nam_plug::clap::extensions::params::{PARAM_GATE_MODE, PARAM_GATE_THRESH};
 use nam_plug::clap::plugin::shared::CONFIG_ID_STEREO;
@@ -490,7 +489,6 @@ fn t02_pre_calibration_detector_and_pre_ir_natural_tail() {
     let _ = std::fs::remove_file(&ir_path);
 }
 
-#[cfg(feature = "dual-mono")]
 #[test]
 fn t03_threshold_off_at_minus_90_and_stereo_channel_independence() {
     let model = test_util::model_path("lstm.nam");
@@ -555,7 +553,6 @@ fn t03_threshold_off_at_minus_90_and_stereo_channel_independence() {
     );
 }
 
-#[cfg(feature = "dual-mono")]
 #[test]
 fn t03b_gate_active_enable_controls_expansion_and_host_value() {
     let model = test_util::model_path("lstm.nam");
@@ -724,7 +721,6 @@ fn t04_live_clap_automation_mode_switch_and_state_migration() {
 }
 
 #[cfg(feature = "heap-audit")]
-#[cfg(feature = "dual-mono")]
 #[test]
 fn t05_musical_gate_rt_zero_alloc_proof() {
     use neural_amp_modeler_rs::common::alloc_audit::{

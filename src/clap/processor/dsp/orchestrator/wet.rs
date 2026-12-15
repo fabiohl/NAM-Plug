@@ -168,6 +168,7 @@ impl<'a> NamClapProcessor<'a> {
                         bridge_writer: None,
                         conv: None,
                         conv_pair: None,
+                        channel_mode: ChannelMode::DualMono,
                     };
 
                     let mut scratch = audio_loop::SubBlockScratch {

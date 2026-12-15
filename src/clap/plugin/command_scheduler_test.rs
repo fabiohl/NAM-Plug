@@ -31,7 +31,7 @@ fn make_restore_txn(generation: u64, gain: f32, mult_adj: f32) -> RestoreTxn {
             generation,
             model_l: None,
             model_r: None,
-            new_resampler: Box::new(NamResampler::new_simple_typed(48000, 48000).unwrap()),
+            new_resampler: Box::new(NamResampler::new(48000, 48000).unwrap()),
             new_stream: crate::clap::plugin::build_stream_adapter(48000, 48000, 64).unwrap(),
             model_rate: 48000,
             input_mult_adj: mult_adj,
@@ -644,7 +644,7 @@ fn structural_classification_light_vs_heavy() {
             generation: 0,
             model_l: None,
             model_r: None,
-            new_resampler: Box::new(NamResampler::new_simple_typed(48000, 48000).unwrap()),
+            new_resampler: Box::new(NamResampler::new(48000, 48000).unwrap()),
             new_stream: crate::clap::plugin::build_stream_adapter(48000, 48000, 64).unwrap(),
             model_rate: 48000,
             input_mult_adj: 1.0,
@@ -1081,10 +1081,9 @@ fn t7_3_command_producer_with_backpressure_rejects_gc_saturation_and_recovers() 
     // Fill GC cascade to 3 free overflow slots left (2 SPSC + 16 lot + 1 overflow = 19 items).
     for generation in 0..19u64 {
         gc_cascade(
-            Some(GcItem::CabSimSwap(Box::new(CabSimSwapPayload {
-                generation,
-                pair: None,
-            }))),
+            Some(GcItem::CabSimSwap(Box::new(CabSimSwapPayload::new(
+                generation, None,
+            )))),
             &mut gc_tx,
             &mut parking_lot,
             &gc_overflow,
@@ -1103,10 +1102,9 @@ fn t7_3_command_producer_with_backpressure_rejects_gc_saturation_and_recovers() 
     // Simulate RT retiring those 3 CabSim items into the overflow buffer (0 free slots left).
     for generation in 19..22u64 {
         gc_cascade(
-            Some(GcItem::CabSimSwap(Box::new(CabSimSwapPayload {
-                generation,
-                pair: None,
-            }))),
+            Some(GcItem::CabSimSwap(Box::new(CabSimSwapPayload::new(
+                generation, None,
+            )))),
             &mut gc_tx,
             &mut parking_lot,
             &gc_overflow,

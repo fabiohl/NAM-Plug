@@ -23,6 +23,7 @@ use neural_amp_modeler_rs::common::spsc::{
 use neural_amp_modeler_rs::dsp::gate::GateState;
 pub(crate) use neural_amp_modeler_rs::dsp::gate_flags;
 pub(crate) use neural_amp_modeler_rs::dsp::pipeline::DspPipelineContext;
+pub(crate) use neural_amp_modeler_rs::loader::ChannelMode;
 pub(crate) use neural_amp_modeler_rs::models::NamModel;
 use std::sync::atomic::Ordering;
 
@@ -330,15 +331,7 @@ impl<'a> NamClapProcessor<'a> {
                         .active_channel_count
                         .store(channel_count, Ordering::Relaxed);
                 }
-                #[cfg(feature = "dual-mono")]
-                {
-                    self.process_mono = !has_r_input;
-                }
-                #[cfg(not(feature = "dual-mono"))]
-                {
-                    let _ = has_r_input;
-                    self.process_mono = true;
-                }
+                self.process_mono = !has_r_input;
 
                 let mut slice_start = 0usize;
                 while slice_start < n_samples_raw {

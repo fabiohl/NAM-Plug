@@ -20,8 +20,10 @@
 
 use std::env;
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::exit;
+use std::process::{Command, exit};
 
 use nam_plug::receipt::ab_opt::{
     CeremonyBoltLbr, CeremonyProvenance, derive_bolt_lbr, derive_provenance, evaluate_ceremony,
@@ -34,7 +36,8 @@ const USAGE: &str = "usage: plug_ab_opt compare --dir <dir> --out <file> --runs 
     plug_ab_opt write-meta --dir <dir> [--cpu-bench <core>] [--paranoid-before <N>] \
     [--paranoid-after <N>] [--engine-commit <sha>] [--bolt-applied 0|1] \
     [--bolt-samples <N>] [--bolt-fdata-sha256 <hex>] [--bolt-mode <lbr|instrumented>]\n       \
-    plug_ab_opt pick-core [--bench-core <N>]";
+    plug_ab_opt pick-core [--bench-core <N>]\n       \
+    plug_ab_opt pin [--bench-core <N>] -- <command> [args...]";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -46,6 +49,7 @@ fn main() {
         "compare" => compare(&args[1..]),
         "write-meta" => write_meta(&args[1..]),
         "pick-core" => pick_core(&args[1..]),
+        "pin" => pin_and_exec(&args[1..]),
         "-h" | "--help" => {
             println!("{USAGE}");
             exit(0);
@@ -107,6 +111,26 @@ fn permitted_cpus() -> Vec<usize> {
     Vec::new()
 }
 
+fn resolve_bench_core(explicit: Option<&str>) -> Option<u32> {
+    if let Some(raw) = explicit
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty() && *raw != "auto")
+    {
+        return raw
+            .parse::<u32>()
+            .ok()
+            .filter(|&cpu| is_cpu_online(cpu as usize));
+    }
+    let isolated = fs::read_to_string("/sys/devices/system/cpu/isolated")
+        .map(|list| parse_cpu_list(&list))
+        .unwrap_or_default();
+    isolated
+        .into_iter()
+        .find(|&cpu| is_cpu_online(cpu))
+        .or_else(|| permitted_cpus().into_iter().find(|&cpu| is_cpu_online(cpu)))
+        .map(|cpu| cpu as u32)
+}
+
 fn pick_core(args: &[String]) {
     let explicit = args
         .windows(2)
@@ -114,26 +138,7 @@ fn pick_core(args: &[String]) {
         .map(|w| w[1].clone())
         .or_else(|| env::var("NAM_BENCH_CORE").ok());
 
-    let resolved = if let Some(raw) = explicit
-        .as_deref()
-        .map(str::trim)
-        .filter(|raw| !raw.is_empty() && *raw != "auto")
-    {
-        raw.parse::<u32>()
-            .ok()
-            .filter(|&cpu| is_cpu_online(cpu as usize))
-    } else {
-        let isolated = fs::read_to_string("/sys/devices/system/cpu/isolated")
-            .map(|list| parse_cpu_list(&list))
-            .unwrap_or_default();
-        isolated
-            .into_iter()
-            .find(|&cpu| is_cpu_online(cpu))
-            .or_else(|| permitted_cpus().into_iter().find(|&cpu| is_cpu_online(cpu)))
-            .map(|cpu| cpu as u32)
-    };
-
-    match resolved {
+    match resolve_bench_core(explicit.as_deref()) {
         Some(core) => {
             println!("{core}");
             exit(0);
@@ -141,6 +146,79 @@ fn pick_core(args: &[String]) {
         None => {
             eprintln!("GAP: no isolated or permitted bench core");
             exit(2);
+        }
+    }
+}
+
+fn pin_current_process(core: u32) -> Result<(), std::io::Error> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `cpu_set_t` is zero-initialized before setting a single valid CPU bit.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `set` is stack-allocated and `core` is checked below `CPU_SETSIZE`.
+        unsafe {
+            if (core as usize) >= libc::CPU_SETSIZE as usize {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("core index {core} exceeds CPU_SETSIZE"),
+                ));
+            }
+            libc::CPU_ZERO(&mut set);
+            libc::CPU_SET(core as usize, &mut set);
+            let rc = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = core;
+        Ok(())
+    }
+}
+
+fn pin_and_exec(args: &[String]) -> ! {
+    let Some(sep) = args.iter().position(|arg| arg == "--") else {
+        eprintln!("{USAGE}");
+        exit(2);
+    };
+    if sep + 1 >= args.len() {
+        eprintln!("{USAGE}");
+        exit(2);
+    }
+    let explicit = args[..sep]
+        .windows(2)
+        .find(|w| w[0] == "--bench-core")
+        .map(|w| w[1].clone())
+        .or_else(|| env::var("NAM_BENCH_CORE").ok());
+
+    match resolve_bench_core(explicit.as_deref()) {
+        Some(core) => {
+            if let Err(e) = pin_current_process(core) {
+                eprintln!("plug_ab_opt: cannot pin to CPU {core}: {e}");
+                exit(2);
+            }
+        }
+        None => eprintln!("GAP: no isolated or permitted bench core — running unpinned"),
+    }
+
+    let command = &args[sep + 1];
+    #[cfg(target_os = "linux")]
+    {
+        let err = Command::new(command).args(&args[sep + 2..]).exec();
+        eprintln!("plug_ab_opt: cannot exec {command}: {err}");
+        exit(127);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        match Command::new(command).args(&args[sep + 2..]).status() {
+            Ok(st) => exit(st.code().unwrap_or(1)),
+            Err(err) => {
+                eprintln!("plug_ab_opt: cannot spawn {command}: {err}");
+                exit(127);
+            }
         }
     }
 }

@@ -19,7 +19,7 @@ categories = ["multimedia::audio", "multimedia"]
 autobins = false
 
 [dependencies]
-NeuralAmpModeler-rs = { version = "4.1.0", default-features = false }
+NeuralAmpModeler-rs = "5.0.0"
 clack-common = "0.2"
 clack-plugin = "0.2"
 clack-extensions = { version = "0.2", features = [
@@ -59,7 +59,6 @@ arboard = "3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 log = "0.4"
-anyhow = "1.0"
 thiserror = "2.0"
 rtrb = "0.4.1"
 # rt-hardening (opt-in, Linux-only, never default): NOT activated in NAM-Plug.
@@ -74,7 +73,7 @@ clap-sys = "0.5"
 slint-build = "1.19"
 
 [dev-dependencies]
-NeuralAmpModeler-rs = { version = "4.1.0", default-features = false, features = ["testing"] }
+NeuralAmpModeler-rs = { version = "5.0.0", features = ["testing"] }
 nam-plug = { path = ".", default-features = false, features = ["testing"] }
 clack-host = { version = "0.2", features = ["clack-plugin"] }
 clap-sys = "0.5"
@@ -131,9 +130,8 @@ path = "tests/clap_e2_proptest.rs"
 required-features = ["testing"]
 
 [features]
-default = ["dual-mono"]
+default = []
 testing = ["NeuralAmpModeler-rs/testing", "dep:clack-host", "clack-extensions/clack-host"]
-dual-mono = ["NeuralAmpModeler-rs/dual-mono"]
 heap-audit = ["NeuralAmpModeler-rs/heap-audit"]
 # Display-server lifecycle tests. Off by default so the catch-all long phase
 # never executes them without a dedicated Xvfb; the `gui` long phase enables it.

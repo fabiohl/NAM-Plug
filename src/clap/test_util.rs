@@ -12,7 +12,7 @@ use crate::clap::NamClapPlugin;
 use clack_extensions::state::PluginState;
 use clack_host::prelude::*;
 use neural_amp_modeler_rs::common::params::{ProcessingParams, RtProcessingParams};
-use neural_amp_modeler_rs::dsp::pipeline::test_util::infra::{TrackingGuard, get_alloc_count};
+use neural_amp_modeler_rs::testing::pipeline_test_util::infra::{TrackingGuard, get_alloc_count};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
