@@ -53,6 +53,13 @@ fn test_slint_view_model_full_lifecycle() {
     shared.ui_to_rt.param_bypass.store(1, Ordering::Relaxed);
     shared.ui_to_rt.param_oversample.store(2, Ordering::Relaxed); // 4x (Exp.)
     shared.ui_to_rt.param_activation.store(1, Ordering::Relaxed); // Standard
+    shared.cold.sample_rate.store(48_000, Ordering::Relaxed);
+    shared
+        .cold
+        .current_cabsim_latency
+        .store(128, Ordering::Relaxed);
+    // CabSim (128) + Oversample 4x (18) = 146 samples.
+    shared.rt_to_ui.current_latency.store(146, Ordering::Relaxed);
 
     let window = MainWindow::new().expect("Failed to create MainWindow");
     let mut vm = SlintViewModel::new(window.clone_strong(), Arc::clone(&shared), None, "Floating");
@@ -86,7 +93,8 @@ fn test_slint_view_model_full_lifecycle() {
     );
     assert_eq!(window.get_buffer_size_text(), "— spl");
     assert_eq!(window.get_channels_text(), "Mono");
-    assert_eq!(window.get_sample_rate_text(), "44.1 kHz");
+    assert_eq!(window.get_sample_rate_text(), "48 kHz");
+    assert_eq!(window.get_latency_text(), "146 spl (3.0 ms)");
 
     // ── Phase 2: UI-to-RT Parameter Changes & Gestures ───────────────────
     let initial_gen = shared.ui_to_rt.gui_param_generation.load(Ordering::Acquire);
@@ -465,6 +473,19 @@ fn test_slint_view_model_full_lifecycle() {
     }
     vm.tick_telemetry();
     assert_eq!(window.get_model_arch(), "No model loaded");
+
+    // ── Phase 7: Total Effective Latency Including Oversampling ──────────
+    // `LAT` must track `rt_to_ui.current_latency` (`stream + os + cab`), not
+    // just `current_stream_latency + current_cabsim_latency`.
+    shared.cold.buffer_size.store(128, Ordering::Relaxed);
+    shared.rt_to_ui.current_latency.store(140, Ordering::Relaxed); // 128 Cab + 12 (2x OS)
+    vm.tick_telemetry();
+    assert_eq!(window.get_buffer_size_text(), "128 spl");
+    assert_eq!(window.get_latency_text(), "140 spl (2.9 ms)");
+
+    shared.rt_to_ui.current_latency.store(128, Ordering::Relaxed); // 128 Cab + 0 (OS Off)
+    vm.tick_telemetry();
+    assert_eq!(window.get_latency_text(), "128 spl (2.7 ms)");
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

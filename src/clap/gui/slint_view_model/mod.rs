@@ -175,8 +175,9 @@ impl SlintViewModel {
         let initial_buf = shared.cold.buffer_size.load(Ordering::Relaxed);
         window.set_buffer_size_text(format_buffer_size_text(initial_buf).into());
 
-        let initial_total_lat = shared.cold.current_stream_latency.load(Ordering::Relaxed)
-            + shared.cold.current_cabsim_latency.load(Ordering::Relaxed);
+        // Total effective latency (`stream + oversample + cabsim`) is published
+        // authoritatively in `rt_to_ui.current_latency`.
+        let initial_total_lat = shared.rt_to_ui.current_latency.load(Ordering::Relaxed);
         window.set_latency_text(format_latency_text(initial_total_lat, initial_sr).into());
 
         let initial_channels = shared.rt_to_ui.active_channel_count.load(Ordering::Relaxed);

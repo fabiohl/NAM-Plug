@@ -160,21 +160,18 @@ impl SlintViewModelInner {
         self.sync_params_to_ui();
         self.sync_model_and_cab_status();
 
-        // Status Bar Telemetry (cached — F-UX-08)
+        // Status Bar Telemetry (cached — F-UX-08).
+        // `rt_to_ui.current_latency` carries the full effective latency
+        // (`stream + oversample + cabsim`), matching CLAP PDC reporting.
         let sr = self.shared.cold.sample_rate.load(Ordering::Relaxed);
         let buf = self.shared.cold.buffer_size.load(Ordering::Relaxed);
-        let stream_lat = self
+        let total_lat = self
             .shared
-            .cold
-            .current_stream_latency
-            .load(Ordering::Relaxed);
-        let cab_lat = self
-            .shared
-            .cold
-            .current_cabsim_latency
+            .rt_to_ui
+            .current_latency
             .load(Ordering::Relaxed);
         self.status_bar
-            .update(sr, buf, stream_lat + cab_lat, channels, &self.window);
+            .update(sr, buf, total_lat, channels, &self.window);
 
         self.evaluate_alert_pill();
         self.evaluate_cadence(raw_l, raw_r)
