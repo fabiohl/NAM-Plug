@@ -30,9 +30,7 @@ impl<'a> NamClapMainThread<'a> {
         #[cfg(not(test))]
         neural_amp_modeler_rs::common::panic_hook::flush_deferred_panic_reports();
         #[cfg(test)]
-        if crate::clap::processor::processor_poisoning_test::may_flush_deferred_panic_reports_on_current_thread() {
-            neural_amp_modeler_rs::common::panic_hook::flush_deferred_panic_reports();
-        }
+        crate::clap::processor::processor_poisoning_test::flush_deferred_panic_reports_for_housekeeping();
         self.reconcile_pending_gui_close();
         self.flush_in_flight_params();
         self.flush_pending_restore();

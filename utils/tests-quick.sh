@@ -30,7 +30,9 @@ PHASE_NAME=tests; CUR_LOG="$LOG_DIR/quick-tests.log"; phase tests
 rc_tests=0
 cargo build --locked --lib > "$CUR_LOG" 2>&1 || rc_tests=$?
 if [ "$rc_tests" -eq 0 ]; then
-  cargo test --locked --features testing --no-fail-fast >> "$CUR_LOG" 2>&1 || rc_tests=$?
+  quick_xvfb=()
+  [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1 && quick_xvfb=(xvfb-run -a --server-args="-screen 0 1280x800x24")
+  "${quick_xvfb[@]}" cargo test --locked --features testing --no-fail-fast >> "$CUR_LOG" 2>&1 || rc_tests=$?
 fi
 if [ "$rc_tests" -ne 0 ]; then
   capture_fail "$CUR_LOG"

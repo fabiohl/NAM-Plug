@@ -19,8 +19,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use neural_amp_modeler_rs::math::common::SIMD_MATH;
 use neural_amp_modeler_rs::testing::qa::criterion::parse_criterion_median_ns;
-use neural_amp_modeler_rs::testing::qa::env::EnvProbe;
+use neural_amp_modeler_rs::testing::qa::env::{EnvProbe, HardwareClass};
 use neural_amp_modeler_rs::testing::qa::pick_core::resolve_bench_core;
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +81,39 @@ struct ContractProvenance {
     cargo_profile: String,
     hardware_class: String,
     frequency_governor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    avx512_feature_active: Option<bool>,
+}
+
+/// Resolves the effective contract hardware class, mapping AVX-512 silicon
+/// running with `avx512` disabled to `x86_avx2_c8i`.
+fn effective_hardware_class_for(
+    hardware_class: HardwareClass,
+    avx512_feature_active: bool,
+) -> &'static str {
+    if hardware_class == HardwareClass::X86Avx512Server && !avx512_feature_active {
+        "x86_avx2_c8i"
+    } else {
+        hardware_class.as_str()
+    }
+}
+
+fn effective_hardware_class(env_probe: &EnvProbe) -> &'static str {
+    effective_hardware_class_for(env_probe.hardware_class, SIMD_MATH.is_avx512)
+}
+
+/// Resolves the active engine ISA string (distinguishing host AVX-512 silicon
+/// from the policy-active AVX2 engine dispatch when `avx512` is disabled).
+fn detect_active_isa(env_probe: &EnvProbe) -> String {
+    if SIMD_MATH.is_avx512 {
+        "AVX-512".to_string()
+    } else if env_probe.effective_isa == "AVX-512" {
+        "x86-64-v3 (AVX2/FMA/F16C/BMI)".to_string()
+    } else {
+        env_probe.effective_isa.to_string()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,7 +197,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let contract_path = contract_arg.unwrap_or_else(|| {
         PathBuf::from(format!(
             "docs/perf-contract_{}.json",
-            env_probe.hardware_class.as_str()
+            effective_hardware_class(&env_probe)
         ))
     });
 
@@ -190,11 +224,42 @@ fn run_check(contract_path: &Path, env_probe: &EnvProbe) -> ExitCode {
         }
     };
 
-    if contract.provenance.hardware_class != env_probe.hardware_class.as_str() {
+    let expected_hw = effective_hardware_class(env_probe);
+    if contract.provenance.hardware_class != expected_hw {
         eprintln!(
             "CONTRACT: status=NOT_VERIFIED reason=hardware_class_mismatch expected={} actual={}",
-            contract.provenance.hardware_class,
-            env_probe.hardware_class.as_str()
+            contract.provenance.hardware_class, expected_hw
+        );
+        return ExitCode::from(3);
+    }
+
+    if !contract.provenance.cpu_model.is_empty()
+        && !env_probe.cpu_model.is_empty()
+        && contract.provenance.cpu_model != env_probe.cpu_model
+    {
+        eprintln!(
+            "CONTRACT: status=NOT_VERIFIED reason=cpu_model_mismatch expected={} actual={}",
+            contract.provenance.cpu_model, env_probe.cpu_model
+        );
+        return ExitCode::from(3);
+    }
+
+    if let Some(expected_avx512) = contract.provenance.avx512_feature_active
+        && expected_avx512 != SIMD_MATH.is_avx512
+    {
+        eprintln!(
+            "CONTRACT: status=NOT_VERIFIED reason=avx512_feature_mismatch expected={} actual={}",
+            expected_avx512, SIMD_MATH.is_avx512
+        );
+        return ExitCode::from(3);
+    }
+
+    if let Some(expected_backend) = contract.provenance.engine_backend.as_deref()
+        && expected_backend != SIMD_MATH.name
+    {
+        eprintln!(
+            "CONTRACT: status=NOT_VERIFIED reason=engine_backend_mismatch expected={} actual={}",
+            expected_backend, SIMD_MATH.name
         );
         return ExitCode::from(3);
     }
@@ -317,13 +382,15 @@ fn run_save(contract_path: &Path, env_probe: &EnvProbe) -> ExitCode {
         provenance: ContractProvenance {
             git_commit: env_probe.git_commit.clone(),
             git_dirty: env_probe.git_dirty,
-            effective_isa: env_probe.effective_isa.to_string(),
+            effective_isa: detect_active_isa(env_probe),
             cpu_model: env_probe.cpu_model.clone(),
             rustc: env_probe.rustc_version.clone(),
             host_triple: env_probe.host_triple.clone(),
             cargo_profile: "bench".to_string(),
-            hardware_class: env_probe.hardware_class.as_str().to_string(),
+            hardware_class: effective_hardware_class(env_probe).to_string(),
             frequency_governor: env_probe.frequency_governor.clone(),
+            engine_backend: Some(SIMD_MATH.name.to_string()),
+            avx512_feature_active: Some(SIMD_MATH.is_avx512),
         },
         envelopes: ContractEnvelopes {
             latency_mult: DEFAULT_LATENCY_MULT,
@@ -576,4 +643,25 @@ fn walk_criterion_new_dirs(dir: &Path, out: &mut BTreeMap<String, f64>) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_hardware_class_maps_avx512_server_without_feature_to_c8i_avx2() {
+        assert_eq!(
+            effective_hardware_class_for(HardwareClass::X86Avx512Server, false),
+            "x86_avx2_c8i"
+        );
+        assert_eq!(
+            effective_hardware_class_for(HardwareClass::X86Avx512Server, true),
+            "x86_avx512_server"
+        );
+        assert_eq!(
+            effective_hardware_class_for(HardwareClass::X86Zen3Laptop, false),
+            "x86_zen3_laptop"
+        );
+    }
 }

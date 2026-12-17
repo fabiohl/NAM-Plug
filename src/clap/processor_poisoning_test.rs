@@ -36,6 +36,7 @@ pub(crate) static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 static NEXT_THREAD_TAG: AtomicU64 = AtomicU64::new(1);
 static EXCLUSIVE_DEFERRED_FLUSH_OWNER: AtomicU64 = AtomicU64::new(0);
+static DEFERRED_FLUSH_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 fn current_thread_tag() -> u64 {
     std::thread_local! {
@@ -44,19 +45,34 @@ fn current_thread_tag() -> u64 {
     TAG.with(|&tag| tag)
 }
 
-/// Returns `true` when the current thread is allowed to drain the global
-/// deferred-panic ring buffer during `housekeeping()` in test builds.
-pub(crate) fn may_flush_deferred_panic_reports_on_current_thread() -> bool {
-    let owner = EXCLUSIVE_DEFERRED_FLUSH_OWNER.load(Ordering::Acquire);
-    owner == 0 || owner == current_thread_tag()
+/// Flushes deferred RT panic reports from main-thread `housekeeping()` in test
+/// builds without racing against `test_rt_panic_report_is_persisted_only_by_main_thread_housekeeping`.
+pub(crate) fn flush_deferred_panic_reports_for_housekeeping() {
+    if EXCLUSIVE_DEFERRED_FLUSH_OWNER.load(Ordering::Acquire) == current_thread_tag() {
+        neural_amp_modeler_rs::common::panic_hook::flush_deferred_panic_reports();
+        return;
+    }
+    let Ok(_guard) = DEFERRED_FLUSH_GATE.try_read() else {
+        return;
+    };
+    if EXCLUSIVE_DEFERRED_FLUSH_OWNER.load(Ordering::Acquire) == 0 {
+        neural_amp_modeler_rs::common::panic_hook::flush_deferred_panic_reports();
+    }
 }
 
-struct DeferredFlushExclusiveGuard;
+struct DeferredFlushExclusiveGuard {
+    _write_guard: std::sync::RwLockWriteGuard<'static, ()>,
+}
 
 impl DeferredFlushExclusiveGuard {
     fn acquire() -> Self {
+        let write_guard = DEFERRED_FLUSH_GATE
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         EXCLUSIVE_DEFERRED_FLUSH_OWNER.store(current_thread_tag(), Ordering::Release);
-        Self
+        Self {
+            _write_guard: write_guard,
+        }
     }
 }
 
