@@ -165,11 +165,7 @@ impl SlintViewModelInner {
         // (`stream + oversample + cabsim`), matching CLAP PDC reporting.
         let sr = self.shared.cold.sample_rate.load(Ordering::Relaxed);
         let buf = self.shared.cold.buffer_size.load(Ordering::Relaxed);
-        let total_lat = self
-            .shared
-            .rt_to_ui
-            .current_latency
-            .load(Ordering::Relaxed);
+        let total_lat = self.shared.rt_to_ui.current_latency.load(Ordering::Relaxed);
         self.status_bar
             .update(sr, buf, total_lat, channels, &self.window);
 

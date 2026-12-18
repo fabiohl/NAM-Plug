@@ -19,6 +19,11 @@ Control begins formally with version 1.0.0.
 
 - **Long QA on Linux aarch64:** `long.yml` runs the hosted long suite on `ubuntu-26.04-arm` in parallel with x86-64-v3, using the identical phase list. The aarch64 leg compiles the pinned `clap-validator` revision from source because upstream publishes no Linux aarch64 asset.
 
+### Changed [Unreleased]
+
+- **Polyphase (SRI) oversampling bank adoption documented:** `docs/architecture.md` §6.7.1 describes the off-RT bank construction, the Zero-Touch `Off` path, the coupled-topology fallback (D1), the intelligent linear bypass, the host-rate latency conversion (`convert_os_latency_to_host`) folded into `initial_latency` and published through `clap_plugin_latency`, and the RT ownership model where an attached bank owns its channel's model.
+- **`x4` phase-plane transposition is now a full 4x4 SIMD transpose:** the engine's `deinterleave_x4` / `reinterleave_x4` kernels consume 16 interleaved samples per iteration and write each phase plane with contiguous 128-bit stores instead of the previous broadcast-plus-scalar-store scheme. The transposition is a pure permutation, so the audio output is bit-identical to the scalar reference for every block length. Measured on an isolated core of the reference host: deinterleave −34.0%, reinterleave −20.6%. The `Off` path and the legacy rate-shifting path are untouched, so the shipped `perf-contract_x86_zen3_laptop.json` baselines are unaffected.
+
 ### Fixed [Unreleased]
 
 - **Release build on aarch64:** `utils/build-release.sh` no longer applies `-Ctarget-cpu=x86-64-v3` on non-x86_64 hosts. The `.cargo/config.toml` scope (`cfg(target_arch = "x86_64")`) was lost by the rustflags extraction, and on aarch64 an explicit `target-cpu` discards the default target features and crashes `rustc` (SIGSEGV in LLVM scheduling-model lookup) under PGO instrumentation.

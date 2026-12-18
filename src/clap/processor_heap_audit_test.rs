@@ -548,6 +548,7 @@ mod tests {
             ClapParamPayload::SetOversample {
                 os_l: Box::new(OversampleEngine::new(factor, MAX_RESAMP_BUF).expect("os L")),
                 os_r: Box::new(OversampleEngine::new(factor, MAX_RESAMP_BUF).expect("os R")),
+                sri: None,
             }
         };
 
@@ -1434,6 +1435,7 @@ mod tests {
             ClapParamPayload::SetOversample {
                 os_l: Box::new(OversampleEngine::new(factor, MAX_RESAMP_BUF).expect("os L")),
                 os_r: Box::new(OversampleEngine::new(factor, MAX_RESAMP_BUF).expect("os R")),
+                sri: None,
             }
         };
         let x2_payload = build_os(OversampleFactor::X2);
@@ -2397,5 +2399,181 @@ mod tests {
             rms > 0.0,
             "after profile flush: block must carry audio (rms {rms:.6})"
         );
+    }
+
+    /// SRI gate: the polyphase oversampling bank must keep the audio thread at
+    /// exactly zero heap events on every callback.
+    ///
+    /// The bank owns its own model instances (`M` per channel) and its own
+    /// internal planes, so a regression that leaks a per-block allocation into
+    /// the bank's processing loop would show up here as a non-zero counter.
+    ///
+    /// The gate covers both `2x` and `4x`, plus the `AdaptiveCompute`
+    /// crossfade transition: the crossfade path is the one that snapshots and
+    /// restores the per-phase buffer cursors, so it is the most likely place
+    /// for an accidental allocation.
+    ///
+    /// The banks are built off-RT (the retained parsed model data makes the
+    /// rebuild free of disk I/O), so the audited window only ever observes the
+    /// steady-state processing path.
+    #[cfg(feature = "heap-audit")]
+    #[test]
+    fn test_heap_audit_sri_oversampling_zero_alloc() {
+        use crate::clap::plugin::ClapParamPayload;
+        use neural_amp_modeler_rs::common::params::{
+            AdaptiveComputeMode, RtProcessingParams, SlimOverride,
+        };
+        use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+        use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
+
+        const BLOCK: usize = 512;
+        const AUDITED_BLOCKS: usize = 64;
+
+        let model_path = crate::clap::test_util::model_path("wavenet_a1_standard.nam");
+        assert!(
+            model_path.exists(),
+            "wavenet_a1_standard.nam fixture missing — heap-audit gate requires a real model"
+        );
+
+        let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+
+        let mut params = test_util::make_default_params(Some(model_path));
+        params.oversample = OversampleFactor::X2;
+        test_util::load_plugin_state(&mut plugin_instance, &params);
+        plugin_instance.call_on_main_thread_callback();
+
+        let audio_config = PluginAudioConfiguration {
+            sample_rate: 48000.0,
+            min_frames_count: BLOCK as u32,
+            max_frames_count: BLOCK as u32,
+        };
+
+        let stopped_processor = plugin_instance.activate(|_, _| (), audio_config).unwrap();
+        let mut started_processor = stopped_processor.start_processing().unwrap();
+
+        let shared_ptr = test_util::extract_shared(&mut plugin_instance);
+        let main_thread_ptr = main_thread_ptr(&mut plugin_instance);
+        // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
+        let shared = unsafe { &*shared_ptr };
+
+        assert!(
+            shared.cold.model_load_counter.load(Ordering::Relaxed) > 0,
+            "model_load_counter must be > 0 — the audit must run real inference"
+        );
+
+        let mut bufs = StereoTestBuffers::new(BLOCK, 0.2, 0.2);
+
+        // Warm-up: drain the LoadModel command and let the gate/smoothers
+        // converge before the audited window opens.
+        for _ in 0..8 {
+            process_block(&mut started_processor, &mut bufs);
+        }
+
+        let _audit_guard = ArmGuard::set(true);
+        shared
+            .cold
+            .rt_status
+            .clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_HEAP_ALLOC);
+
+        for factor in [OversampleFactor::X2, OversampleFactor::X4] {
+            // Push the envelope off-RT (the main thread builds the engines and
+            // the banks; the audio thread only installs them).
+            {
+                // SAFETY: the main-thread pointer is obtained from the live plugin instance's wrapper; the instance outlives this borrow, the main thread is accessed through `&self` with interior mutability, and no `&mut` to it is alive.
+                let mt = unsafe { &*main_thread_ptr };
+                mt.cmd_producer
+                    .borrow_mut()
+                    .push_command(ClapParamPayload::SetOversample {
+                        os_l: Box::new(
+                            OversampleEngine::new(factor, MAX_RESAMP_BUF).expect("os L"),
+                        ),
+                        os_r: Box::new(
+                            OversampleEngine::new(factor, MAX_RESAMP_BUF).expect("os R"),
+                        ),
+                        sri: None,
+                    })
+                    .expect("SetOversample push must succeed");
+            }
+
+            // Drain the install (the command budget applies at most one
+            // structural command per callback) and then audit the steady state.
+            for _ in 0..4 {
+                process_block(&mut started_processor, &mut bufs);
+            }
+
+            let mut total = CallbackAllocs::default();
+            for block in 0..AUDITED_BLOCKS {
+                let (status, counts) = process_block_counted(&mut started_processor, &mut bufs);
+                total.alloc += counts.alloc;
+                total.realloc += counts.realloc;
+                total.dealloc += counts.dealloc;
+                assert_eq!(
+                    counts.total(),
+                    0,
+                    "SRI {factor:?} steady state block {block}: alloc={} realloc={} dealloc={}",
+                    counts.alloc,
+                    counts.realloc,
+                    counts.dealloc
+                );
+                assert!(
+                    matches!(status, ProcessStatus::Continue),
+                    "SRI {factor:?} steady state block {block}: expected Continue, got {status:?}"
+                );
+            }
+            assert_eq!(
+                total.total(),
+                0,
+                "SRI {factor:?} steady state over {AUDITED_BLOCKS} blocks: \
+                 alloc={} realloc={} dealloc={}",
+                total.alloc,
+                total.realloc,
+                total.dealloc
+            );
+        }
+
+        // The `AdaptiveCompute` crossfade transition must stay allocation-free
+        // as well: the crossfade snapshots and restores the per-phase buffer
+        // cursors, which is the most allocation-prone corner of the bank.
+        for (mode, slim_override) in [
+            (AdaptiveComputeMode::Conservative, SlimOverride::ForceLite),
+            (AdaptiveComputeMode::Aggressive, SlimOverride::ForceFull),
+        ] {
+            // SAFETY: the main-thread pointer is obtained from the live plugin instance's wrapper; the instance outlives this borrow, the main thread is accessed through `&self` with interior mutability, and no `&mut` to it is alive.
+            let mt = unsafe { &*main_thread_ptr };
+            mt.cmd_producer
+                .borrow_mut()
+                .push_command(ClapParamPayload::Params(
+                    RtProcessingParams::default()
+                        .with_adaptive_compute(mode)
+                        .with_slim_override(slim_override),
+                ))
+                .expect("adaptive Params push must succeed");
+            let (status, counts) = process_block_counted(&mut started_processor, &mut bufs);
+            assert_eq!(
+                counts.total(),
+                0,
+                "SRI adaptive mode={mode:?} override={slim_override:?} callback: \
+                 alloc={} realloc={} dealloc={}",
+                counts.alloc,
+                counts.realloc,
+                counts.dealloc
+            );
+            assert!(
+                matches!(status, ProcessStatus::Continue),
+                "SRI adaptive mode={mode:?} override={slim_override:?} callback: \
+                 expected Continue, got {status:?}"
+            );
+        }
+
+        assert!(
+            !shared
+                .cold
+                .rt_status
+                .check_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_HEAP_ALLOC),
+            "RT_STATUS_HEAP_ALLOC set during the SRI audit run"
+        );
+
+        let stopped = started_processor.stop_processing();
+        plugin_instance.deactivate(stopped);
     }
 }

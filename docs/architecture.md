@@ -539,6 +539,43 @@ To support true dual-mono processing for stereo guitar tracks:
 4. **Anti-Collapse Invariant (`mono_epsilon`):** In standard mono processing, `apply_input_stage` computes channel divergence against `mono_epsilon` (`1e-4`) to collapse identical channels into a mono fast-path. In stereo dual-mono mode, `mono_epsilon` is clamped to `-1.0`. Because absolute difference `|L - R| >= 0.0 > -1.0`, the hysteresis detector never triggers, preventing independent guitar tracks from collapsing to mono during silent passages or identical musical intervals.
 5. **Port Activation Gating:** Inactive input ports (`port_input_active == false`) zero the input buffers; inactive output ports (`port_output_active == false`) skip output slice writes entirely.
 
+#### 6.7.1 Polyphase (SRI) Oversampling Bank
+
+Instead of running the *dilated* graph at `M × fs` (the legacy rate-shifting
+path, which introduces a tonal shift in every nonlinear model), the plugin can
+run `M` **native** model instances on the deinterleaved phase planes. The
+result is bit-identical to the dilated graph but free of the shift.
+
+1. **Off-RT Construction:** The banks are built during `activate()` (or in the
+   loader worker) by `src/clap/processor/activate/sri.rs` and handed to the
+   audio thread, which never allocates a bank itself. The retained parsed
+   model data (`Arc<NamModelData>`) is what allows the bank to be rebuilt
+   without re-parsing the `.nam` file.
+2. **Zero-Touch `Off`:** `OversampleFactor::Off` never builds a bank: the whole
+   path is skipped, so the plugin keeps exactly the same allocation footprint
+   it had before SRI was adopted.
+3. **Coupled-Topology Fallback (D1):** `SriModelBank` is a mono-only
+   construct (`M` independent mono instances, one per polyphase class). The
+   delivery therefore covers mono `(1,1)` models and True Dual-Mono
+   (`1×1 + 1×1`) pairs. Coupled topologies — `(1,2)`, `(2,1)` and `(2,2)` —
+   fall back to `Off` with an explicit warning and telemetry. The fallback is
+   *fail-safe*: the plugin keeps running and the applied factor is the one the
+   bank actually applied, so the UI never advertises a factor that was not in
+   effect.
+4. **Intelligent Linear Bypass:** A `StaticModel::Linear` model is strictly
+   linear and therefore aliasing-free. It keeps a single instance, bypasses
+   oversampling and reports zero added latency even when `2×`/`4×` is
+   requested.
+5. **Latency Publication:** The native oversampling latency is converted to
+   host samples with `convert_os_latency_to_host(os_native, host_rate,
+   model_rate)` and folded into `initial_latency`, which is published through
+   `clap_plugin_latency`. The dry path is latency-compensated against the
+   same total, so the wet/dry alignment is preserved at every host rate.
+6. **RT Ownership:** The installed banks are owned by the processor state and
+   are handed to the DSP pipeline through `with_sri_banks`. When a bank is
+   attached to a channel, it owns that channel's model and the adaptive
+   compute FSM drives the bank instead of the legacy model slot.
+
 ### 6.8 Two-Phase Reset & Prewarm Liveness Architecture
 
 To reconcile CLAP synchronous reset requirements with hard real-time deadlines:

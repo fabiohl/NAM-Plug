@@ -120,8 +120,8 @@ pub(super) fn extract_cal_flags(
 #[inline]
 pub(super) fn format_oversample_text(os: u32) -> &'static str {
     match os {
-        1 => "2x (Exp.)",
-        2 => "4x (Exp.)",
+        1 => "2x",
+        2 => "4x",
         _ => "Off",
     }
 }

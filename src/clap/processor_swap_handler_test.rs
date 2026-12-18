@@ -212,6 +212,7 @@ mod tests {
                 OversampleEngine::new(OversampleFactor::Off, MAX_RESAMP_BUF)
                     .expect("oversample engine (R)"),
             ),
+            sri: None,
         };
         let restore = make_restore(0);
         let cab_raw = br#"{"version":"0.6.0","architecture":"Linear","sample_rate":48000,"config":{"receptive_field":1,"bias":true},"weights":[1.0,0.0]}"#;
@@ -802,6 +803,7 @@ mod tests {
                                 OversampleEngine::new(OversampleFactor::Off, MAX_RESAMP_BUF)
                                     .expect("os R"),
                             ),
+                            sri: None,
                         })
                 {
                     saw_gc_backpressure |= err.0 == PushError::GcSaturated;

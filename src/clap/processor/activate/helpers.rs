@@ -208,3 +208,109 @@ pub(super) fn drain_model_prewarm_off_rt(
         log::warn!("NAM-Plug: {label} stabilization pass did not complete during activate()");
     }
 }
+
+/// The polyphase banks preserved from the previous session: the left bank and
+/// the right bank (absent for a mono model).
+pub(super) type PreservedSriBanks = (Option<Box<SriModelBank>>, Option<Box<SriModelBank>>);
+
+/// Resolves the effective oversampling factor and the polyphase banks (SRI)
+/// for this session.
+///
+/// Returns the factor that will actually be in effect together with the
+/// built banks:
+///
+/// * `Off` — the Zero-Touch path. Nothing is built and the legacy half-band
+///   engines keep carrying the (bypassed) oversampling.
+/// * Coupled topology (D1), `Linear` model or OOM (D4) — the factor degrades
+///   to `Off`: no rate-shift and no half-band filter in the hot-path, so the
+///   declared oversampling latency is `0 spl`. The plugin keeps running with
+///   the model in its native rate.
+/// * Missing retained data — the factor is preserved and the legacy half-band
+///   engines carry the oversampling, because the degradation is not caused by
+///   the model itself.
+///
+/// The banks are built from the retained parsed model data (Tarefa 3.1), so
+/// the model file is never re-read from disk on a factor change. `preserved`
+/// carries the banks kept from the previous session: they are reused as-is
+/// when the factor did not change, so a reactivation never re-allocates the
+/// `M` phase instances.
+pub(super) fn resolve_sri_for_session(
+    shared: &NamClapShared,
+    requested: OversampleFactor,
+    preserved: Option<PreservedSriBanks>,
+) -> super::sri::SriFactorResolution {
+    if requested == OversampleFactor::Off {
+        return super::sri::resolve_effective_factor(None, requested, MAX_RESAMP_BUF, false);
+    }
+
+    let model_data = shared
+        .cold
+        .model_data
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let data_ref = model_data.as_deref();
+
+    // A `Linear` model is an identity under oversampling, so the requested
+    // rate-shift is meaningless: the factor degrades to `Off` *before* any
+    // bank is built, so the previous session's banks are dropped too and no
+    // half-band filter can end up in the hot-path.
+    if super::sri::is_linear_model(data_ref) {
+        log::warn!(
+            "NAM-Plug: oversampling factor {} requested but the model is Linear \
+             (oversampling is an identity); degrading to Off (0 spl)",
+            requested.to_f32()
+        );
+        return super::sri::SriFactorResolution {
+            factor: OversampleFactor::Off,
+            build: None,
+            degraded: Some(super::sri::SriBuildSkip::LinearBypass),
+        };
+    }
+
+    // The banks kept from the previous session match the requested factor and
+    // are reused as-is: a reactivation never re-allocates the phase instances.
+    if let Some((l, r)) = preserved
+        && let Some(l) = l
+    {
+        return super::sri::SriFactorResolution {
+            factor: requested,
+            build: Some(super::sri::SriBankBuild { l, r }),
+            degraded: None,
+        };
+    }
+
+    let Some(model_data) = model_data else {
+        log::warn!(
+            "NAM-Plug: SRI oversampling bank skipped — no retained model data; \
+             falling back to the half-band oversampler"
+        );
+        return super::sri::resolve_effective_factor(None, requested, MAX_RESAMP_BUF, false);
+    };
+    // True Dual-Mono: the right-channel bank is only built when the loaded
+    // model pair actually has two independent channels.
+    let is_dual_mono = shared.cold.model_is_dual_mono.load(Ordering::Relaxed);
+    let resolution = super::sri::resolve_effective_factor(
+        Some(model_data.as_ref()),
+        requested,
+        MAX_RESAMP_BUF,
+        is_dual_mono,
+    );
+    match resolution.degraded {
+        Some(skip) => log::warn!(
+            "NAM-Plug: SRI oversampling bank skipped ({}); the applied factor degrades to Off \
+             (zero rate-shift, 0 spl of oversampling latency)",
+            skip.reason()
+        ),
+        None => {
+            if let Some(build) = resolution.build.as_ref() {
+                log::info!(
+                    "NAM-Plug: SRI oversampling bank built (factor {}, footprint {} bytes)",
+                    requested.to_f32(),
+                    super::sri::sri_memory_bytes(build),
+                );
+            }
+        }
+    }
+    resolution
+}

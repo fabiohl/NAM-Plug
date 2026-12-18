@@ -8,7 +8,7 @@ use crate::clap::test_util::{model_path, write_model_with_rate};
 use clack_common::events::Pckn;
 use clack_common::events::event_types::ParamValueEvent;
 use clack_common::utils::ClapId;
-use neural_amp_modeler_rs::dsp::oversample::OversampleFactor;
+use neural_amp_modeler_rs::dsp::oversample::{OversampleFactor, convert_os_latency_to_host};
 use std::sync::atomic::Ordering;
 
 fn default_audio_config() -> PluginAudioConfiguration {
@@ -385,14 +385,22 @@ fn test_latency_changed_notification() {
         "no notification while the latency-changing swap is pending"
     );
 
-    let expected_latency = OS_LATENCY_4X + stream_44k_latency;
+    // The oversampler's group delay is measured at the *model* rate, so a
+    // 44.1 kHz model on a 48 kHz host must declare it in host samples:
+    // `ceil(18 * 48000 / 44100) = 20` (F-SRI-02).
+    let os_latency_44k = convert_os_latency_to_host(OS_LATENCY_4X, 48000, 44100);
+    assert_eq!(
+        os_latency_44k, 20,
+        "the 4x group delay must be converted to host samples"
+    );
+    let expected_latency = os_latency_44k + stream_44k_latency;
     let _started = perform_restart(&mut instance, started, &state, audio_config);
     instance.call_on_main_thread_callback();
     assert_eq!(
         shared.rt_to_ui.current_latency.load(Ordering::Relaxed),
         expected_latency
     );
-    assert_reported_latency_matches_physical(shared, &mut instance, OS_LATENCY_4X);
+    assert_reported_latency_matches_physical(shared, &mut instance, os_latency_44k);
     assert_eq!(
         state.latency_changed_count.load(Ordering::SeqCst),
         3,

@@ -49,10 +49,10 @@
 use super::load::{AudioEpoch, PreparedModel};
 use crate::clap::gui::GuiHostBridge;
 use crate::clap::plugin::GuiSharedState;
-use crate::clap::plugin::shared::{ModelRequestOrigin, SlimmableRebuild};
+use crate::clap::plugin::shared::{ColdShared, ModelRequestOrigin, SlimmableRebuild};
 use neural_amp_modeler_rs::common::diagnostics::{NamDiagnostic, SystemSnapshot};
 use neural_amp_modeler_rs::common::spsc::RT_STATUS_NEEDS_OS_REBUILD;
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor, SriBankPair};
 use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
 use neural_amp_modeler_rs::models::slimmable::slice_wavenet_model;
 use neural_amp_modeler_rs::models::{NamModel, StaticModel};
@@ -120,7 +120,16 @@ pub(crate) enum SlimmableRebuildOutcome {
 /// Outcome of an off-thread oversampling engine rebuild.
 pub(crate) enum OversampleRebuildOutcome {
     /// Built and ready to be pushed onto the command ring.
-    Ready(Box<OversampleEngine>, Box<OversampleEngine>),
+    ///
+    /// `sri` carries the polyphase banks (SRI) built for the same factor. It
+    /// is `None` in the Zero-Touch / fallback state (`Off`, `Linear` model or
+    /// coupled topology — D1), where the legacy half-band engines carry the
+    /// oversampling alone.
+    Ready(
+        Box<OversampleEngine>,
+        Box<OversampleEngine>,
+        Option<Box<SriBankPair>>,
+    ),
     /// `OversampleEngine::new` failed (OOM): the request flag is cleared and a
     /// diagnostic is emitted by the main thread.
     Failed,
@@ -284,14 +293,171 @@ pub(super) fn build_slimmable(
     }
 }
 
-/// Builds the two oversampling engines off-thread.
-fn build_oversample(factor_val: u32) -> OversampleRebuildOutcome {
-    let factor = OversampleFactor::from_f32(factor_val as f32);
+/// Builds the two oversampling engines off-thread, together with the polyphase
+/// banks (SRI) for the same factor.
+///
+/// The banks are built from the retained parsed model data (Tarefa 3.1), so
+/// the factor change never re-reads the model file from disk.
+///
+/// The effective factor is resolved *before* the half-band engines are built
+/// (Tarefa 6.1): a coupled topology (D1), a `Linear` model or an OOM (D4)
+/// degrades the factor to `Off`, so the engines carry no rate-shift and the
+/// declared oversampling latency is `0 spl`. The engines are never built for
+/// a factor that will not be in effect.
+fn build_oversample(
+    shared: &GuiSharedState,
+    factor_val: u32,
+    generation: u64,
+) -> OversampleRebuildOutcome {
+    let requested = OversampleFactor::from_f32(factor_val as f32);
+    let resolution = resolve_rebuild_factor(&shared.cold, requested);
+    let factor = resolution.factor;
+    let engines = match (
+        OversampleEngine::new(factor, MAX_RESAMP_BUF),
+        OversampleEngine::new(factor, MAX_RESAMP_BUF),
+    ) {
+        (Ok(l), Ok(r)) => (l, r),
+        _ => return OversampleRebuildOutcome::Failed,
+    };
+
+    let sri = match resolution.build {
+        Some(build) => Some(Box::new(SriBankPair {
+            generation,
+            l: build.l,
+            r: build.r,
+        })),
+        None => None,
+    };
+    OversampleRebuildOutcome::Ready(Box::new(engines.0), Box::new(engines.1), sri)
+}
+
+/// The resolution of the effective oversampling factor for a runtime rebuild.
+struct RebuildFactorResolution {
+    /// The factor the engines are built for.
+    factor: OversampleFactor,
+    /// The built banks, when the requested factor could be honored.
+    build: Option<crate::clap::processor::activate::sri::SriBankBuild>,
+}
+
+/// Resolves the effective oversampling factor for a runtime rebuild.
+///
+/// Mirrors the activation-side resolution (`activate::sri::resolve_effective_factor`)
+/// so both paths agree on the factor that ends up in effect — and therefore on
+/// the declared latency:
+///
+/// * Coupled topology (D1), a `Linear` model or an OOM (D4) — the factor
+///   degrades to `Off`: no rate-shift, no half-band filter in the hot-path
+///   and `0 spl` of oversampling latency.
+/// * Missing retained data — the factor is preserved and the legacy half-band
+///   engines carry the oversampling, because the degradation is not caused by
+///   the model itself.
+fn resolve_rebuild_factor(
+    cold: &ColdShared,
+    requested: OversampleFactor,
+) -> RebuildFactorResolution {
+    if requested == OversampleFactor::Off {
+        return RebuildFactorResolution {
+            factor: OversampleFactor::Off,
+            build: None,
+        };
+    }
+    // D1 — a coupled model cannot use the mono-only bank: degrade to `Off`
+    // (bypass without rate-shift) with an explicit diagnostic.
+    if cold.model_is_coupled.load(Ordering::Relaxed) {
+        log::warn!(
+            "NAM-Plug: oversampling factor {} requested but the model has a coupled \
+             topology; degrading to Off (D1)",
+            requested.to_f32()
+        );
+        return RebuildFactorResolution {
+            factor: OversampleFactor::Off,
+            build: None,
+        };
+    }
+    let model_data = cold
+        .model_data
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(model_data) = model_data else {
+        log::warn!(
+            "NAM-Plug: SRI oversampling bank skipped — no retained model data; \
+             falling back to the half-band oversampler"
+        );
+        return RebuildFactorResolution {
+            factor: requested,
+            build: None,
+        };
+    };
+    // A `Linear` model is an identity under oversampling: the factor degrades
+    // to `Off` before any bank is built, so no half-band filter can end up in
+    // the hot-path.
+    if crate::clap::processor::activate::sri::is_linear_model(Some(model_data.as_ref())) {
+        log::warn!(
+            "NAM-Plug: oversampling factor {} requested but the model is Linear \
+             (oversampling is an identity); degrading to Off (0 spl)",
+            requested.to_f32()
+        );
+        return RebuildFactorResolution {
+            factor: OversampleFactor::Off,
+            build: None,
+        };
+    }
+    // True Dual-Mono: the right-channel bank is only built when the loaded
+    // model pair actually has two independent channels.
+    let is_dual_mono = cold.model_is_dual_mono.load(Ordering::Relaxed);
+    let resolution = crate::clap::processor::activate::sri::resolve_effective_factor(
+        Some(model_data.as_ref()),
+        requested,
+        MAX_RESAMP_BUF,
+        is_dual_mono,
+    );
+    if let Some(skip) = resolution.degraded {
+        log::warn!(
+            "NAM-Plug: SRI oversampling bank skipped ({}); the applied factor degrades to Off \
+             (zero rate-shift, 0 spl of oversampling latency)",
+            skip.reason()
+        );
+    } else if let Some(build) = resolution.build.as_ref() {
+        log::info!(
+            "NAM-Plug: SRI oversampling bank built (factor {}, footprint {} bytes)",
+            requested.to_f32(),
+            crate::clap::processor::activate::sri::sri_memory_bytes(build),
+        );
+    }
+    RebuildFactorResolution {
+        factor: resolution.factor,
+        build: resolution.build,
+    }
+}
+
+/// Inline-fallback variant of the runtime rebuild, used when the loader worker
+/// is unavailable and the main thread has to build the envelope itself.
+///
+/// It resolves the effective factor exactly like the worker path (Tarefa 6.1):
+/// a coupled topology (D1), a `Linear` model or an OOM (D4) degrades the
+/// factor to `Off`, so the engines carry no rate-shift and the declared
+/// oversampling latency is `0 spl`.
+pub(crate) fn build_oversample_inline(
+    cold: &ColdShared,
+    requested: OversampleFactor,
+    generation: u64,
+) -> OversampleRebuildOutcome {
+    let resolution = resolve_rebuild_factor(cold, requested);
+    let factor = resolution.factor;
+    let sri = match resolution.build {
+        Some(build) => Some(Box::new(SriBankPair {
+            generation,
+            l: build.l,
+            r: build.r,
+        })),
+        None => None,
+    };
     match (
         OversampleEngine::new(factor, MAX_RESAMP_BUF),
         OversampleEngine::new(factor, MAX_RESAMP_BUF),
     ) {
-        (Ok(l), Ok(r)) => OversampleRebuildOutcome::Ready(Box::new(l), Box::new(r)),
+        (Ok(l), Ok(r)) => OversampleRebuildOutcome::Ready(Box::new(l), Box::new(r), sri),
         _ => OversampleRebuildOutcome::Failed,
     }
 }
@@ -355,7 +521,14 @@ fn poll_rebuilds(
     if rt.check_flag_acquire(RT_STATUS_NEEDS_OS_REBUILD) {
         let factor = rt.requested_os_factor.load(Ordering::Relaxed);
         if *os_built != Some(factor) {
-            let outcome = build_oversample(factor);
+            // Each envelope gets its own generation, so the audio thread can
+            // reject a superseded rebuild without touching the installed banks.
+            let generation = shared
+                .cold
+                .os_rebuild_generation
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1);
+            let outcome = build_oversample(shared, factor, generation);
             *rebuilds
                 .oversample
                 .lock()

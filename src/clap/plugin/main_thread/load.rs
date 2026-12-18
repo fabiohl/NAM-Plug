@@ -73,6 +73,18 @@ pub(crate) struct PreparedModel {
     new_stream: Option<Box<StreamingResampleBuffer>>,
     /// Off-RT measured per-sample inference cost (ns) when adaptive cost is on.
     prewarm_cost_ns: Option<f32>,
+    /// Parsed root model data, retained for the lifetime of the loaded model.
+    ///
+    /// The SRI polyphase bank is built from this data, so keeping it alive
+    /// lets the plugin rebuild the bank when the oversampling factor changes
+    /// without re-reading the file from disk.
+    model_data: Option<std::sync::Arc<neural_amp_modeler_rs::loader::nam_json::NamModelData>>,
+    /// `true` when the loaded pair is a True Dual-Mono (two independent mono
+    /// models). Drives the right-channel SRI bank construction (D1).
+    pub(crate) is_dual_mono: bool,
+    /// `true` when the loaded model has a coupled topology (not a mono
+    /// `(1,1)` model). Drives the `Off` fallback for the SRI path (D1).
+    pub(crate) is_coupled: bool,
     /// Audio configuration epoch captured at prepare time.
     pub(crate) audio_epoch: AudioEpoch,
 }

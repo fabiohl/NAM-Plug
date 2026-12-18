@@ -407,8 +407,8 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                 _ => writer.write_str("Auto"),
             },
             PARAM_OVERSAMPLE => match value.round() as i32 {
-                1 => writer.write_str("2x (Exp.)"),
-                2 => writer.write_str("4x (Exp.)"),
+                1 => writer.write_str("2x"),
+                2 => writer.write_str("4x"),
                 _ => writer.write_str("Off"),
             },
             PARAM_ACTIVATION => match value.round() as i32 {

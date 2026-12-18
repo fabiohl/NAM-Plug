@@ -20,7 +20,7 @@
 //!   - **`rollback`**: Panic-resilient resource recovery guards (`ActivateRollbackGuard`).
 //!   - **`state`**: `NamClapProcessor` struct declaration and bypass crossfader state machine.
 
-mod activate;
+pub(crate) mod activate;
 mod deactivated;
 
 /// Resolves the activation precision actually in effect for a render mode:
@@ -466,6 +466,15 @@ impl<'a> NamClapProcessor<'a> {
                 let _ = model.prewarm_step(step);
                 if is_stereo_config && let Some(model_r) = self.model_r.as_mut() {
                     let _ = model_r.prewarm_step(step);
+                }
+                // A polyphase bank owns its own model instances: they must be
+                // stabilized in lockstep with the bank, otherwise the polyphase
+                // classes would drift apart and inject a spurious carrier.
+                if let Some(bank) = self.sri_l.as_mut() {
+                    let _ = bank.prewarm_step(step);
+                }
+                if let Some(bank) = self.sri_r.as_mut() {
+                    let _ = bank.prewarm_step(step);
                 }
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 {

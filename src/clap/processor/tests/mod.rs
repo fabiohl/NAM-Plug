@@ -112,6 +112,10 @@ pub(crate) mod processor_recovered_replay_test;
 pub(crate) mod processor_latency_policy_test;
 
 #[cfg(test)]
+#[path = "../../processor_sri_test.rs"]
+pub(crate) mod processor_sri_test;
+
+#[cfg(test)]
 #[path = "../../processor_dry_delay_test.rs"]
 pub(crate) mod processor_dry_delay_test;
 

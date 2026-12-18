@@ -3,6 +3,27 @@
 
 use super::*;
 
+/// The identity and the retained payload of a committed model.
+///
+/// Grouped in a single value so the publish call stays within the project's
+/// argument-count budget.
+struct ModelIdentity {
+    /// SHA-256 of the model file.
+    hash: String,
+    /// Native sample rate required by the model.
+    rate: u32,
+    /// Size of the model file on disk.
+    bytes: usize,
+    /// Full WaveNet weights kept for the main-thread slimmable rebuild.
+    full_wavenet: Option<Box<StaticModel>>,
+    /// Parsed root data retained for the lifetime of the model (D3).
+    model_data: Option<std::sync::Arc<neural_amp_modeler_rs::loader::nam_json::NamModelData>>,
+    /// `true` for a True Dual-Mono pair (two independent mono models).
+    is_dual_mono: bool,
+    /// `true` when the model has a coupled topology (D1 fallback).
+    is_coupled: bool,
+}
+
 impl<'a> NamClapMainThread<'a> {
     /// Effectful phase of a model load: installs a [`PreparedModel`] produced by
     /// [`Self::prepare_model`] into the plugin state.
@@ -114,6 +135,9 @@ impl<'a> NamClapMainThread<'a> {
             mut new_resampler,
             mut new_stream,
             mut prewarm_cost_ns,
+            model_data,
+            is_dual_mono,
+            is_coupled,
             audio_epoch,
         } = prepared;
         let (input_mult_adj, output_mult_adj) =
@@ -140,7 +164,18 @@ impl<'a> NamClapMainThread<'a> {
                 output_mult_adj,
                 cal_meta,
             });
-            self.publish_model_identity(&path, model_hash, model_rate, model_bytes, full_wavenet);
+            self.publish_model_identity(
+                &path,
+                ModelIdentity {
+                    hash: model_hash,
+                    rate: model_rate,
+                    bytes: model_bytes,
+                    full_wavenet,
+                    model_data,
+                    is_dual_mono,
+                    is_coupled,
+                },
+            );
             self.finish_commit_ui(&path, metadata, model_info);
             return;
         }
@@ -285,10 +320,15 @@ impl<'a> NamClapMainThread<'a> {
                     Ok(_seq) => {
                         self.publish_model_identity(
                             &path,
-                            model_hash,
-                            model_rate,
-                            model_bytes,
-                            full_wavenet,
+                            ModelIdentity {
+                                hash: model_hash,
+                                rate: model_rate,
+                                bytes: model_bytes,
+                                full_wavenet,
+                                model_data,
+                                is_dual_mono,
+                                is_coupled,
+                            },
                         );
                         self.finish_commit_ui(&path, metadata, model_info);
                     }
@@ -327,10 +367,15 @@ impl<'a> NamClapMainThread<'a> {
                         self.host.request_callback();
                         self.publish_model_identity(
                             &path,
-                            model_hash,
-                            model_rate,
-                            model_bytes,
-                            full_wavenet,
+                            ModelIdentity {
+                                hash: model_hash,
+                                rate: model_rate,
+                                bytes: model_bytes,
+                                full_wavenet,
+                                model_data,
+                                is_dual_mono,
+                                is_coupled,
+                            },
                         );
                         self.finish_commit_ui(&path, metadata, model_info);
                     }
@@ -360,10 +405,15 @@ impl<'a> NamClapMainThread<'a> {
                 self.host.request_restart();
                 self.publish_model_identity(
                     &path,
-                    model_hash,
-                    model_rate,
-                    model_bytes,
-                    full_wavenet,
+                    ModelIdentity {
+                        hash: model_hash,
+                        rate: model_rate,
+                        bytes: model_bytes,
+                        full_wavenet,
+                        model_data,
+                        is_dual_mono,
+                        is_coupled,
+                    },
                 );
                 self.finish_commit_ui(&path, metadata, model_info);
             }
@@ -376,14 +426,20 @@ impl<'a> NamClapMainThread<'a> {
     }
 
     /// Publishes the adopted model identity only after a valid commit.
-    fn publish_model_identity(
-        &self,
-        path: &Path,
-        model_hash: String,
-        model_rate: u32,
-        model_bytes: usize,
-        full_wavenet: Option<Box<StaticModel>>,
-    ) {
+    ///
+    /// The retained parsed model data is stored here (replacing any previous
+    /// value) so exactly one model payload is kept alive at a time — the
+    /// previous one is released as soon as the swap succeeds.
+    fn publish_model_identity(&self, path: &Path, identity: ModelIdentity) {
+        let ModelIdentity {
+            hash: model_hash,
+            rate: model_rate,
+            bytes: model_bytes,
+            full_wavenet,
+            model_data,
+            is_dual_mono,
+            is_coupled,
+        } = identity;
         {
             let mut params = self.params.borrow_mut();
             params.model_path = Some(path.to_path_buf());
@@ -408,7 +464,23 @@ impl<'a> NamClapMainThread<'a> {
             .cold
             .model_sample_rate
             .store(model_rate, Ordering::Relaxed);
+        // The polyphase bank is a mono-only construct: the right-channel bank
+        // is only built for a True Dual-Mono pair (D1).
+        self.shared
+            .cold
+            .model_is_dual_mono
+            .store(is_dual_mono, Ordering::Relaxed);
+        // A coupled model cannot use the polyphase bank: it falls back to
+        // `Off` (D1). The flag is published so `activate()` can resolve the
+        // applied factor before building the oversampling engines.
+        self.shared
+            .cold
+            .model_is_coupled
+            .store(is_coupled, Ordering::Relaxed);
         *lock_cold(&self.shared.cold.full_wavenet_model, "full_wavenet_model") = full_wavenet;
+        // Replace (never duplicate) the retained parsed data: the previous
+        // model payload is released here, so only one is alive at a time.
+        *lock_cold(&self.shared.cold.model_data, "model_data") = model_data;
     }
 
     /// Surfaces a commit failure without publishing any identity: the previous

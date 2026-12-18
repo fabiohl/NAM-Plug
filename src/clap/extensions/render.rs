@@ -51,8 +51,8 @@ impl<'a> PluginRenderImpl for NamClapMainThread<'a> {
             );
             let os_label = match os_factor {
                 neural_amp_modeler_rs::dsp::oversample::OversampleFactor::Off => "Off",
-                neural_amp_modeler_rs::dsp::oversample::OversampleFactor::X2 => "2x (Exp.)",
-                neural_amp_modeler_rs::dsp::oversample::OversampleFactor::X4 => "4x (Exp.)",
+                neural_amp_modeler_rs::dsp::oversample::OversampleFactor::X2 => "2x",
+                neural_amp_modeler_rs::dsp::oversample::OversampleFactor::X4 => "4x",
                 _ => "unknown",
             };
             log::info!(

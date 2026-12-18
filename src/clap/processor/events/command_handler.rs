@@ -22,7 +22,9 @@ use clack_plugin::host::HostAudioProcessorHandle;
 use neural_amp_modeler_rs::common::params::RtProcessingParams;
 use neural_amp_modeler_rs::common::spsc::{GcItem, GcSink, RtStatusFlags, RtSwapHandler};
 use neural_amp_modeler_rs::dsp::adaptive::AdaptiveCompute;
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::dsp::oversample::{
+    OversampleEngine, OversampleFactor, SriBankPair, SriModelBank, convert_os_latency_to_host,
+};
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::dsp::resampling::StreamingResampleBuffer;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
@@ -39,6 +41,12 @@ pub(crate) struct ClapCommandSwapHandler<'p, 'a> {
     pub(in crate::clap::processor) stream: &'p mut Box<StreamingResampleBuffer>,
     pub(in crate::clap::processor) os_l: &'p mut Box<OversampleEngine>,
     pub(in crate::clap::processor) os_r: &'p mut Box<OversampleEngine>,
+    pub(in crate::clap::processor) sri_l: &'p mut Option<Box<SriModelBank>>,
+    pub(in crate::clap::processor) sri_r: &'p mut Option<Box<SriModelBank>>,
+    /// Generation of the newest polyphase bank pair installed on the audio
+    /// thread. A pair with a generation at or below this value is stale and is
+    /// rejected without touching the installed banks.
+    pub(in crate::clap::processor) applied_sri_generation: &'p mut u64,
     pub(in crate::clap::processor) cab_slot: &'p mut Option<CabSlotDsp>,
     pub(in crate::clap::processor) cab_bypass: &'p mut bool,
     pub(in crate::clap::processor) cab_needs_reset: &'p mut bool,
@@ -198,8 +206,8 @@ impl ClapCommandSwapHandler<'_, '_> {
             ClapParamPayload::RebuildCabNam { generation, slot } => {
                 self.cold_rebuild_cab_nam(generation, slot, gc);
             }
-            ClapParamPayload::SetOversample { os_l, os_r } => {
-                self.cold_load_os(os_l, os_r, gc);
+            ClapParamPayload::SetOversample { os_l, os_r, sri } => {
+                self.cold_load_os(os_l, os_r, sri, gc);
             }
             ClapParamPayload::RestoreTxn(txn) => {
                 self.cold_apply_restore_txn(txn, gc);
@@ -250,9 +258,12 @@ impl ClapCommandSwapHandler<'_, '_> {
             ClapParamPayload::RebuildCabNam { slot, .. } => {
                 slot.retire_to_gc(|item| gc.retire(item));
             }
-            ClapParamPayload::SetOversample { os_l, os_r } => {
+            ClapParamPayload::SetOversample { os_l, os_r, sri } => {
                 gc.retire(GcItem::Oversample(os_l));
                 gc.retire(GcItem::Oversample(os_r));
+                if let Some(pair) = sri {
+                    gc.retire(GcItem::SriBankPair(pair));
+                }
             }
             other => {
                 debug_assert!(
@@ -339,7 +350,22 @@ impl ClapCommandSwapHandler<'_, '_> {
     #[cold]
     fn recompute_effective_latency(&mut self) {
         let mut effective_latency = self.stream.latency_samples();
-        effective_latency += self.os_l.latency_samples() as u32;
+        // The oversampler contributes its group delay measured at the *model*
+        // rate. A host running at a different rate must be told the delay in
+        // its own samples, otherwise it declares only a fraction of the real
+        // latency and the dry/wet crossfade loses phase alignment
+        // (F-SRI-02).
+        //
+        // A polyphase bank reports its own effective latency (`0` for `Off`,
+        // for the `Linear` bypass and for the coupled-topology fallback),
+        // which replaces the legacy half-band contribution when present.
+        let os_native_latency: u32 = match self.sri_l.as_deref() {
+            Some(bank) => bank.effective_latency_samples() as u32,
+            None => self.os_l.latency_samples() as u32,
+        };
+        let host_rate = self.shared.cold.sample_rate.load(Ordering::Relaxed);
+        let model_rate = self.shared.cold.model_sample_rate.load(Ordering::Relaxed);
+        effective_latency += convert_os_latency_to_host(os_native_latency, host_rate, model_rate);
         let cab_latency = self
             .cab_slot
             .as_ref()
@@ -447,6 +473,7 @@ impl ClapCommandSwapHandler<'_, '_> {
         &mut self,
         os_l: Box<OversampleEngine>,
         os_r: Box<OversampleEngine>,
+        sri: Option<Box<SriBankPair>>,
         gc: &mut GcSink<'_>,
     ) {
         *self.applied_os_factor = os_l.factor();
@@ -454,6 +481,49 @@ impl ClapCommandSwapHandler<'_, '_> {
         let old_r = std::mem::replace(self.os_r, os_r);
         gc.retire(GcItem::Oversample(old_l));
         gc.retire(GcItem::Oversample(old_r));
+
+        // Install the polyphase banks together with the half-band engines, so
+        // the L/R channels can never observe a mixed state.
+        //
+        // A stale pair (an older generation than the one already applied) is
+        // rejected: the banks stay untouched and the envelope is retired.
+        let incoming = sri.map(|pair| {
+            let SriBankPair { generation, l, r } = *pair;
+            (generation, l, r)
+        });
+        match incoming {
+            Some((generation, l, r)) if generation > *self.applied_sri_generation => {
+                *self.applied_sri_generation = generation;
+                if let Some(old) = self.sri_l.replace(l) {
+                    gc.retire(GcItem::SriModelBank(old));
+                }
+                if let Some(old) = std::mem::replace(self.sri_r, r) {
+                    gc.retire(GcItem::SriModelBank(old));
+                }
+            }
+            Some((_generation, l, r)) => {
+                // Stale envelope: discard the banks without touching the
+                // installed ones.
+                gc.retire(GcItem::SriModelBank(l));
+                if let Some(r) = r {
+                    gc.retire(GcItem::SriModelBank(r));
+                }
+                self.shared
+                    .cold
+                    .rt_status
+                    .set_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED);
+            }
+            None => {
+                // Zero-Touch / explicit fallback: drop the installed banks so
+                // the legacy half-band engines take over again.
+                if let Some(old) = self.sri_l.take() {
+                    gc.retire(GcItem::SriModelBank(old));
+                }
+                if let Some(old) = self.sri_r.take() {
+                    gc.retire(GcItem::SriModelBank(old));
+                }
+            }
+        }
 
         self.recompute_effective_latency();
     }

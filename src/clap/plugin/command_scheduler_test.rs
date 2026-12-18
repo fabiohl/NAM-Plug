@@ -680,6 +680,7 @@ fn structural_classification_light_vs_heavy() {
                 )
                 .unwrap(),
             ),
+            sri: None,
         },
         ClapParamPayload::RestoreTxn(RestoreTxn {
             generation: 1,
@@ -932,6 +933,7 @@ fn test_sequence_ack_gapless_under_deferral() {
     tx.push(Box::new(ClapParamPayload::SetOversample {
         os_l: Box::new(OversampleEngine::new(OversampleFactor::X2, 256).unwrap()),
         os_r: Box::new(OversampleEngine::new(OversampleFactor::X2, 256).unwrap()),
+        sri: None,
     }))
     .unwrap();
 

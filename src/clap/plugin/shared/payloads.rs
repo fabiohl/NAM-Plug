@@ -149,6 +149,18 @@ pub enum ClapParamPayload {
         os_l: Box<neural_amp_modeler_rs::dsp::oversample::OversampleEngine>,
         /// Pre-built right-channel oversample engine.
         os_r: Box<neural_amp_modeler_rs::dsp::oversample::OversampleEngine>,
+        /// Pre-built polyphase banks (SRI), installed together with the
+        /// half-band engines.
+        ///
+        /// The pair is boxed so the audio thread can retire it without
+        /// allocating: the audio thread never boxes anything (the zero-alloc
+        /// contract).
+        ///
+        /// `None` is the Zero-Touch / fallback state: the factor is `Off`, the
+        /// model is `Linear` (intelligent bypass) or the topology is coupled
+        /// and therefore not representable by the mono-only bank (D1). In that
+        /// state the legacy half-band engines above carry the oversampling.
+        sri: Option<Box<neural_amp_modeler_rs::dsp::oversample::SriBankPair>>,
     },
     /// A complete state restore delivered as ONE command.
     ///

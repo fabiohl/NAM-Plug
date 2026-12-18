@@ -28,7 +28,9 @@ use neural_amp_modeler_rs::common::spsc::RtSwapDrain;
 use neural_amp_modeler_rs::dsp::adaptive::AdaptiveCompute;
 pub(crate) use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimPair;
 use neural_amp_modeler_rs::dsp::gate::{DynamicHysteresis, GateParams};
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::dsp::oversample::{
+    OversampleEngine, OversampleFactor, SriModelBank, convert_os_latency_to_host,
+};
 use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
@@ -42,3 +44,5 @@ mod helpers;
 use helpers::*;
 
 mod build;
+
+pub(crate) mod sri;

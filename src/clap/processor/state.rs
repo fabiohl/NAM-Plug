@@ -14,7 +14,7 @@ use neural_amp_modeler_rs::common::spsc::{
 };
 use neural_amp_modeler_rs::dsp::adaptive::AdaptiveCompute;
 use neural_amp_modeler_rs::dsp::gate::{DynamicHysteresis, GateParams};
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor, SriModelBank};
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
 use neural_amp_modeler_rs::math::common::AlignedVec;
@@ -205,6 +205,28 @@ pub struct NamClapProcessor<'a> {
     pub(crate) os_l: Box<OversampleEngine>,
     /// Half-band oversampling engine for the right channel.
     pub(crate) os_r: Box<OversampleEngine>,
+    /// Polyphase oversampling bank for the left channel (`SriModelBank`).
+    ///
+    /// `None` is the Zero-Touch state: the factor is `Off`, the model is a
+    /// `Linear` (intelligent bypass) or the model is a coupled `(1,2)`/`(2,1)`/
+    /// `(2,2)` topology that the mono-only bank cannot represent. A coupled
+    /// model degrades the *applied* factor to `Off` (bypass without
+    /// rate-shift, D1), so the legacy `os_l`/`os_r` half-band engines carry no
+    /// oversampling in that case. When a bank is present it owns the left
+    /// channel's oversampling entirely.
+    pub(crate) sri_l: Option<Box<SriModelBank>>,
+    /// Polyphase oversampling bank for the right channel (`SriModelBank`).
+    ///
+    /// `None` for mono models and for the same fallback reasons as
+    /// [`sri_l`](Self::sri_l).
+    pub(crate) sri_r: Option<Box<SriModelBank>>,
+    /// Generation of the newest polyphase bank pair installed on the audio
+    /// thread.
+    ///
+    /// A delivered pair whose generation is at or below this value is stale
+    /// (it belongs to a superseded rebuild) and is discarded without touching
+    /// the installed banks.
+    pub(crate) applied_sri_generation: u64,
     /// Current parameters on the audio thread (snapshotted from SPSC at each process()).
     pub(crate) params: RtProcessingParams,
     /// Oversampling factor **actually applied** by the active engines

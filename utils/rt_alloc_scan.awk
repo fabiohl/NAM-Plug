@@ -21,6 +21,12 @@
 #     `#[cold]` constructor that pre-allocates the two engine `DelayLine<f32>`
 #     rings. It is called only from `activate()`, i.e. the plugin-side
 #     continuation of the documented off-RT allocation site.
+#   - `build_sri_banks` in `src/clap/processor/activate/sri.rs`: the off-RT
+#     builder of the polyphase oversampling banks. It boxes the freshly built
+#     `SriModelBank` phases and is called only from `activate()` (main thread)
+#     and from the loader worker — never from the audio callback. The audio
+#     thread only ever *receives* an already-boxed bank through the SPSC
+#     envelope.
 #   - `Arc::clone` is a refcount bump, never an allocation — not flagged.
 #   - `extensions/cabinet.rs` is scanned in full; its off-RT builders/UI helpers
 #     (`impl CabUiMeta`, `disambiguated_cab_label`, `prewarm_model_to_completion`,
@@ -223,6 +229,17 @@ FNR == 1 {
     # `DelayLine::with_capacity` calls are off-RT by contract.
     if (skipping == 0 && FILENAME ~ /dsp\/dry_delay\.rs$/ &&
         $0 ~ /^[ \t]*(pub(\(crate\)|\(super\))? )?fn new[ \t]*\(/) {
+        begin_region()
+        depth_count(s)
+        maybe_close_region()
+        next
+    }
+
+    # --- Whitelisted off-RT builder in `activate/sri.rs` ---
+    # `build_sri_banks` constructs the polyphase banks off-RT and boxes them
+    # for the SPSC envelope; the audio thread only receives the boxed result.
+    if (skipping == 0 && FILENAME ~ /activate\/sri\.rs$/ &&
+        $0 ~ /^[ \t]*(pub(\(crate\)|\(super\))? )?fn build_sri_banks[ \t]*\(/) {
         begin_region()
         depth_count(s)
         maybe_close_region()

@@ -16,7 +16,7 @@
 use crate::clap::extensions::cabinet::CabSlotDsp;
 use crate::clap::plugin::NamClapMainThread;
 use crate::clap::processor::NamClapProcessor;
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor, SriModelBank};
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::models::StaticModel;
 use std::sync::atomic::Ordering;
@@ -47,12 +47,28 @@ pub(crate) struct DeactivatedDspState {
     pub(crate) os_l: Box<OversampleEngine>,
     /// Half-band oversampling engine R.
     pub(crate) os_r: Box<OversampleEngine>,
+    /// Polyphase oversampling bank L (`None` in the Zero-Touch `Off` state).
+    ///
+    /// Reusable unconditionally: the bank's phases are built for the model's
+    /// native rate and its internal planes are sized for the engine's maximum
+    /// block, so a reactivation reuses it after a state reset.
+    pub(crate) sri_l: Option<Box<SriModelBank>>,
+    /// Polyphase oversampling bank R (`None` for mono models).
+    pub(crate) sri_r: Option<Box<SriModelBank>>,
     /// Oversampling factor these engines were *applied* with.
     /// Persisted from `NamClapProcessor::applied_os_factor` at deactivate —
     /// never the requested `params.oversample`, which may lag ahead of the
     /// engines while a host restart is pending. Used to detect real engine
     /// compatibility on restore.
     pub(crate) os_factor: OversampleFactor,
+    /// Generation of the newest polyphase bank pair that was installed on the
+    /// audio thread.
+    ///
+    /// Persisted across the deactivate/activate cycle so the rejection floor
+    /// for a superseded envelope survives a host restart: an envelope built
+    /// before the deactivation and delivered late can never overwrite the
+    /// banks installed by the new session.
+    pub(crate) sri_generation: u64,
     /// Host sample rate when deactivated (for restore validation).
     pub(crate) sample_rate: u32,
     /// Host buffer size when deactivated (for `conv_engine` validation).
@@ -172,7 +188,10 @@ pub(crate) fn deactivate<'a>(
                 stream: processor.stream,
                 os_l: processor.os_l,
                 os_r: processor.os_r,
+                sri_l: processor.sri_l,
+                sri_r: processor.sri_r,
                 os_factor: processor.applied_os_factor,
+                sri_generation: processor.applied_sri_generation,
                 sample_rate: processor.shared.cold.sample_rate.load(Ordering::Relaxed),
                 buffer_size: processor.shared.cold.buffer_size.load(Ordering::Relaxed),
                 model_input_mult_adj: processor.model_input_mult_adj,

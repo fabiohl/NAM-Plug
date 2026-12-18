@@ -51,7 +51,7 @@ fn test_slint_view_model_full_lifecycle() {
         .param_gate_active
         .store(0, Ordering::Relaxed);
     shared.ui_to_rt.param_bypass.store(1, Ordering::Relaxed);
-    shared.ui_to_rt.param_oversample.store(2, Ordering::Relaxed); // 4x (Exp.)
+    shared.ui_to_rt.param_oversample.store(2, Ordering::Relaxed); // 4x
     shared.ui_to_rt.param_activation.store(1, Ordering::Relaxed); // Standard
     shared.cold.sample_rate.store(48_000, Ordering::Relaxed);
     shared
@@ -59,7 +59,10 @@ fn test_slint_view_model_full_lifecycle() {
         .current_cabsim_latency
         .store(128, Ordering::Relaxed);
     // CabSim (128) + Oversample 4x (18) = 146 samples.
-    shared.rt_to_ui.current_latency.store(146, Ordering::Relaxed);
+    shared
+        .rt_to_ui
+        .current_latency
+        .store(146, Ordering::Relaxed);
 
     let window = MainWindow::new().expect("Failed to create MainWindow");
     let mut vm = SlintViewModel::new(window.clone_strong(), Arc::clone(&shared), None, "Floating");
@@ -76,7 +79,7 @@ fn test_slint_view_model_full_lifecycle() {
     );
     assert!(window.get_bypass_active());
     assert_eq!(window.get_oversample_mode(), 2);
-    assert_eq!(window.get_oversample_text(), "4x (Exp.)");
+    assert_eq!(window.get_oversample_text(), "4x");
     assert_eq!(window.get_activation_mode(), 1);
 
     // Static-for-the-window badges (Finding F6): set once at construction,
@@ -191,7 +194,7 @@ fn test_slint_view_model_full_lifecycle() {
     window.invoke_cycle_oversample(); // 0 -> 1 (2x Exp.)
     assert_eq!(shared.ui_to_rt.param_oversample.load(Ordering::Relaxed), 1);
     assert_eq!(window.get_oversample_mode(), 1);
-    assert_eq!(window.get_oversample_text(), "2x (Exp.)");
+    assert_eq!(window.get_oversample_text(), "2x");
 
     // Activation precision
     window.invoke_activation_changed(0); // Fast
@@ -232,7 +235,7 @@ fn test_slint_view_model_full_lifecycle() {
     assert_eq!(window.get_gate_thresh_text(), "-60 dB");
     assert!(!window.get_bypass_active());
     assert_eq!(window.get_oversample_mode(), 2);
-    assert_eq!(window.get_oversample_text(), "4x (Exp.)");
+    assert_eq!(window.get_oversample_text(), "4x");
     assert_eq!(window.get_activation_mode(), 1);
     assert!(
         !window.get_gate_enabled(),
@@ -478,12 +481,18 @@ fn test_slint_view_model_full_lifecycle() {
     // `LAT` must track `rt_to_ui.current_latency` (`stream + os + cab`), not
     // just `current_stream_latency + current_cabsim_latency`.
     shared.cold.buffer_size.store(128, Ordering::Relaxed);
-    shared.rt_to_ui.current_latency.store(140, Ordering::Relaxed); // 128 Cab + 12 (2x OS)
+    shared
+        .rt_to_ui
+        .current_latency
+        .store(140, Ordering::Relaxed); // 128 Cab + 12 (2x OS)
     vm.tick_telemetry();
     assert_eq!(window.get_buffer_size_text(), "128 spl");
     assert_eq!(window.get_latency_text(), "140 spl (2.9 ms)");
 
-    shared.rt_to_ui.current_latency.store(128, Ordering::Relaxed); // 128 Cab + 0 (OS Off)
+    shared
+        .rt_to_ui
+        .current_latency
+        .store(128, Ordering::Relaxed); // 128 Cab + 0 (OS Off)
     vm.tick_telemetry();
     assert_eq!(window.get_latency_text(), "128 spl (2.7 ms)");
 }

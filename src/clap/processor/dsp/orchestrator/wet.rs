@@ -168,8 +168,11 @@ impl<'a> NamClapProcessor<'a> {
                         bridge_writer: None,
                         conv: None,
                         conv_pair: None,
+                        sri_l: None,
+                        sri_r: None,
                         channel_mode: ChannelMode::DualMono,
-                    };
+                    }
+                    .with_sri_banks(self.sri_l.as_deref_mut(), self.sri_r.as_deref_mut());
 
                     let mut scratch = audio_loop::SubBlockScratch {
                         buf_host_l: &mut self.buf_host_l,

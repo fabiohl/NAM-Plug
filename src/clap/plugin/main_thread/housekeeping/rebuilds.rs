@@ -11,8 +11,7 @@ use super::super::model_loader::{
 use crate::clap::plugin::ClapParamPayload;
 use neural_amp_modeler_rs::common::diagnostics::{NamDiagnostic, NamErrorCode};
 use neural_amp_modeler_rs::common::spsc;
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
-use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
+use neural_amp_modeler_rs::dsp::oversample::OversampleFactor;
 use std::sync::atomic::Ordering;
 
 impl<'a> NamClapMainThread<'a> {
@@ -167,11 +166,11 @@ impl<'a> NamClapMainThread<'a> {
         };
 
         match outcome {
-            OversampleRebuildOutcome::Ready(os_l, os_r) => {
+            OversampleRebuildOutcome::Ready(os_l, os_r, sri) => {
                 let push = self
                     .cmd_producer
                     .borrow_mut()
-                    .try_push_command(ClapParamPayload::SetOversample { os_l, os_r });
+                    .try_push_command(ClapParamPayload::SetOversample { os_l, os_r, sri });
                 match push {
                     Ok(_) => self
                         .shared
@@ -180,13 +179,13 @@ impl<'a> NamClapMainThread<'a> {
                         .clear_flag_release(spsc::RT_STATUS_NEEDS_OS_REBUILD),
                     Err(err) => {
                         let (_, payload) = *err;
-                        if let ClapParamPayload::SetOversample { os_l, os_r } = payload {
+                        if let ClapParamPayload::SetOversample { os_l, os_r, sri } = payload {
                             *self
                                 .rebuild_slots
                                 .oversample
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner()) =
-                                Some(OversampleRebuildOutcome::Ready(os_l, os_r));
+                                Some(OversampleRebuildOutcome::Ready(os_l, os_r, sri));
                         }
                         log::warn!(
                             "NAM-Plug: Command ring full during SetOversample; retaining flag for retry"
@@ -217,33 +216,52 @@ impl<'a> NamClapMainThread<'a> {
             .requested_os_factor
             .load(Ordering::Relaxed);
         let factor = OversampleFactor::from_f32(factor_val as f32);
-        if let (Ok(l), Ok(r)) = (
-            OversampleEngine::new(factor, MAX_RESAMP_BUF),
-            OversampleEngine::new(factor, MAX_RESAMP_BUF),
-        ) {
-            match self
-                .cmd_producer
-                .borrow_mut()
-                .try_push_command(ClapParamPayload::SetOversample {
-                    os_l: Box::new(l),
-                    os_r: Box::new(r),
-                }) {
-                Ok(_) => {
-                    self.shared
-                        .cold
-                        .rt_status
-                        .clear_flag_release(spsc::RT_STATUS_NEEDS_OS_REBUILD);
-                }
-                Err(err) => {
-                    let (_, _payload) = *err;
-                    log::warn!(
-                        "NAM-Plug: Command ring full during SetOversample; retaining flag for retry"
-                    );
-                    self.host.request_callback();
-                }
+        // Each envelope gets its own generation, so the audio thread can reject
+        // a superseded rebuild without touching the installed banks.
+        let generation = self
+            .shared
+            .cold
+            .os_rebuild_generation
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        // The effective factor is resolved before the engines are built
+        // (Tarefa 6.1): a coupled topology (D1), a `Linear` model or an OOM
+        // (D4) degrades the factor to `Off`, so the engines carry no
+        // rate-shift and the declared latency is `0 spl`.
+        let outcome = crate::clap::plugin::main_thread::model_loader::build_oversample_inline(
+            &self.shared.cold,
+            factor,
+            generation,
+        );
+        let (os_l, os_r, sri) = match outcome {
+            crate::clap::plugin::main_thread::model_loader::OversampleRebuildOutcome::Ready(
+                os_l,
+                os_r,
+                sri,
+            ) => (os_l, os_r, sri),
+            crate::clap::plugin::main_thread::model_loader::OversampleRebuildOutcome::Failed => {
+                self.emit_oversample_oom_diagnostic();
+                return;
             }
-        } else {
-            self.emit_oversample_oom_diagnostic();
+        };
+        match self
+            .cmd_producer
+            .borrow_mut()
+            .try_push_command(ClapParamPayload::SetOversample { os_l, os_r, sri })
+        {
+            Ok(_) => {
+                self.shared
+                    .cold
+                    .rt_status
+                    .clear_flag_release(spsc::RT_STATUS_NEEDS_OS_REBUILD);
+            }
+            Err(err) => {
+                let (_, _payload) = *err;
+                log::warn!(
+                    "NAM-Plug: Command ring full during SetOversample; retaining flag for retry"
+                );
+                self.host.request_callback();
+            }
         }
     }
 

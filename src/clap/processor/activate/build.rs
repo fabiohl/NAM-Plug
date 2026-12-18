@@ -123,12 +123,35 @@ impl<'a> NamClapProcessor<'a> {
                 // fails the guard must re-raise it together with the factor.
                 rollback.restart_wanted_restore = true;
             }
-            let os_factor = match pending_restart {
+            let requested_os_factor = match pending_restart {
                 PendingRestartOs::Pending(f) => f,
                 PendingRestartOs::None => OversampleFactor::from_f32(
                     shared.ui_to_rt.param_oversample.load(Ordering::Relaxed) as f32,
                 ),
             };
+
+            // D1 — the polyphase bank is a mono-only construct. A coupled model
+            // (`(1,2)`, `(2,1)`, `(2,2)`) mixes its channels *before* the model
+            // runs, so the polyphase classes could not be kept in lockstep
+            // across the mix. Such a model falls back to `Off` (bypass of the
+            // oversampling without rate-shift), with an explicit diagnostic —
+            // the applied factor degrades to `Off` so the UI never advertises
+            // a factor that was not in effect.
+            let coupled_model = shared.cold.model_is_coupled.load(Ordering::Relaxed);
+            let requested_os_factor =
+                if coupled_model && requested_os_factor != OversampleFactor::Off {
+                    log::warn!(
+                        "NAM-Plug: oversampling factor {} requested but the model has a coupled \
+                     topology; falling back to Off (D1)",
+                        requested_os_factor.to_f32()
+                    );
+                    shared.cold.rt_status.set_flag(
+                        neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED,
+                    );
+                    OversampleFactor::Off
+                } else {
+                    requested_os_factor
+                };
 
             // Restore heavy DSP resources from DeactivatedDspState if
             // available, validating sample rate and buffer size invariants. Model
@@ -144,6 +167,61 @@ impl<'a> NamClapProcessor<'a> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
+
+            // The preserved polyphase banks are captured before the state is
+            // consumed: they are reused when the oversampling factor is
+            // unchanged, and rebuilt from the retained model data otherwise.
+            //
+            // The reuse test uses the *requested* factor: the banks kept from
+            // the previous session were built for the factor that was in
+            // effect then, and that is exactly the factor they match.
+            let mut preserved_sri_generation = 0u64;
+            let preserved_sri = rollback.deactivated.as_mut().and_then(|deact| {
+                preserved_sri_generation = deact.sri_generation;
+                if deact.os_factor != requested_os_factor {
+                    // The factor changed: the preserved banks no longer match
+                    // and are rebuilt from the retained model data.
+                    return None;
+                }
+                let l = deact.sri_l.take();
+                let r = deact.sri_r.take();
+                if l.is_none() && r.is_none() {
+                    return None;
+                }
+                Some((l, r))
+            });
+
+            // 3b. Polyphase oversampling banks (SRI) and the effective factor.
+            //
+            // The banks are built off-RT here (never on the audio thread) from
+            // the retained parsed model data (Tarefa 3.1), so an `Off ↔ 2x ↔
+            // 4x` change never re-reads the model file from disk.
+            //
+            // The resolution is the single decision point for the effective
+            // factor (Tarefa 6.1):
+            //
+            // * `Off` — the Zero-Touch path: no bank is built and the legacy
+            //   half-band engines stay bypassed.
+            // * Coupled topology (D1), a `Linear` model or an OOM (D4) — the
+            //   factor degrades to `Off`: no rate-shift, no half-band filter in
+            //   the hot-path and `0 spl` of oversampling latency. The model
+            //   keeps running in its native rate, the only rate it was trained
+            //   for, instead of being rate-shifted into a tonal shift.
+            // * Missing retained data — the factor is preserved and the legacy
+            //   half-band engines carry the oversampling, because the
+            //   degradation is not caused by the model itself.
+            //
+            // The resolution happens *before* the half-band engines are built
+            // so the engines are constructed for the factor that will really
+            // be in effect: a degraded session must never carry a half-band
+            // rate-shift.
+            let sri_resolution =
+                resolve_sri_for_session(shared, requested_os_factor, preserved_sri);
+            let os_factor = sri_resolution.factor;
+            let (mut sri_l, mut sri_r) = match sri_resolution.build {
+                Some(build) => (Some(build.l), build.r),
+                None => (None, None),
+            };
 
             let (rate_matches, stream_matches, cab_matches, os_matches) =
                 if let Some(ref deact) = rollback.deactivated {
@@ -653,6 +731,17 @@ impl<'a> NamClapProcessor<'a> {
                 model.inject_rt_status(Arc::clone(&shared.cold.rt_status));
             }
 
+            // 3c. Reset the temporal state carried by the polyphase banks.
+            //
+            // The banks carry state from the previous session: reset it so the
+            // activation starts from a clean timeline.
+            if let Some(ref mut bank) = sri_l {
+                bank.clear_state();
+            }
+            if let Some(ref mut bank) = sri_r {
+                bank.clear_state();
+            }
+
             let silence_hyst = DynamicHysteresis::new();
             let mono_hyst = DynamicHysteresis::new_closed();
 
@@ -777,7 +866,21 @@ impl<'a> NamClapProcessor<'a> {
             // `latency_samples()` host samples, so its declared latency is the
             // authoritative PDC value.
             let mut initial_latency = stream.latency_samples();
-            initial_latency += os_l.latency_samples() as u32;
+            // The oversampler contributes its group delay measured at the
+            // *model* rate. A host running at a different rate must be told the
+            // delay in its own samples, otherwise it declares only a fraction
+            // of the real latency and the dry/wet crossfade loses phase
+            // alignment (F-SRI-02).
+            //
+            // A polyphase bank reports its own effective latency (`0` for
+            // `Off`, for the `Linear` bypass and for the coupled-topology
+            // fallback), which replaces the legacy half-band contribution when
+            // present.
+            let os_native_latency: u32 = match sri_l.as_deref() {
+                Some(bank) => bank.effective_latency_samples() as u32,
+                None => os_l.latency_samples() as u32,
+            };
+            initial_latency += convert_os_latency_to_host(os_native_latency, host_rate, model_rate);
             let cab_latency = cab_slot.as_ref().map_or(0, CabSlotDsp::latency_samples);
             initial_latency += cab_latency;
             // Publish the installed latency contributions so the main thread
@@ -924,6 +1027,13 @@ impl<'a> NamClapProcessor<'a> {
                 stream,
                 os_l,
                 os_r,
+                sri_l,
+                sri_r,
+                // The rejection floor for a superseded envelope. It is restored
+                // from the previous session (see `DeactivatedDspState`), so an
+                // envelope built before this activation and delivered late
+                // can never overwrite the banks installed here.
+                applied_sri_generation: preserved_sri_generation,
                 params,
                 applied_os_factor: os_factor,
                 buf_host_l,

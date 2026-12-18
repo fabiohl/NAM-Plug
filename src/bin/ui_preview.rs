@@ -171,7 +171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Oversampling segmented control
     {
         let handle = window.as_weak();
-        let modes = ["Off", "2x (Exp.)", "4x (Exp.)"];
+        let modes = ["Off", "2x", "4x"];
         window.on_oversample_changed(move |mode| {
             if let Some(w) = handle.upgrade() {
                 let idx = (mode as usize).min(modes.len() - 1);
@@ -201,7 +201,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let handle = window.as_weak();
-        let modes = ["Off", "2x (Exp.)", "4x (Exp.)"];
+        let modes = ["Off", "2x", "4x"];
         let mut idx = 0;
         window.on_cycle_oversample(move || {
             if let Some(w) = handle.upgrade() {

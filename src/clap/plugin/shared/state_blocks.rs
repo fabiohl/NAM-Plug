@@ -286,6 +286,27 @@ pub struct ColdShared {
     pub ui_alert_bits: AtomicU32,
     /// Native sample rate required by the actively loaded model.
     pub model_sample_rate: AtomicU32,
+    /// `true` when the loaded model is a True Dual-Mono pair (two independent
+    /// mono models).
+    ///
+    /// The polyphase oversampling bank is a mono-only construct, so a
+    /// right-channel bank is only built for a dual-mono pair. A coupled
+    /// topology keeps the legacy half-band oversampler (D1).
+    pub model_is_dual_mono: AtomicBool,
+    /// `true` when the loaded model has a coupled topology — i.e. it is not a
+    /// mono `(1,1)` model (the input or the output channel count is `> 1`).
+    ///
+    /// The polyphase oversampling bank is mono-only, so a coupled model falls
+    /// back to `Off` (bypass without rate-shift, D1). The flag is published at
+    /// commit time so `activate()` can resolve the applied factor before the
+    /// oversampling engines are built.
+    pub model_is_coupled: AtomicBool,
+    /// Monotonic counter of oversampling rebuild envelopes (main thread).
+    ///
+    /// Each built envelope carries the counter value as its generation, so the
+    /// audio thread can reject a superseded envelope without touching the
+    /// installed banks.
+    pub os_rebuild_generation: AtomicU64,
     /// Detected host sample rate.
     pub sample_rate: AtomicU32,
     /// Host buffer size.
@@ -394,6 +415,14 @@ pub struct ColdShared {
     pub cab_nam_stale_discarded_total: AtomicU64,
     /// Full WaveNet model weights stored for main-thread slimmable rebuild.
     pub full_wavenet_model: Mutex<Option<Box<StaticModel>>>,
+    /// Parsed root model data retained for the lifetime of the loaded model.
+    ///
+    /// The SRI polyphase bank is built from this data, so keeping it alive
+    /// lets `activate()` rebuild the bank when the oversampling factor is not
+    /// `Off` without re-reading the model file from disk. Cleared to `None`
+    /// on unload and replaced (never duplicated) on a successful swap.
+    pub model_data:
+        Mutex<Option<std::sync::Arc<neural_amp_modeler_rs::loader::nam_json::NamModelData>>>,
     /// Monotonic command sequence counter incremented by the main thread.
     pub cmd_next_seq: AtomicU64,
     /// Last sequence fully drained and processed by the audio thread.
@@ -617,6 +646,9 @@ impl ColdShared {
             rt_status: Arc::new(RtStatusFlags::new()),
             ui_alert_bits: AtomicU32::new(0),
             model_sample_rate: AtomicU32::new(48000),
+            model_is_dual_mono: AtomicBool::new(false),
+            model_is_coupled: AtomicBool::new(false),
+            os_rebuild_generation: AtomicU64::new(0),
             sample_rate: AtomicU32::new(0),
             buffer_size: AtomicU32::new(0),
             current_stream_latency: AtomicU32::new(0),
@@ -672,6 +704,7 @@ impl ColdShared {
             cab_nam_rebuild_req: AtomicU64::new(0),
             cab_nam_stale_discarded_total: AtomicU64::new(0),
             full_wavenet_model: Mutex::new(None),
+            model_data: Mutex::new(None),
             cmd_next_seq: AtomicU64::new(0),
             cmd_last_ack: AtomicU64::new(0),
             cmd_in_flight_gc: AtomicUsize::new(0),

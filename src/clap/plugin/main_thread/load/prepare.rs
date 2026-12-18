@@ -98,6 +98,9 @@ impl<'a> NamClapMainThread<'a> {
         }
 
         let metadata = model_pair.metadata.clone();
+        // Retain the parsed root data so the SRI bank can be rebuilt on an
+        // oversampling-factor change without re-reading the model file.
+        let model_data = model_pair.model_data.clone();
         let cal_meta =
             crate::clap::extensions::calibration::ModelCalibrationMeta::from_loaded_model(
                 &model_pair,
@@ -138,6 +141,15 @@ impl<'a> NamClapMainThread<'a> {
         } else {
             model_pair.model_r
         };
+        // True Dual-Mono: two independent mono models. The polyphase
+        // oversampling bank is mono-only, so the right-channel bank is built
+        // only in this case (D1).
+        let is_dual_mono = model_r.is_some();
+        // Coupled topology: the model mixes its channels before the model
+        // runs, so the polyphase classes could not be kept in lockstep. It
+        // falls back to `Off` (D1).
+        let is_coupled =
+            is_coupled_stereo_out || model_l.as_deref().is_some_and(|m| m.in_channels() > 1);
 
         // Derive full WaveNet weights for main-thread slimmable rebuild. This is
         // the same helper used in state_transaction.rs.
@@ -233,6 +245,9 @@ impl<'a> NamClapMainThread<'a> {
             new_resampler,
             new_stream,
             prewarm_cost_ns,
+            model_data,
+            is_dual_mono,
+            is_coupled,
             audio_epoch: AudioEpoch {
                 sample_rate: host_rate,
                 buffer_size,

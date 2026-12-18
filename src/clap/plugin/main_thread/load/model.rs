@@ -50,6 +50,9 @@ impl<'a> NamClapMainThread<'a> {
         let generation = self.shared.cold.allocate_model_generation();
 
         *lock_cold(&self.shared.cold.full_wavenet_model, "full_wavenet_model") = None;
+        // Release the retained parsed data: an unloaded model must not keep
+        // its weights alive (D3 — no stale model in RAM after unload).
+        *lock_cold(&self.shared.cold.model_data, "model_data") = None;
 
         {
             let mut params = self.params.borrow_mut();

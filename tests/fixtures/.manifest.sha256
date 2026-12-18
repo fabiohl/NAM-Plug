@@ -14,6 +14,8 @@ f6950250ede1303eadf416e03de53f7e9a0061b6d8417116f8813644021e75a5  logs/parity_wr
 2d2d744516dc0197737a2c5001010429692d4cb20d72b08264781de626fcf4ca  models/a2_example.nam
 422bf2dae9d72a1dd0ae6bbbfe8739fc12086193c09ef5a0936b8db4d531b90c  models/cabsim_ir_pgo.wav
 df9f78c49f49c2bb32411df47e3f53746075adb206b92d017e06379d1e56234a  models/lstm.nam
+b17a4315b7fce2ecf2e71611b47af4e6495d9c80ee601ceaf1c4be3b329db9c9  models/linear_1x2.nam
+95449b7337b9e5f74ae4ba09a59de1e6774a65fd3a9699b8039fcbb3524284bb  models/linear_mono.nam
 735c1a86e18140b7cfe90c08427ca6a85f62c32d34cc4048997933652aa774b4  models/slimmable_wavenet.nam
 ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1  models/wavenet_a1_standard.nam
 b78568bb0b042ef6aa09600b4b62153c0bcd7e3694f131aa85ef38083df18fe6  models/wavenet_dyn_free.nam
@@ -21,6 +23,8 @@ b78568bb0b042ef6aa09600b4b62153c0bcd7e3694f131aa85ef38083df18fe6  models/wavenet
 
 # MODEL-REGISTRY: a2_example.nam
 # MODEL-REGISTRY: lstm.nam
+# MODEL-REGISTRY: linear_1x2.nam
+# MODEL-REGISTRY: linear_mono.nam
 # MODEL-REGISTRY: slimmable_wavenet.nam
 # MODEL-REGISTRY: wavenet_a1_standard.nam
 # MODEL-REGISTRY: wavenet_dyn_free.nam
@@ -31,6 +35,8 @@ b78568bb0b042ef6aa09600b4b62153c0bcd7e3694f131aa85ef38083df18fe6  models/wavenet
 #   models/a2_example.nam          — Synthetic; SlimmableContainer A2, Apache-2.0 / generate_a2_fixtures.py.
 #   models/lstm.nam                — Official Real; LSTM (1 layer, H=3) CC0 / S. Atkinson.
 #   models/slimmable_wavenet.nam   — Distributed engine fixture (Apache-2.0); Slimmable single-net WaveNet, inference-only, copied verbatim from NeuralAmpModeler-rs tests/fixtures/models.
+#   models/linear_mono.nam         — Distributed engine fixture (Apache-2.0); Linear (1,1) mono architecture, copied verbatim from NeuralAmpModeler-rs tests/fixtures/models/linear_nobias.nam.
+#   models/linear_1x2.nam          — Distributed engine fixture (Apache-2.0); Linear (1,2) coupled architecture, copied verbatim from NeuralAmpModeler-rs tests/fixtures/models/linear_1x2.nam.
 #   models/wavenet_dyn_free.nam    — Distributed engine fixture (Apache-2.0); Free-shape WaveNetDyn (CH=7,4), copied verbatim from NeuralAmpModeler-rs tests/fixtures/models.
 #   models/wavenet_post_head_k13.nam — Synthetic; WaveNet 1x1 with canonical multi-stage PostStackHead, Apache-2.0 / project-generated.
 #   models/cabsim_ir_pgo.wav       — Synthetic public-domain CabSim IR (project-generated).
