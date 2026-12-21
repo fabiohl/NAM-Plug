@@ -52,7 +52,7 @@ pub(crate) fn copy_silence_to_output(
 
 /// Sanitizes non-finite values (NaN and ±inf -> `0.0`) while copying `src` to `dst`
 /// in a single scalar pass, computing absolute peak and sum of squares simultaneously.
-#[cfg(any(not(target_arch = "x86_64"), test))]
+#[cfg(any(not(any(target_arch = "x86_64", target_arch = "aarch64")), test))]
 #[inline(always)]
 pub(super) fn sanitize_copy_peak_sum_sq_scalar(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
     let len = core::cmp::min(src.len(), dst.len());
@@ -152,6 +152,71 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
     (peak, sum_sq)
 }
 
+/// Fused NEON/FMA pass: sanitizes non-finite samples (`0.0`), stores to `dst`,
+/// and accumulates both peak magnitude and sum of squares in 4-lane vectors.
+///
+/// # Safety
+///
+/// `src` and `dst` must be valid slices. NEON is guaranteed unconditionally on
+/// `aarch64`.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn sanitize_copy_peak_sum_sq_neon(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
+    use core::arch::aarch64::*;
+
+    let len = core::cmp::min(src.len(), dst.len());
+    if len == 0 {
+        return (0.0, 0.0);
+    }
+
+    let mut i = 0;
+
+    // SAFETY: the loop guard keeps every 4-lane load/store within `src` and
+    // `dst` (`i + 4 <= len`). NEON is mandatory on `aarch64`.
+    let (mut peak, mut sum_sq) = unsafe {
+        let abs_mask = vdupq_n_u32(0x7FFF_FFFF);
+        let inf_bits = vdupq_n_u32(0x7F80_0000);
+        let zero = vdupq_n_f32(0.0);
+        let mut max_v = vdupq_n_f32(0.0);
+        let mut sum_v = vdupq_n_f32(0.0);
+
+        while i + 4 <= len {
+            let src_ptr = src.as_ptr().add(i);
+            let dst_ptr = dst.as_mut_ptr().add(i);
+            let v = vld1q_f32(src_ptr);
+
+            // Clearing the sign bit maps ±Inf to `0x7F80_0000` and all NaNs to
+            // `> 0x7F80_0000`, so a single unsigned `<` tests finiteness.
+            let abs_bits = vandq_u32(vreinterpretq_u32_f32(v), abs_mask);
+            let finite = vcltq_u32(abs_bits, inf_bits);
+            let clean = vbslq_f32(finite, v, zero);
+            vst1q_f32(dst_ptr, clean);
+
+            let abs_clean = vabsq_f32(clean);
+            max_v = vmaxq_f32(max_v, abs_clean);
+            sum_v = vfmaq_f32(sum_v, clean, clean);
+
+            i += 4;
+        }
+
+        (vmaxvq_f32(max_v), vaddvq_f32(sum_v))
+    };
+
+    while i < len {
+        let s = src[i];
+        let clean = if s.is_finite() { s } else { 0.0 };
+        dst[i] = clean;
+        let a = clean.abs();
+        if a > peak {
+            peak = a;
+        }
+        sum_sq += clean * clean;
+        i += 1;
+    }
+
+    (peak, sum_sq)
+}
+
 #[inline]
 fn sanitize_copy_peak_sum_sq(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
     #[cfg(target_arch = "x86_64")]
@@ -159,7 +224,12 @@ fn sanitize_copy_peak_sum_sq(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
         // SAFETY: `x86-64-v3` baseline guarantees AVX2 and FMA unconditionally.
         unsafe { sanitize_copy_peak_sum_sq_avx2(src, dst) }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is guaranteed unconditionally on `aarch64`.
+        unsafe { sanitize_copy_peak_sum_sq_neon(src, dst) }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         sanitize_copy_peak_sum_sq_scalar(src, dst)
     }
@@ -377,3 +447,7 @@ pub(crate) fn copy_output_from_sub_block_fused_scalar(
     }
     (peak_l, peak_r, sum_sq_l, sum_sq_r)
 }
+
+#[cfg(test)]
+#[path = "output_test.rs"]
+mod output_test;

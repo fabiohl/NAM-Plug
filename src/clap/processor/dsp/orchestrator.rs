@@ -10,7 +10,7 @@ mod telemetry;
 mod wet;
 pub mod worker;
 
-pub(crate) use worker::ScheduledEvent;
+pub(crate) use worker::{ScheduledEvent, ScheduledEventBuf};
 
 use super::super::NamClapProcessor;
 pub(crate) use crate::clap::extensions::gate_mode::GateMode;
@@ -303,7 +303,12 @@ impl<'a> NamClapProcessor<'a> {
                 if self.rt_status.last_n_samples.load(Ordering::Relaxed) != n {
                     self.rt_status.last_n_samples.store(n, Ordering::Relaxed);
                 }
-                let Some(channel_pairs) = port_pair.channels()?.into_f32() else {
+                let Ok(channels) = port_pair.channels() else {
+                    return Err(PluginError::Message(
+                        crate::clap::plugin::errors::processor::INVALID_AUDIO_BUFFER,
+                    ));
+                };
+                let Some(channel_pairs) = channels.into_f32() else {
                     continue;
                 };
                 let mut channel_iter = channel_pairs.into_iter();

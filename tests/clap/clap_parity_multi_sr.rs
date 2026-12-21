@@ -869,9 +869,14 @@ fn run_multi_rate_parity(
     ParityOutcome::Passed
 }
 
-/// Fixtures certified by the multi-rate matrix (E-D.1). They cover the three
-/// production topologies: WaveNet A1, WaveNet A2/Slimmable container, and LSTM.
-const PARITY_FIXTURES: &[&str] = &["wavenet_a1_standard.nam", "a2_example.nam", "lstm.nam"];
+/// Fixtures certified by the multi-rate matrix (E-D.1). They cover the four
+/// production topologies: WaveNet A1, WaveNet A2/Slimmable container, LSTM, and ConvNet.
+const PARITY_FIXTURES: &[&str] = &[
+    "wavenet_a1_standard.nam",
+    "a2_example.nam",
+    "lstm.nam",
+    "convnet_test.nam",
+];
 
 /// Multi-rate CLAP vs NAMCore parity matrix with irregular buffers.
 ///
@@ -959,15 +964,13 @@ fn os_downsample_all(
     down
 }
 
-/// Artifact-level oversampling parity at the model native rate.
+/// Artifact-level SRI polyphase oversampling parity at the model native rate.
 ///
-/// The C++ renderer cannot run at 2×/4×: it rejects an input whose sample rate
-/// differs from the model's expected rate. The reference therefore presents to
-/// the oracle the exact oversampled sequence the artifact feeds its model and
-/// decimates the oracle output with the same half-band engine the artifact
-/// embeds. The neural model remains cross-implementation (C++ oracle vs Rust),
-/// so this certifies the artifact's production oversampling branch, not just
-/// the engine unit tests.
+/// The C++ renderer cannot run at 2×/4× directly, and SRI models preserve the
+/// native impulse response via the Deinterleaved Polyphase Equivalence Theorem:
+/// upsample `M×` → deinterleave `x_os[M*k + p]` into `M` phase planes → run an
+/// independent native-rate C++ oracle on each plane at `f_model` → reinterleave
+/// `y_p[k]` into `y_os[M*k + p]` → decimate `M×`.
 ///
 /// // Measured: (2026-10-22, wavenet_a1_standard @ 48 kHz) — see the test log.
 /// // Gate: ESR < 1e-8, SNR > 80 dB (same cross-implementation floor as native).
@@ -997,15 +1000,32 @@ fn run_oversample_parity(model_name: &str, factor: OversampleFactor) {
     std::fs::create_dir_all(&tmp_dir).ok();
     let _tmp_dir_guard = TempDirGuard(tmp_dir.clone());
 
+    let mult = factor.multiplier();
     let scaled_input: Vec<f32> = stress.iter().map(|s| s * input_mult_adj).collect();
     let mut os = OversampleEngine::new(factor, REFERENCE_OS_BLOCK)
         .unwrap_or_else(|e| panic!("reference OversampleEngine::new({factor:?}) failed: {e}"));
     let upsampled = os_upsample_all(&scaled_input, factor, &mut os);
+    let n_frames = upsampled.len() / mult;
 
-    let tag = format!("os{}_{model_sr}", factor.multiplier());
-    let raw_cpp = render_oracle(&model_path, model_sr, &upsampled, &tmp_dir, &tag);
-    let calibrated_cpp: Vec<f32> = raw_cpp.iter().map(|s| s * output_mult_adj).collect();
-    let reference = os_downsample_all(&calibrated_cpp, factor, &mut os);
+    // Polyphase deinterleave -> independent native-rate C++ oracle per phase -> reinterleave.
+    let mut reinterleaved = vec![0.0f32; n_frames * mult];
+    for phase in 0..mult {
+        let mut plane_in = Vec::with_capacity(n_frames);
+        for k in 0..n_frames {
+            plane_in.push(upsampled[k * mult + phase]);
+        }
+        let tag = format!("os{mult}_p{phase}_{model_sr}");
+        let raw_cpp = render_oracle(&model_path, model_sr, &plane_in, &tmp_dir, &tag);
+        assert_eq!(
+            raw_cpp.len(),
+            plane_in.len(),
+            "Oversample {factor:?} phase {phase} oracle length mismatch"
+        );
+        for (k, s) in raw_cpp.iter().enumerate() {
+            reinterleaved[k * mult + phase] = *s * output_mult_adj;
+        }
+    }
+    let reference = os_downsample_all(&reinterleaved, factor, &mut os);
 
     let clap_output = process_through_clap(
         &model_path,
@@ -1050,25 +1070,84 @@ fn run_oversample_parity(model_name: &str, factor: OversampleFactor) {
     const ESR_MAX: f64 = 1e-8;
     const SNR_MIN_DB: f64 = 80.0;
     eprintln!(
-        "=== CLAP Parity: {model_name} @ {model_sr} Hz, oversample {factor:?} ===\n  \
+        "=== CLAP SRI Polyphase Parity: {model_name} @ {model_sr} Hz, oversample {factor:?} ===\n  \
          Reference OS latency: {latency} native samples (skip {skip}, window {common})\n  \
          ESR = {esr:.2e} ({esr_db:.1} dB)  [threshold < {ESR_MAX:.0e}]\n  \
          SNR = {snr:.1} dB                 [threshold > {SNR_MIN_DB} dB]"
     );
     assert!(
         esr < ESR_MAX && snr > SNR_MIN_DB,
-        "Oversample {factor:?} parity failed: ESR={esr:.2e} ({esr_db:.1} dB), \
+        "Oversample {factor:?} SRI polyphase parity failed: ESR={esr:.2e} ({esr_db:.1} dB), \
          SNR={snr:.1} dB"
     );
     eprintln!("  PASS oversample {factor:?} ESR={esr:.2e} SNR={snr:.1}");
 }
 
-/// Artifact-level oversampling parity (2× and 4×) on the final `.so`.
+/// Verify that a Linear model reports zero oversampling latency (LinearBypass).
+fn assert_linear_oversample_zero_latency(factor: OversampleFactor) {
+    use clack_extensions::latency::PluginLatency;
+    let model_path = crate::common::fixtures::model_path("linear_mono.nam");
+    let artifact = super::artifact_validator::TestedArtifact::resolve_and_hash();
+    // SAFETY: `PluginEntry::load` dynamically loads the validated CLAP artifact; kept alive for instance lifetime.
+    let entry = unsafe { PluginEntry::load(&artifact.path).expect("Failed to load CLAP plugin") };
+    let host_info = HostInfo::new(
+        "CLAP-Parity-OS-Bypass",
+        "nam-plug",
+        "https://github.com/fabiohl/NAM-Plug",
+        "0.1.0",
+    )
+    .unwrap();
+    let mut instance = PluginInstance::<ParityHost>::new(
+        |_| ParityHostShared,
+        |_| (),
+        &entry,
+        c"br.eti.fabiolima.nam-plug",
+        &host_info,
+    )
+    .expect("Failed to create CLAP instance");
+
+    let mut params = ProcessingParams::default();
+    params.model_path = Some(model_path.clone());
+    params.model_hash = nam_plug::clap::test_util::asset_hash(&model_path);
+    params.oversample = factor;
+    let state_ext = instance
+        .plugin_handle()
+        .get_extension::<PluginState>()
+        .expect("PluginState extension not found");
+    let state_bytes = serde_json::to_vec(&params).expect("serialize params");
+    let handle = instance.plugin_handle();
+    state_ext
+        .load(&handle, &mut state_bytes.as_slice())
+        .expect("load linear state");
+
+    let audio_config = PluginAudioConfiguration {
+        sample_rate: 48_000.0,
+        min_frames_count: 32,
+        max_frames_count: PARITY_MAX_FRAMES,
+    };
+    let _stopped = instance
+        .activate(|_, _| (), audio_config)
+        .expect("activate linear plugin");
+    let main_handle = instance.plugin_handle();
+    let latency_ext = main_handle
+        .get_extension::<PluginLatency>()
+        .expect("PluginLatency extension missing");
+    let latency = latency_ext.get(&main_handle);
+    assert_eq!(
+        latency, 0,
+        "LinearBypass with oversample {factor:?} must report 0 samples latency, got {latency}"
+    );
+    eprintln!("  PASS LinearBypass zero latency for oversample {factor:?}");
+}
+
+/// Artifact-level SRI oversampling parity (2× and 4×) and LinearBypass on the final `.so`.
 #[test]
 #[ignore = "requires NAMCore C++ render + release CLAP .so"]
 fn test_clap_parity_oversample() {
     run_oversample_parity("wavenet_a1_standard.nam", OversampleFactor::X2);
     run_oversample_parity("wavenet_a1_standard.nam", OversampleFactor::X4);
+    assert_linear_oversample_zero_latency(OversampleFactor::X2);
+    assert_linear_oversample_zero_latency(OversampleFactor::X4);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

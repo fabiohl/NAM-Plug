@@ -633,6 +633,7 @@ mod tests {
                                 output_level_dbu: None,
                             },
                             prewarm_cost_ns: None,
+                            sri_swap: None,
                         })
                         .expect("model burst push must succeed");
                 }
@@ -691,6 +692,7 @@ mod tests {
                                 output_level_dbu: None,
                             },
                             prewarm_cost_ns: None,
+                            sri_swap: None,
                         }),
                         ir: Some(Some(crate::clap::extensions::cabinet::CabSlotDsp::WavIr(
                             build_ir(4096),
@@ -1744,6 +1746,8 @@ mod tests {
                 model_r: None,
                 generation: active_gen.wrapping_sub(1),
                 model: Some(make_linear(0.2)),
+                sri_l: None,
+                sri_r: None,
             }))
             .expect("stale slimmable push");
         let _ = audited_block(
@@ -1763,6 +1767,8 @@ mod tests {
                 model_r: None,
                 generation: active_gen,
                 model: Some(make_linear(0.3)),
+                sri_l: None,
+                sri_r: None,
             }))
             .expect("slimmable burst 1");
             tx.push(Box::new(SlimmableRebuild {
@@ -1770,6 +1776,8 @@ mod tests {
                 model_r: None,
                 generation: active_gen,
                 model: Some(make_linear(0.4)),
+                sri_l: None,
+                sri_r: None,
             }))
             .expect("slimmable burst 2");
         }
@@ -2072,6 +2080,7 @@ mod tests {
                 output_level_dbu: None,
             },
             prewarm_cost_ns: None,
+            sri_swap: None,
         };
 
         let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
@@ -2113,6 +2122,7 @@ mod tests {
                     output_mult_adj: payload.output_mult_adj,
                     cal_meta: payload.cal_meta,
                     prewarm_cost_ns: payload.prewarm_cost_ns,
+                    sri_swap: payload.sri_swap,
                 })
                 .expect("dynamic LoadModel push must succeed");
         }

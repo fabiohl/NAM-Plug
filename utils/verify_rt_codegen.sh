@@ -184,6 +184,15 @@ else
     fi
 fi
 
+if [ "$TEST_SYNTHETIC" -eq 1 ]; then
+    if ! "$FILTER" --test-synthetic-violation >> "$CUR_LOG" 2>&1; then
+        FAILS+=("synthetic_arch_selftest")
+        emit "PHASE: $PHASE_NAME FAIL rc=1 log=$CUR_LOG (Synthetic x86_64/aarch64 self-test failed)"
+        finish || true
+        exit 1
+    fi
+fi
+
 FILTER_ARGS=(--full "$ASM_INPUT" --filtered "$ASM_FILTERED" --summary "$ASM_SUMMARY" --profile "$PROFILE")
 [ "$TEST_SYNTHETIC" -eq 1 ] && FILTER_ARGS+=(--test-synthetic-violation)
 

@@ -1,52 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Persistent per-instance GUI worker thread.
+//! Process-shared GUI worker thread (`SharedGuiWorker`).
 //!
 //! Slint 1.19 pins the platform — and with it the winit event loop and the
 //! X11 XEmbed hook — to the **thread that first initializes it**. A
-//! per-generation "spawn a thread per window" model therefore breaks the very
-//! first `destroy()` + re-open cycle of a real window: the new thread has no
+//! per-generation or per-instance GUI thread therefore breaks in-process CLAP
+//! hosts loading multiple or recreated instances: a second thread has no
 //! platform and the process-global event-loop proxy forbids a second one
 //! ("The Slint platform was initialized in another thread").
 //!
-//! This module fixes that by hosting **one** GUI thread per plugin instance
-//! that outlives `gui.destroy()`: the platform is initialized on it exactly
-//! once, every window generation reuses the same event loop, and the embedded
-//! X11 hook (process-global, `x11_embed`) is applied on every window creation
-//! with the parent id negotiated per generation. The thread is joined only
-//! when the plugin instance itself is destroyed.
+//! This module solves that by running **one** process-shared `nam-slint-gui`
+//! thread while `NamEntry` is loaded (even with zero open instances):
 //!
-//! # Lifetime protocol
+//! - The Slint/winit platform is initialized on that single thread exactly once
+//!   and stays alive inside `slint::run_event_loop_until_quit()`.
+//! - Every window generation receives a monotonic [`WindowGenId`]; the
+//!   non-`Send` `MainWindow` and `SlintViewModel` live strictly inside a
+//!   `thread_local!` map on the GUI thread.
+//! - `OpenWindow` runs serially on the GUI thread, writes the embed parent id
+//!   to `x11_embed`, calls `MainWindow::new()` inside `catch_unwind`, and
+//!   immediately restores `EMBED_TARGET = 0` via an RAII guard — eliminating
+//!   races on the process-global XEmbed hook.
+//! - `CloseWindow` removes only its own `WindowGenId`, drops its view-model and
+//!   window inside `catch_unwind`, and **never** calls
+//!   `slint::quit_event_loop()`, so other open windows keep running.
+//! - `Shutdown` runs only when the last loaded `NamEntry` drops with zero open
+//!   windows, calling `slint::quit_event_loop()` and joining with a bounded
+//!   timeout (`nam-gui-reaper` fallback).
 //!
-//! - [`GuiWorker::spawn`] starts the thread (eagerly, from `gui.create()`, so
-//!   the platform can be pre-warmed before the first window).
-//! - [`GuiWorker::warm_up`] asks the worker to initialize the Slint/winit
-//!   platform **without creating a window** (fire-and-forget), moving backend
-//!   startup off the host main thread's critical path.
-//! - [`GuiWorker::open_window`] queues a window generation and waits (bounded)
-//!   for the backend to confirm creation — same protocol as the old
-//!   per-generation thread, now routed through the persistent worker.
-//! - [`GuiWorker::close_window`] stops the current event loop via the Slint
-//!   proxy; the worker keeps running, ready for the next `open_window`.
-//! - [`GuiWorker::shutdown`] drops the job channel (the worker exits as soon
-//!   as its current work ends) and returns the join handle so the caller can
-//!   bounded-join it and fall back to the `nam-gui-reaper` thread.
-//!
-//! Multi-instance note: Slint 1.19 allows a single platform per process, so a
-//! second instance opening a GUI while a first instance's worker is alive
-//! fails that instance's `set_parent`/`set_transient` cleanly (honest error,
-//! host falls back / reports). This is a documented Slint constraint, not a
-//! teardown bug; see `docs/architecture.md` §7.6.
+//! Known Slint 1.19 limitation: once the process-global event loop has been
+//! torn down on `deinit()`, re-initializing the platform in the same process
+//! without an intervening `dlclose()` is not supported by Slint. In that case
+//! `open_window()` returns an honest error instead of panicking or hanging.
 
-use crate::clap::gui::MainWindow;
 use crate::clap::gui::x11_embed;
+use crate::clap::gui::{MainWindow, SlintViewModel};
 use crate::clap::plugin::GuiSharedState;
 use slint::ComponentHandle;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 /// Bounded wait for the backend to confirm window creation.
 ///
@@ -56,173 +52,529 @@ use std::time::Duration;
 /// documented in `docs/testing.md`.
 const OPEN_WINDOW_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Job sent from the host main thread to the persistent GUI worker.
-pub(crate) struct GuiWindowJob {
-    /// Whether the winit event loop must be forced to X11 (embedded always;
-    /// X11 floating when the host negotiated X11; Wayland floating leaves the
-    /// native auto-selection). The embed parent id itself is already recorded
-    /// in the process-global `x11_embed` target by the main thread before this
-    /// job is queued.
-    pub(crate) force_x11: bool,
-    /// Status-bar backend label for this generation (Finding F6).
-    pub(crate) backend_text: String,
+/// Bounded wait for `CloseWindow` acknowledgement or worker shutdown join.
+pub(crate) const TEARDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Monotonic identifier assigned to each window generation across the process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WindowGenId(pub(crate) u64);
+
+static NEXT_WINDOW_GEN_ID: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_ENTRIES: AtomicUsize = AtomicUsize::new(0);
+static OPEN_WINDOW_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EVENT_LOOP_EVER_EXITED: AtomicBool = AtomicBool::new(false);
+
+/// Process-global shared worker handle.
+static SHARED_GUI_WORKER: Mutex<Option<SharedGuiWorkerState>> = Mutex::new(None);
+
+/// Allocates a fresh process-unique [`WindowGenId`].
+#[inline]
+pub(crate) fn next_window_gen_id() -> WindowGenId {
+    WindowGenId(NEXT_WINDOW_GEN_ID.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Job sent from the host main thread to the persistent GUI worker.
+/// Active window entry stored exclusively on the `nam-slint-gui` thread.
+struct ActiveWindow {
+    window: MainWindow,
+    view_model: Option<SlintViewModel>,
+}
+
+/// Non-`Send` window registry owned exclusively by the single GUI thread.
+struct GuiThreadState {
+    queue: Option<Arc<JobQueue>>,
+    windows: HashMap<WindowGenId, ActiveWindow>,
+    platform_ready: bool,
+    shutdown_requested: bool,
+}
+
+impl GuiThreadState {
+    fn new() -> Self {
+        Self {
+            queue: None,
+            windows: HashMap::new(),
+            platform_ready: false,
+            shutdown_requested: false,
+        }
+    }
+}
+
+thread_local! {
+    static GUI_THREAD_STATE: RefCell<GuiThreadState> = RefCell::new(GuiThreadState::new());
+}
+
+/// RAII guard that always resets the process-global XEmbed parent id to `0`
+/// once `MainWindow::new()` returns or unwinds on the GUI thread.
+struct EmbedTargetResetGuard;
+
+impl Drop for EmbedTargetResetGuard {
+    fn drop(&mut self) {
+        x11_embed::set_embed_target_for_creation(0);
+    }
+}
+
+/// Job payload for opening one window generation on the shared GUI thread.
+pub(crate) struct GuiWindowJob {
+    /// Unique identifier for this window generation.
+    pub(crate) gen_id: WindowGenId,
+    /// X11 parent window id (`0` = floating, non-zero = embedded XEmbed).
+    pub(crate) embed_parent: u32,
+    /// Whether the winit event loop must be forced to X11.
+    pub(crate) force_x11: bool,
+    /// Status-bar backend label for this generation.
+    pub(crate) backend_text: String,
+    /// Shared GUI state for this plugin instance (fence-gated callbacks).
+    pub(crate) shared_arc: Arc<GuiSharedState>,
+    /// Host bridge for this plugin instance (fence-gated host calls).
+    pub(crate) host: crate::clap::gui::GuiHostBridge,
+}
+
+/// Command sent from any host main thread to the shared GUI worker.
 pub(crate) enum GuiWorkerJob {
-    /// Pre-warm the Slint/winit platform on the worker thread without creating
-    /// a window (F-UX-05 / T5.1). Fire-and-forget: no reply channel — the
-    /// worker logs the elapsed time.
+    /// Pre-warm the Slint/winit platform without creating a window.
     WarmUp { force_x11: bool },
+    /// Create, show, and register one window generation.
     OpenWindow {
         job: GuiWindowJob,
         reply: mpsc::Sender<Result<slint::Weak<MainWindow>, &'static str>>,
     },
-    /// Test-only probe that panics inside the worker loop, exercising the
-    /// outer containment barrier (F-PLUG-01).
+    /// Tear down only the window belonging to `gen_id`, keeping the event loop alive.
+    CloseWindow {
+        gen_id: WindowGenId,
+        ack: mpsc::Sender<()>,
+    },
+    /// Shut down the shared event loop and worker thread (called only when the
+    /// last `NamEntry` drops with zero active windows).
+    #[cfg(not(test))]
+    Shutdown,
+    /// Test-only probe that panics inside the worker dispatch barrier.
     #[cfg(test)]
-    PanicProbe,
+    PanicProbe { gen_id: WindowGenId },
     /// Test-only liveness probe: replies once the worker loop processes it.
     #[cfg(test)]
     LivenessProbe { reply: mpsc::Sender<()> },
 }
 
-/// Persistent GUI worker for one plugin instance.
-pub(crate) struct GuiWorker {
-    tx: mpsc::Sender<GuiWorkerJob>,
+struct QueueState {
+    jobs: VecDeque<GuiWorkerJob>,
+    event_loop_active: bool,
+    shutdown: bool,
+}
+
+struct JobQueue {
+    state: Mutex<QueueState>,
+    wake: Condvar,
+}
+
+impl JobQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(QueueState {
+                jobs: VecDeque::new(),
+                event_loop_active: false,
+                shutdown: false,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn enqueue(&self, job: GuiWorkerJob) -> Result<(), &'static str> {
+        let notify_slint = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.shutdown {
+                return Err("the shared GUI worker is shutting down");
+            }
+            #[cfg(not(test))]
+            if matches!(job, GuiWorkerJob::Shutdown) {
+                state.shutdown = true;
+            }
+            state.jobs.push_back(job);
+            state.event_loop_active
+        };
+        if notify_slint {
+            let _ = slint::invoke_from_event_loop(drain_jobs_on_gui_thread);
+        }
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn pop_next_blocking(&self) -> Option<GuiWorkerJob> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(job) = state.jobs.pop_front() {
+                return Some(job);
+            }
+            if state.shutdown {
+                return None;
+            }
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn drain_all(&self) -> Vec<GuiWorkerJob> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.jobs.drain(..).collect()
+    }
+
+    fn set_event_loop_active(&self, active: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.event_loop_active = active;
+    }
+
+    fn mark_shutdown_and_clear_event_loop(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.event_loop_active = false;
+        state.shutdown = true;
+    }
+
+    fn has_pending(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.jobs.is_empty()
+    }
+}
+
+struct SharedGuiWorkerState {
+    queue: Arc<JobQueue>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
-impl GuiWorker {
-    /// Spawns the persistent `nam-slint-gui` thread.
-    ///
-    /// The thread owns the Slint platform for the instance and keeps
-    /// `shared_arc` and the host bridge alive for the window callbacks
-    /// (fence-gated no-ops once the instance is destroyed).
-    pub(crate) fn spawn(
-        shared_arc: Arc<GuiSharedState>,
-        host: crate::clap::gui::GuiHostBridge,
-    ) -> Result<Self, &'static str> {
-        let (tx, rx) = mpsc::channel::<GuiWorkerJob>();
-        let handle = std::thread::Builder::new()
-            .name("nam-slint-gui".to_string())
-            .spawn(move || worker_main(rx, shared_arc, host))
-            .map_err(|_| "failed to spawn the persistent GUI worker thread")?;
-        Ok(Self {
-            tx,
-            handle: Some(handle),
-        })
-    }
+/// Records that a `NamEntry` has been loaded in this process.
+pub(crate) fn entry_loaded() {
+    ACTIVE_ENTRIES.fetch_add(1, Ordering::AcqRel);
+}
 
-    /// Pre-warms the Slint/winit platform on the worker thread (F-UX-05 /
-    /// T5.1).
-    ///
-    /// Fire-and-forget: the platform initializes before the first window
-    /// generation, so the host's `set_parent`/`set_transient`/`show` no longer
-    /// pay backend startup while the main thread is blocked in `open_window`.
-    /// Jobs are processed in order, so an `open_window` queued afterwards
-    /// simply waits behind the (already running) warm-up.
-    pub(crate) fn warm_up(&self, force_x11: bool) {
-        // A closed channel means the worker is shutting down; the subsequent
-        // `open_window` reports the failure, so the send result is irrelevant.
-        let _ = self.tx.send(GuiWorkerJob::WarmUp { force_x11 });
+/// Records that a `NamEntry` is being dropped; shuts down the shared GUI
+/// worker when the last entry unloads.
+pub(crate) fn entry_unloaded() {
+    let prev = ACTIVE_ENTRIES.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        Some(n.saturating_sub(1))
+    });
+    // In production, dropping the last entry always shuts down the shared
+    // worker (closing any open windows before leaving the loop) so no
+    // `nam-slint-gui` thread outlives `dlclose()`.
+    #[cfg(not(test))]
+    if prev == Ok(1) {
+        shutdown_shared_worker();
     }
-
-    /// Queues a window generation and waits (bounded) for the backend to
-    /// confirm creation. The window is created on this instance's persistent
-    /// worker thread, which owns the Slint platform and event loop.
-    ///
-    /// The wait is measured and logged at `info` level: this is the exact
-    /// host-main-thread block time that F-UX-05/T5.2 budgets at p95 < 50 ms
-    /// once the platform is pre-warmed.
-    pub(crate) fn open_window(
-        &self,
-        job: GuiWindowJob,
-    ) -> Result<slint::Weak<MainWindow>, &'static str> {
-        let started = std::time::Instant::now();
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(GuiWorkerJob::OpenWindow { job, reply })
-            .map_err(|_| "the GUI worker is shutting down")?;
-        let outcome = rx.recv_timeout(OPEN_WINDOW_TIMEOUT);
-        let elapsed_ms = started.elapsed().as_millis();
-        match outcome {
-            Ok(result) => {
-                log::info!("NAM-Plug: GUI open_window completed in {elapsed_ms} ms");
-                result
-            }
-            Err(_) => {
-                log::warn!(
-                    "NAM-Plug: GUI open_window timed out after {elapsed_ms} ms \
-                     (host main thread was blocked for this long)"
-                );
-                Err("GUI window creation timed out")
-            }
-        }
-    }
-
-    /// Stops the worker: the channel is closed so the thread exits as soon as
-    /// its current work ends. Returns the join handle for a bounded join
-    /// (the caller hands it to the reaper on timeout).
-    pub(crate) fn shutdown(mut self) -> Option<std::thread::JoinHandle<()>> {
-        drop(self.tx);
-        // `self.tx` is dropped; the receiver errors and the worker exits.
-        self.handle.take()
-    }
-
-    /// Test-only constructor: injects a fake worker thread.
+    // In unit test binaries, every test shares one process and Slint 1.19
+    // forbids re-initializing its event loop after exit. Shutting down the
+    // shared worker when an unrelated test drops its last `NamEntry` would
+    // permanently break later GUI worker tests in the same process.
     #[cfg(test)]
-    pub(crate) fn from_parts_for_test(
-        tx: mpsc::Sender<GuiWorkerJob>,
-        handle: std::thread::JoinHandle<()>,
-    ) -> Self {
-        Self {
-            tx,
-            handle: Some(handle),
+    let _ = prev;
+}
+
+/// Ensures the process-shared `nam-slint-gui` thread is running and returns
+/// its job queue.
+fn ensure_shared_worker() -> Result<Arc<JobQueue>, &'static str> {
+    let mut guard = SHARED_GUI_WORKER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if EVENT_LOOP_EVER_EXITED.load(Ordering::Acquire) {
+        return Err(
+            "the Slint GUI event loop was already shut down in this process \
+             (re-init without dlclose is not supported by Slint 1.19)",
+        );
+    }
+    if let Some(worker) = guard.as_ref() {
+        if worker.handle.as_ref().is_none_or(|h| !h.is_finished()) {
+            return Ok(Arc::clone(&worker.queue));
+        }
+        return Err("the shared GUI worker thread has exited unexpectedly");
+    }
+    let queue = Arc::new(JobQueue::new());
+    let worker_queue = Arc::clone(&queue);
+    let handle = std::thread::Builder::new()
+        .name("nam-slint-gui".to_string())
+        .spawn(move || worker_main(worker_queue))
+        .map_err(|_| "failed to spawn the shared GUI worker thread")?;
+    *guard = Some(SharedGuiWorkerState {
+        queue: Arc::clone(&queue),
+        handle: Some(handle),
+    });
+    Ok(queue)
+}
+
+/// Shuts down the shared worker if it is currently running, using a bounded
+/// join with a `nam-gui-reaper` fallback so teardown can never hang.
+#[cfg(not(test))]
+fn shutdown_shared_worker() {
+    let worker = {
+        let mut guard = SHARED_GUI_WORKER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.take()
+    };
+    let Some(mut worker) = worker else {
+        return;
+    };
+    let _ = worker.queue.enqueue(GuiWorkerJob::Shutdown);
+    if let Some(handle) = worker.handle.take() {
+        let deadline = Instant::now() + TEARDOWN_JOIN_TIMEOUT;
+        while Instant::now() < deadline {
+            if handle.is_finished() {
+                let _ = handle.join();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        log::warn!(
+            "NAM-Plug: shared GUI worker thread did not exit within {:?} — \
+             handing it to the reaper",
+            TEARDOWN_JOIN_TIMEOUT
+        );
+        let _ = std::thread::Builder::new()
+            .name("nam-gui-reaper".to_string())
+            .spawn(move || {
+                let _ = handle.join();
+            });
+    }
+}
+
+/// Pre-warms the Slint/winit platform on the shared GUI worker thread without
+/// creating a window (fire-and-forget).
+pub(crate) fn warm_up(force_x11: bool) {
+    match ensure_shared_worker() {
+        Ok(queue) => {
+            let _ = queue.enqueue(GuiWorkerJob::WarmUp { force_x11 });
+        }
+        Err(msg) => {
+            log::debug!("NAM-Plug: shared GUI worker pre-warm skipped: {msg}");
         }
     }
 }
 
-/// The worker loop: owns the Slint platform for the instance lifetime.
-fn worker_main(
-    rx: mpsc::Receiver<GuiWorkerJob>,
-    shared_arc: Arc<GuiSharedState>,
-    host: crate::clap::gui::GuiHostBridge,
-) {
-    while let Ok(job) = rx.recv() {
-        // Last-resort barrier (F-PLUG-01): an individual generation must never
-        // terminate the persistent `nam-slint-gui` thread, otherwise every
-        // later `open_window` fails with "the GUI worker is shutting down".
-        let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            process_worker_job(job, Arc::clone(&shared_arc), host);
-        }));
-        if contained.is_err() {
-            log::warn!("NAM-Plug: contained GUI backend panic in worker dispatch");
+/// Queues a window generation on the shared GUI worker and waits (bounded) for
+/// creation feedback.
+pub(crate) fn open_window(job: GuiWindowJob) -> Result<slint::Weak<MainWindow>, &'static str> {
+    let started = Instant::now();
+    let queue = ensure_shared_worker()?;
+    let (reply, rx) = mpsc::channel();
+    queue.enqueue(GuiWorkerJob::OpenWindow { job, reply })?;
+    let outcome = rx.recv_timeout(OPEN_WINDOW_TIMEOUT);
+    let elapsed_ms = started.elapsed().as_millis();
+    match outcome {
+        Ok(result) => {
+            log::info!("NAM-Plug: GUI open_window completed in {elapsed_ms} ms");
+            result
+        }
+        Err(_) => {
+            log::warn!(
+                "NAM-Plug: GUI open_window timed out after {elapsed_ms} ms \
+                 (host main thread was blocked for this long)"
+            );
+            Err("GUI window creation timed out")
         }
     }
-    log::debug!("NAM-Plug: persistent GUI worker exiting");
 }
 
-/// Processes a single worker job, logging (never propagating) contained panics
-/// to the caller loop.
-fn process_worker_job(
-    job: GuiWorkerJob,
-    shared_arc: Arc<GuiSharedState>,
-    host: crate::clap::gui::GuiHostBridge,
-) {
+/// Closes a single window generation on the shared GUI worker (bounded wait).
+///
+/// Never calls `slint::quit_event_loop()`, so other open windows keep running.
+pub(crate) fn close_window(gen_id: WindowGenId) {
+    let queue = {
+        let guard = SHARED_GUI_WORKER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().map(|w| Arc::clone(&w.queue))
+    };
+    let Some(queue) = queue else {
+        return;
+    };
+    let (ack, rx) = mpsc::channel();
+    if queue
+        .enqueue(GuiWorkerJob::CloseWindow { gen_id, ack })
+        .is_err()
+    {
+        return;
+    }
+    if rx.recv_timeout(TEARDOWN_JOIN_TIMEOUT).is_err() {
+        log::warn!(
+            "NAM-Plug: CloseWindow({gen_id:?}) timed out after {:?} \
+             (alive_fence guards any residual callbacks)",
+            TEARDOWN_JOIN_TIMEOUT
+        );
+    }
+}
+
+/// Returns whether the shared GUI worker currently has a live handle.
+#[cfg(test)]
+pub(crate) fn is_worker_running_for_test() -> bool {
+    let guard = SHARED_GUI_WORKER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.is_some()
+}
+
+/// Returns the number of currently registered windows across the process.
+#[cfg(test)]
+pub(crate) fn open_window_count() -> usize {
+    OPEN_WINDOW_COUNT.load(Ordering::Acquire)
+}
+
+/// Enqueues a job directly (used by unit tests).
+#[cfg(test)]
+pub(crate) fn enqueue_for_test(job: GuiWorkerJob) -> Result<(), &'static str> {
+    let queue = ensure_shared_worker()?;
+    queue.enqueue(job)
+}
+
+/// RAII guard that runs when `worker_main` exits (normally or via unwind).
+///
+/// Marks the queue shut down so future `enqueue()` calls fail immediately
+/// instead of blocking until timeout, clears `SHARED_GUI_WORKER` when it still
+/// points to this queue, and records `EVENT_LOOP_EVER_EXITED` once Slint's
+/// event loop has been entered.
+struct WorkerExitGuard {
+    queue: Arc<JobQueue>,
+    event_loop_entered: bool,
+}
+
+impl Drop for WorkerExitGuard {
+    fn drop(&mut self) {
+        self.queue.mark_shutdown_and_clear_event_loop();
+        if self.event_loop_entered {
+            EVENT_LOOP_EVER_EXITED.store(true, Ordering::Release);
+        }
+        let mut guard = SHARED_GUI_WORKER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .as_ref()
+            .is_some_and(|w| Arc::ptr_eq(&w.queue, &self.queue))
+        {
+            *guard = None;
+        }
+    }
+}
+
+/// Entry point of the single process-shared `nam-slint-gui` thread.
+fn worker_main(queue: Arc<JobQueue>) {
+    let mut exit_guard = WorkerExitGuard {
+        queue: Arc::clone(&queue),
+        event_loop_entered: false,
+    };
+    GUI_THREAD_STATE.with(|cell| {
+        cell.borrow_mut().queue = Some(Arc::clone(&queue));
+    });
+
+    // Phase 1: process jobs until either the Slint platform initializes (we
+    // then transition into `run_event_loop_until_quit()`) or `Shutdown` arrives
+    // (e.g., headless CI without a display server).
+    while let Some(job) = queue.pop_next_blocking() {
+        dispatch_contained(job);
+
+        let (platform_ready, shutdown_requested) = GUI_THREAD_STATE.with(|cell| {
+            let state = cell.borrow();
+            (state.platform_ready, state.shutdown_requested)
+        });
+        if shutdown_requested {
+            break;
+        }
+        if platform_ready {
+            // Drain any jobs queued before flipping `event_loop_active`.
+            drain_jobs_on_gui_thread();
+            let shutdown_after_drain =
+                GUI_THREAD_STATE.with(|cell| cell.borrow().shutdown_requested);
+            if shutdown_after_drain {
+                break;
+            }
+
+            queue.set_event_loop_active(true);
+            exit_guard.event_loop_entered = true;
+            if queue.has_pending() {
+                drain_jobs_on_gui_thread();
+            }
+            let shutdown_now = GUI_THREAD_STATE.with(|cell| cell.borrow().shutdown_requested);
+            if !shutdown_now {
+                let loop_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _suppress =
+                        neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread();
+                    let _ = slint::run_event_loop_until_quit();
+                }));
+                if loop_result.is_err() {
+                    log::warn!("NAM-Plug: contained GUI backend panic in shared event loop");
+                }
+            }
+            queue.set_event_loop_active(false);
+            EVENT_LOOP_EVER_EXITED.store(true, Ordering::Release);
+            break;
+        }
+    }
+
+    // Final safety cleanup: ensure no windows remain in thread-local storage.
+    close_all_windows_on_gui_thread();
+    GUI_THREAD_STATE.with(|cell| {
+        cell.borrow_mut().queue = None;
+    });
+    log::debug!("NAM-Plug: shared GUI worker exiting");
+}
+
+/// Drains all queued jobs on the `nam-slint-gui` thread.
+fn drain_jobs_on_gui_thread() {
+    let queue = GUI_THREAD_STATE.with(|cell| cell.borrow().queue.clone());
+    let Some(queue) = queue else {
+        return;
+    };
+    for job in queue.drain_all() {
+        dispatch_contained(job);
+    }
+}
+
+/// Dispatches a single job under a `catch_unwind` containment barrier so one
+/// generation's backend panic never kills the shared worker or sibling windows.
+fn dispatch_contained(job: GuiWorkerJob) {
+    let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        process_worker_job(job);
+    }));
+    if contained.is_err() {
+        log::warn!("NAM-Plug: contained GUI backend panic in shared worker dispatch");
+    }
+}
+
+/// Executes one command on the `nam-slint-gui` thread.
+fn process_worker_job(job: GuiWorkerJob) {
     match job {
         GuiWorkerJob::WarmUp { force_x11 } => {
             warm_up_backend(force_x11);
         }
         GuiWorkerJob::OpenWindow { job, reply } => {
-            run_window_generation(job, reply, shared_arc, host);
+            open_window_on_gui_thread(job, reply);
+        }
+        GuiWorkerJob::CloseWindow { gen_id, ack } => {
+            close_window_on_gui_thread(gen_id);
+            let _ = ack.send(());
+        }
+        #[cfg(not(test))]
+        GuiWorkerJob::Shutdown => {
+            shutdown_on_gui_thread();
         }
         #[cfg(test)]
-        GuiWorkerJob::PanicProbe => {
+        GuiWorkerJob::PanicProbe { gen_id } => {
             let _suppress =
                 neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread(
                 );
-            panic!("test panic inside the GUI worker loop");
+            panic!("test panic inside shared GUI worker for {gen_id:?}");
         }
         #[cfg(test)]
         GuiWorkerJob::LivenessProbe { reply } => {
@@ -231,21 +583,18 @@ fn process_worker_job(
     }
 }
 
-/// Initializes the Slint/winit platform on the worker thread **without**
-/// creating a window (F-UX-05 / T5.1) and logs how long the startup took.
-///
-/// The backend selection is process-global and pinned to the thread that
-/// initializes it; the actual `MainWindow` is created later by
-/// `run_window_generation` on this same thread. A failed selection is cached
-/// process-wide, so a headless run fails fast here instead of blocking the
-/// host's first `open_window`.
+/// Initializes the Slint/winit platform on the shared worker thread without
+/// creating a window and records `platform_ready`.
 fn warm_up_backend(force_x11: bool) {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     match x11_embed::ensure_backend_on_gui_thread(force_x11) {
-        Ok(()) => log::info!(
-            "NAM-Plug: Slint platform pre-warmed in {} ms (force_x11={force_x11})",
-            started.elapsed().as_millis()
-        ),
+        Ok(()) => {
+            GUI_THREAD_STATE.with(|cell| cell.borrow_mut().platform_ready = true);
+            log::info!(
+                "NAM-Plug: Slint platform pre-warmed in {} ms (force_x11={force_x11})",
+                started.elapsed().as_millis()
+            );
+        }
         Err(msg) => log::debug!(
             "NAM-Plug: Slint platform pre-warm unavailable after {} ms: {msg}",
             started.elapsed().as_millis()
@@ -253,26 +602,31 @@ fn warm_up_backend(force_x11: bool) {
     }
 }
 
-/// Creates, shows, and runs one window generation on the worker thread.
-fn run_window_generation(
+/// Creates, registers, and shows one window generation serially on the shared
+/// GUI thread.
+fn open_window_on_gui_thread(
     job: GuiWindowJob,
     reply: mpsc::Sender<Result<slint::Weak<MainWindow>, &'static str>>,
-    shared_arc: Arc<GuiSharedState>,
-    host: crate::clap::gui::GuiHostBridge,
 ) {
-    // The Slint platform is pinned to this thread: the embedded path selects
-    // the winit backend here (with the X11 event loop + dynamic embed hook),
-    // before the first window of the process is created. Floating generations
-    // pin the backend too (force_x11 per the negotiated API) so the process
-    // event-loop kind is known deterministically. When `warm_up` already
-    // initialized the platform, this call is a cached no-op (`OnceLock`) — the
-    // backend was pinned on this same thread.
     if let Err(msg) = x11_embed::ensure_backend_on_gui_thread(job.force_x11) {
         log::warn!("NAM-Plug: GUI backend unavailable: {msg}");
         let _ = reply.send(Err(msg));
         return;
     }
+    GUI_THREAD_STATE.with(|cell| cell.borrow_mut().platform_ready = true);
 
+    if job.embed_parent != 0
+        && let Err(msg) = x11_embed::check_embedded_allowed()
+    {
+        log::warn!("NAM-Plug: embedded X11 rejected on shared worker: {msg}");
+        let _ = reply.send(Err(msg));
+        return;
+    }
+
+    // Set the embed target serially on this single thread and always restore
+    // it to `0` immediately after `MainWindow::new()` returns or unwinds.
+    x11_embed::set_embed_target_for_creation(job.embed_parent);
+    let _reset_guard = EmbedTargetResetGuard;
     let window = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(MainWindow::new)) {
         Ok(Ok(w)) => w,
         Ok(Err(err)) => {
@@ -286,31 +640,21 @@ fn run_window_generation(
             return;
         }
     };
+    drop(_reset_guard);
 
     let weak = window.as_weak();
-    if reply.send(Ok(weak)).is_err() {
-        // The host main thread gave up waiting (bounded open): drop the
-        // window without running the loop; the next generation reuses this
-        // thread's platform.
-        log::warn!("NAM-Plug: GUI open request dropped before window ready");
-        return;
-    }
-
-    let shared_close_notify = Arc::clone(&shared_arc);
+    let shared_close_notify = Arc::clone(&job.shared_arc);
+    let host_close = job.host;
     window.window().on_close_requested(move || {
-        // Publish the backend "user closed" signal for the main thread. The
-        // host-facing notification is gated by the teardown fence: after it
-        // drops the plugin instance is being (or has been) destroyed, and
-        // `request_callback` would dispatch into a freed instance.
         shared_close_notify
             .cold
             .gui_user_closed
             .store(true, Ordering::Release);
         log::debug!("NAM-Plug: GUI user closed");
         shared_close_notify.cold.host_call_quiescence.host_call(|| {
-            // SAFETY: created inside the `host_call` window, which refuses entry
-            // once `alive_fence` is lowered; the handle never outlives the host.
-            let host_static = unsafe { host.as_static() };
+            // SAFETY: executed inside the `host_call` window, which refuses
+            // entry once `alive_fence` is lowered.
+            let host_static = unsafe { host_close.as_static() };
             if let Some(gui_host) = host_static.get_extension::<clack_extensions::gui::HostGui>() {
                 gui_host.closed(&host_static, false);
             }
@@ -319,59 +663,106 @@ fn run_window_generation(
         slint::CloseRequestResponse::HideWindow
     });
 
-    let _view_model = crate::clap::gui::SlintViewModel::new(
+    let view_model = SlintViewModel::new(
         window.clone_strong(),
-        shared_arc,
-        Some(host),
+        job.shared_arc,
+        Some(job.host),
         &job.backend_text,
     );
 
-    // Backend event loop + X11 teardown are third-party code that can panic
-    // on a host-destroyed parent window (winit `BadWindow`). Contain both so a
-    // late backend panic never unwinds the persistent worker (F-PLUG-01).
-    let loop_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // Register the window *before* `show()` and *before* replying to the
+    // caller so a re-entrant `CloseWindow` pumped during `show()` or issued
+    // immediately after `open_window()` returns can never miss this entry.
+    GUI_THREAD_STATE.with(|cell| {
+        let prev = cell.borrow_mut().windows.insert(
+            job.gen_id,
+            ActiveWindow {
+                window: window.clone_strong(),
+                view_model: Some(view_model),
+            },
+        );
+        if let Some(replaced) = prev {
+            teardown_active_window(replaced);
+        } else {
+            OPEN_WINDOW_COUNT.fetch_add(1, Ordering::AcqRel);
+        }
+    });
+
+    let show_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _suppress =
             neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread();
         if let Err(e) = window.show() {
             log::error!("NAM-Plug: failed to show Slint window: {e}");
         }
-
-        // Run the event loop until `quit_event_loop()` (host hide/destroy) — the
-        // platform persists on this thread for the next generation.
-        let _ = slint::run_event_loop();
     }));
-    if loop_result.is_err() {
-        log::warn!("NAM-Plug: contained GUI backend panic during window event loop");
+    if show_result.is_err() {
+        log::warn!("NAM-Plug: contained GUI backend panic during window show");
     }
 
-    // Release the window in the right order so the X11 child is really
-    // destroyed before the next generation:
-    //  1. `_view_model` holds a strong window clone;
-    //  2. `window.window().hide()` drops the additional strong component
-    //     reference that `show()` maintains ("... while the window is visible");
-    //  3. winit only *queues* `XDestroyWindow` on window drop, and the
-    //     persistent worker keeps the connection alive — so one drained loop
-    //     iteration flushes the destroy to the server.
-    //
-    // The suppression guard avoids a false `crash-*.txt` for this known
-    // winit X11 `BadWindow` teardown panic; it is still reported via
-    // `log::warn!` in the instance's LogBuffer.
+    if reply.send(Ok(weak)).is_err() {
+        log::warn!("NAM-Plug: GUI open request dropped before window ready");
+        close_window_on_gui_thread(job.gen_id);
+    }
+}
+
+/// Removes and tears down a single window generation without quitting the
+/// shared event loop.
+fn close_window_on_gui_thread(gen_id: WindowGenId) {
+    let entry = GUI_THREAD_STATE.with(|cell| cell.borrow_mut().windows.remove(&gen_id));
+    if let Some(active) = entry {
+        OPEN_WINDOW_COUNT.fetch_sub(1, Ordering::AcqRel);
+        teardown_active_window(active);
+    }
+}
+
+/// Drops a window's view-model, hides the native window, and drops the window
+/// inside `catch_unwind` with panic-report suppression (guards against X11
+/// `BadWindow` teardown panics when a host already destroyed the parent).
+fn teardown_active_window(mut active: ActiveWindow) {
     let teardown_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _suppress =
             neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread();
-        drop(_view_model);
-        let _ = window.window().hide();
-        drop(window);
-        if slint::invoke_from_event_loop(|| {
-            let _ = slint::quit_event_loop();
-        })
-        .is_ok()
-        {
-            let _ = slint::run_event_loop();
-        }
+        drop(active.view_model.take());
+        let _ = active.window.window().hide();
+        drop(active.window);
     }));
     if teardown_result.is_err() {
-        log::warn!("NAM-Plug: contained GUI backend panic during X11 teardown");
+        log::warn!("NAM-Plug: contained GUI backend panic during window teardown");
+    }
+}
+
+/// Tears down every window still registered on the GUI thread.
+fn close_all_windows_on_gui_thread() {
+    let entries: Vec<ActiveWindow> = GUI_THREAD_STATE.with(|cell| {
+        cell.borrow_mut()
+            .windows
+            .drain()
+            .map(|(_, active)| active)
+            .collect()
+    });
+    if !entries.is_empty() {
+        OPEN_WINDOW_COUNT.fetch_sub(
+            entries.len().min(OPEN_WINDOW_COUNT.load(Ordering::Acquire)),
+            Ordering::AcqRel,
+        );
+    }
+    for active in entries {
+        teardown_active_window(active);
+    }
+}
+
+/// Handles `Shutdown`: tears down all remaining windows and quits the shared
+/// Slint event loop.
+#[cfg(not(test))]
+fn shutdown_on_gui_thread() {
+    let platform_ready = GUI_THREAD_STATE.with(|cell| {
+        let mut state = cell.borrow_mut();
+        state.shutdown_requested = true;
+        state.platform_ready
+    });
+    close_all_windows_on_gui_thread();
+    if platform_ready {
+        let _ = slint::quit_event_loop();
     }
 }
 

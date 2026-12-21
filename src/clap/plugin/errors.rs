@@ -94,6 +94,9 @@ pub mod processor {
     /// The audio callback panicked and transitioned to a poisoned silent state.
     pub const AUDIO_CALLBACK_PANICKED: &str =
         "Plugin panicked — crash report saved to ~/.cache/neural-amp-modeler-rs/";
+    /// The host supplied an invalid or mismatched audio buffer layout.
+    pub const INVALID_AUDIO_BUFFER: &str =
+        "Host provided an invalid or mismatched audio buffer layout";
 }
 
 /// DSP resource construction errors (resampler, streaming adapter, oversampler,

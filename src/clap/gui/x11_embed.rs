@@ -66,7 +66,7 @@ static BACKEND_ONCE: OnceLock<Result<(), ()>> = OnceLock::new();
 /// This is a *capability* probe (build feature + current backend pin): it
 /// returns `true` while the event loop is undecided or pinned to X11. The
 /// definitive guarantee happens at `set_parent` time, where any failure in
-/// [`prepare_embedded_x11`] surfaces as a hard error (the host then falls
+/// [`check_embedded_allowed`] surfaces as a hard error (the host then falls
 /// back to a floating negotiation). A *failed* selection never flips this
 /// flag, so headless runs keep reporting the capability deterministically.
 #[inline]
@@ -86,36 +86,37 @@ pub(crate) fn backend_kind_for_diag() -> &'static str {
     }
 }
 
-/// Prepares the process for a floating window of the given negotiated API.
+/// Validates that this process can still honor an embedded X11 request.
 ///
-/// Only clears the embed target (the dynamic hook becomes a no-op). The
-/// backend pinning itself happens later on the GUI worker thread, where the
-/// winit event loop must be created (Slint 1.19 pins the platform to the
-/// initializing thread).
-#[inline]
-pub(crate) fn prepare_floating() {
-    EMBED_TARGET.store(0, Ordering::Release);
-}
-
-/// Prepares the process to embed the next Slint window under `parent_id`.
-///
-/// Only records the embed target and rejects an already-pinned non-X11
-/// process loop; the actual backend selection happens on the GUI worker
-/// thread via [`ensure_backend_on_gui_thread`].
+/// Called on the host main thread **before** enqueuing `OpenWindow` on the
+/// shared GUI worker. Does **not** mutate [`EMBED_TARGET`]: the worker sets
+/// and immediately restores `EMBED_TARGET` serially around `MainWindow::new()`
+/// so concurrent instances can never race on the process-global XEmbed hook.
 ///
 /// # Errors
 ///
 /// - The event loop is already pinned to a non-X11 backend (Wayland): there
 ///   is no way to honor embedded X11 for the rest of the process.
-pub(crate) fn prepare_embedded_x11(parent_id: u32) -> Result<(), &'static str> {
+#[inline]
+pub(crate) fn check_embedded_allowed() -> Result<(), &'static str> {
     if BACKEND_KIND.load(Ordering::Acquire) == KIND_NON_X11 {
         return Err(
             "embedded X11 requires an X11 winit event loop, but this process is \
              already pinned to a non-X11 windowing backend",
         );
     }
-    EMBED_TARGET.store(parent_id, Ordering::Release);
     Ok(())
+}
+
+/// Sets the process-global XEmbed parent id for the `MainWindow::new()` call
+/// about to run on the shared GUI worker thread (`0` = floating).
+///
+/// Must be called **only** on the single `nam-slint-gui` worker thread, and
+/// must be paired with an immediate reset to `0` once `MainWindow::new()`
+/// returns (or unwinds).
+#[inline]
+pub(crate) fn set_embed_target_for_creation(parent_id: u32) {
+    EMBED_TARGET.store(parent_id, Ordering::Release);
 }
 
 /// Selects the winit backend on the GUI worker thread, exactly once per

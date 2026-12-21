@@ -50,9 +50,17 @@ impl<'a> NamClapMainThread<'a> {
         let generation = self.shared.cold.allocate_model_generation();
 
         *lock_cold(&self.shared.cold.full_wavenet_model, "full_wavenet_model") = None;
-        // Release the retained parsed data: an unloaded model must not keep
-        // its weights alive (D3 — no stale model in RAM after unload).
+        // Release the retained parsed data and topology flags: an unloaded
+        // model must not keep its weights or SRI flags alive (D3).
         *lock_cold(&self.shared.cold.model_data, "model_data") = None;
+        self.shared
+            .cold
+            .model_is_dual_mono
+            .store(false, Ordering::Relaxed);
+        self.shared
+            .cold
+            .model_is_coupled
+            .store(false, Ordering::Relaxed);
 
         {
             let mut params = self.params.borrow_mut();
@@ -113,9 +121,12 @@ impl<'a> NamClapMainThread<'a> {
                 .cold
                 .current_stream_latency
                 .load(Ordering::Relaxed);
+            let current_os_latency = self.shared.cold.current_os_latency.load(Ordering::Relaxed);
+            let current_effective_amp_latency =
+                current_stream_latency.saturating_add(current_os_latency);
             let new_stream_latency = new_stream.latency_samples();
 
-            if new_stream_latency == current_stream_latency {
+            if new_stream_latency == current_effective_amp_latency {
                 {
                     let mut staged_swap = self.staged_swap.borrow_mut();
                     if let Some(staged) = staged_swap.as_mut() {
@@ -140,6 +151,7 @@ impl<'a> NamClapMainThread<'a> {
                             cal_meta:
                                 crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
                             prewarm_cost_ns: None,
+                            sri_swap: Some(crate::clap::plugin::shared::SriSwapPayload::off()),
                         });
                 match push_result {
                     Ok(_seq) => {}
@@ -185,6 +197,7 @@ impl<'a> NamClapMainThread<'a> {
                         cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(
                         ),
                         prewarm_cost_ns: None,
+                        sri_swap: Some(crate::clap::plugin::shared::SriSwapPayload::off()),
                     });
                 }
                 self.host.request_restart();

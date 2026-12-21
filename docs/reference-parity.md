@@ -73,12 +73,12 @@ Each cell fixes its model, sample rate and block size. Both signals of section 4
 | P02 | 48 kHz | 64 | WaveNet Standard (`wavenet_a1_standard.nam`) | on, -70 dB | off | legacy | off | off | mono | Runnable |
 | P03 | 48 kHz | 64 | LSTM (`lstm.nam`) | on, -70 dB | +12 dBu | legacy | off | off | mono | Runnable |
 | P04 | 44.1 kHz | 128 | LSTM (`lstm.nam`) | off | off | legacy | off | off | mono | Runnable |
-| P05 | 96 kHz | 64 | ConvNet | off | off | legacy | off | off | mono | GAP: no ConvNet model in `tests/fixtures/models` |
+| P05 | 96 kHz | 64 | ConvNet (`convnet_test.nam`) | off | off | legacy | off | off | mono | Runnable |
 | P06 | 48 kHz | 64 | WaveNet Standard | off | off | legacy | off | off | stereo | Not a DSP parity cell (see below) |
 
 P06 compares dual-mono processing in NAM-Plug against the reference's stereo-to-mono average (divergence D1). It is a product difference. Its output is not a DSP parity result and is excluded from the harness.
 
-P05 is reported as GAP until a ConvNet model is provisioned in `tests/fixtures/models`. The engine's ConvNet goldens are not reachable from this repository without a sibling path, which is not permitted.
+P05 uses `convnet_test.nam` (compact Apache-2.0 synthetic ConvNet fixture provisioned in `tests/fixtures/models`, registered in `.manifest.sha256`).
 
 P03 uses `lstm.nam` because `wavenet_a1_standard.nam` carries no calibration metadata. `CalibrateInput` is a no-op for a model without `input_level_dbu`, in both NAM-Plug and the reference. This was observed: with the WaveNet fixture, P02 and P03 rendered identical output. `lstm.nam` carries `input_level_dbu` 18.3, `output_level_dbu` 12.3 and `loudness` -37.84.
 
@@ -212,7 +212,7 @@ Comparison status: no external comparison is reported in this document. Parity a
 
 This section documents the check made for `IrLevelPolicy::LegacyNamPlugin` when the cabinet IR's native rate differs from the host rate. It changes no code.
 
-Reference (v0.8.2 `NeuralAmpModeler.cpp`, lines 751-755): the cabinet output gain is `-18 dB + 20·log10(48000 / irRate)`. NAMCore's `Linear` resampling (`NeuralAmpModelerCore/NAM/linear.cpp`, `_resample_impulse_response`) multiplies the impulse response by `irRate / hostRate`. The net gain is therefore `10^(-18/20) · 48000 / hostRate`, a function of the host rate only.
+Reference (v0.8.2 `NeuralAmpModeler.cpp`, lines 751-755): the cabinet output gain is `-18 dB + 20·log10(48000 / irRate)`. NAMCore's `Linear` resampling (`NeuralAmpModelerCore/NAM/linear.cpp`, `_resample_impulse_response`) multiplies the impulse response by `irRate / effective_rate` (`effective_rate` being the target/host rate when resampled, or `irRate` when not resampled). The net gain is therefore `10^(-18/20) · 48000 / effective_rate`.
 
 NAM-Plug: `resolve_leveled_kernel` (`src/clap/extensions/ir_level_policy.rs`) resamples with the polyphase resampler, which has unit DC gain and no amplitude compensation, and then applies `LegacyNamPlugin` at `hostRate`. The net gain is `10^(-18/20) · 48000 / hostRate`, the same as the reference.
 
@@ -220,8 +220,8 @@ Evidence: unit test `legacy_gain_resolves_at_host_rate_and_matches_reference_net
 
 Open items, recorded as `REVIEW_REQUIRED` and not changed:
 
-- R1. Engine `CabSimLoadedIr::load_from_memory` (`NeuralAmpModeler-rs/src/dsp/cabsim/loader.rs`, lines 218-230) resamples with `resample_ir_aligned`, which scales by `irRate / target`, and then applies the policy at the target rate. With `LegacyNamPlugin` and a target different from the native rate, the net gain is `irRate / target` times the reference (for example +6.02 dB for 96 kHz to 48 kHz and -0.74 dB for 44.1 kHz to 48 kHz). NAM-Plug does not call this path. NAM-Audio-Pipe calls it with target 0, which does not resample.
-- R2. NAM-Audio-Pipe initial cabinet load (`NAM-Audio-Pipe/src/standalone/setup.rs`, lines 399-416) applies the policy at the source rate and sets `sample_rate: source_rate`. The rebuild path (`src/standalone/pw_host/handlers/cabsim.rs`, lines 228-247) matches NAM-Plug. Whether the initial kernel can reach audio with a host rate different from its source rate has not been verified.
+- R1. Aligned: engine `CabSimLoadedIr::load_from_memory` (`NeuralAmpModeler-rs/src/dsp/cabsim/loader.rs`, lines 218-230) resamples with `resample_ir_aligned`, which preserves the `irRate / target` scaling when resampling, and applies the policy at `effective_rate`. Both paths therefore follow the `10^(-18/20) · 48000 / effective_rate` contract. NAM-Plug uses `resolve_leveled_kernel` (unit-DC polyphase resample + policy at `hostRate`, identical net gain). NAM-Audio-Pipe calls `load_from_memory` with target `0` (no resample) on initial load.
+- R2. Resolved: NAM-Audio-Pipe initial cabinet load (`NAM-Audio-Pipe/src/standalone/setup.rs`, lines 399-416) sets `sample_rate: source_rate`, and the RT callback (`src/standalone/pw_host/rt_callback/process.rs`, line 109) gates `active_cabsim` with `.filter(|pair| pair.sample_rate == current_host_rate)`, so a stale-rate initial kernel never processes audio. The rebuild path (`src/standalone/pw_host/handlers/cabsim.rs`, lines 228-247) resamples to unit DC gain and applies `LegacyNamPlugin` at `target_host_rate`, matching NAM-Plug. Verified by `cabsim_initial_rate_mismatch_is_gated_and_rebuilds_to_host_rate_gain` in `NAM-Audio-Pipe/src/standalone/pw_host/handlers_test.rs` for 44.1 kHz and 96 kHz IRs on a 48 kHz host.
 
 The current cabinet fixture `cabsim_ir_pgo.wav` is 16-bit PCM at 48 kHz, so P01 to P03 (48 kHz host) do not exercise the rate term. P04 (44.1 kHz host) does.
 

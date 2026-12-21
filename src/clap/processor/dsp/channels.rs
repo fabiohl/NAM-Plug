@@ -34,7 +34,12 @@ pub(super) fn extract_channels<'a>(
     process_mono: &mut bool,
     n_samples: usize,
 ) -> Result<Option<ChannelResult<'a>>, PluginError> {
-    let Some(channel_pairs) = port_pair.channels()?.into_f32() else {
+    let Ok(channels) = port_pair.channels() else {
+        return Err(PluginError::Message(
+            crate::clap::plugin::errors::processor::INVALID_AUDIO_BUFFER,
+        ));
+    };
+    let Some(channel_pairs) = channels.into_f32() else {
         return Ok(None);
     };
 

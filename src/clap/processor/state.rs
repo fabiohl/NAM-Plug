@@ -6,7 +6,7 @@
 use crate::clap::extensions::cabinet::CabSlotDsp;
 use crate::clap::plugin::{CommandConsumer, NamClapShared, SlimmableRebuild};
 use crate::clap::processor::dsp::dry_delay::DryDelayLine;
-use crate::clap::processor::dsp::orchestrator::ScheduledEvent;
+use crate::clap::processor::dsp::orchestrator::ScheduledEventBuf;
 use clack_plugin::host::HostAudioProcessorHandle;
 use neural_amp_modeler_rs::common::params::{ActivationPrecision, RtProcessingParams};
 use neural_amp_modeler_rs::common::spsc::{
@@ -264,7 +264,7 @@ pub struct NamClapProcessor<'a> {
     pub(crate) process_mono: bool,
     /// Pre-allocated event buffer for host CLAP parameter events.
     /// Cleared and refilled each process() cycle — zero alloc on RT thread.
-    pub(crate) scheduled_events: Vec<ScheduledEvent>,
+    pub(crate) scheduled_events: ScheduledEventBuf,
     /// Whether the current `scheduled_events` are non-decreasing in time
     /// (the host contract). Set during scheduling; when false the block
     /// carries an out-of-order anomaly and gain fusion is disabled so the

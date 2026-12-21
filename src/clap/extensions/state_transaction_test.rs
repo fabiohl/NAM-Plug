@@ -23,6 +23,9 @@ fn make_model_resources(mult_adj: f32) -> ModelResources {
         model_metadata: NamModelMetadata::default(),
         model_info: neural_amp_modeler_rs::common::diagnostics::ModelInfo::default(),
         model_hash: "deadbeef".to_string(),
+        model_data: None,
+        is_dual_mono: false,
+        is_coupled: false,
     }
 }
 
@@ -836,4 +839,114 @@ fn test_read_ir_file_bytes_rejects_oversize_asset() {
         result.is_err(),
         "an IR larger than MAX_FILE_HASH_SIZE must be rejected before decoding"
     );
+}
+
+#[test]
+fn test_state_transaction_preserves_model_data_and_builds_sri_payload_for_x2_x4() {
+    use crate::clap::extensions::state_transaction::validate::build_model_resources_from_bytes;
+    use neural_amp_modeler_rs::common::diagnostics::SystemSnapshot;
+    use neural_amp_modeler_rs::dsp::oversample::OversampleFactor;
+
+    let path = crate::clap::test_util::model_path("wavenet_a1_standard.nam");
+    assert!(path.exists(), "wavenet_a1_standard.nam fixture missing");
+    let (bytes, hash) = read_model_file_bytes(&path).expect("read fixture");
+    let sys = SystemSnapshot::capture();
+
+    let res = build_model_resources_from_bytes(&bytes, hash, &path, 48_000, 512, &sys)
+        .expect("build_model_resources_from_bytes");
+    assert!(
+        res.model_data.is_some(),
+        "ModelResources must preserve model_data so X2/X4 never degrades to NoModelData"
+    );
+
+    let mut params = ProcessingParams::default();
+    params.oversample = OversampleFactor::X2;
+    let mut validated = make_validated(params);
+    validated.model = Some(res);
+
+    let shared = crate::clap::plugin::make_test_shared();
+    let (publish, txn) = build_restore_package(
+        validated,
+        &ProcessingParams::default(),
+        48_000,
+        512,
+        &RestoreMode::Full,
+        &shared.cold,
+    )
+    .expect("build_restore_package X2");
+
+    let pub_model = publish.model.expect("publish.model must be present");
+    assert!(pub_model.model_data.is_some());
+    let sri_swap = txn
+        .model
+        .expect("txn.model must be present")
+        .sri_swap
+        .expect("txn.model must carry sri_swap");
+    assert_eq!(sri_swap.applied_factor, OversampleFactor::X2);
+    assert!(
+        sri_swap.banks.is_some(),
+        "X2 restore must attach a pre-built SriModelBank"
+    );
+
+    // Empty Full restore must carry SriSwapPayload::off().
+    let empty_validated = make_validated(ProcessingParams::default());
+    let (_empty_pub, empty_txn) = build_restore_package(
+        empty_validated,
+        &ProcessingParams::default(),
+        48_000,
+        512,
+        &RestoreMode::Full,
+        &shared.cold,
+    )
+    .expect("empty Full restore");
+    let empty_sri = empty_txn
+        .model
+        .expect("empty Full restore must carry clear payload")
+        .sri_swap
+        .expect("empty Full restore must carry sri_swap");
+    assert_eq!(empty_sri.applied_factor, OversampleFactor::Off);
+    assert!(empty_sri.banks.is_none());
+}
+
+#[test]
+fn test_state_transaction_restore_empty_full_clears_model_data_and_sri_flags() {
+    use crate::clap::test_util;
+    use std::sync::atomic::Ordering;
+
+    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+    let model_path = test_util::model_path("wavenet_a1_standard.nam");
+    let mut params = test_util::make_default_params(Some(model_path));
+    params.oversample = neural_amp_modeler_rs::dsp::oversample::OversampleFactor::X2;
+    test_util::load_plugin_state(&mut instance, &params);
+    instance.call_on_main_thread_callback();
+
+    let shared_ptr = test_util::extract_shared(&mut instance);
+    // SAFETY: `shared_ptr` points into the live `instance` owned by this test; access goes through atomics/interior mutability with no conflicting `&mut`.
+    let shared = unsafe { &*shared_ptr };
+    assert!(
+        shared
+            .cold
+            .model_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some(),
+        "pre-activate restore with model must retain model_data"
+    );
+
+    // Empty Full restore clears model_data, model_is_dual_mono, and model_is_coupled.
+    let empty = test_util::make_default_params(None);
+    test_util::load_plugin_state(&mut instance, &empty);
+    instance.call_on_main_thread_callback();
+
+    assert!(
+        shared
+            .cold
+            .model_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none(),
+        "empty Full restore must clear model_data"
+    );
+    assert!(!shared.cold.model_is_dual_mono.load(Ordering::Relaxed));
+    assert!(!shared.cold.model_is_coupled.load(Ordering::Relaxed));
 }

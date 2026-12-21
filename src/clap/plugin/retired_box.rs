@@ -32,8 +32,6 @@ pub(crate) struct RetiredBoxOverflow {
     cmd_cursor: AtomicUsize,
     slims: Box<[AtomicPtr<SlimmableRebuild>; 32]>,
     slim_cursor: AtomicUsize,
-    /// Monotonic count of undrained pointers overwritten in the overflow slots.
-    overwritten_total: AtomicUsize,
     /// Monotonic count of boxes discarded or rejected when overflow is full.
     discarded_total: AtomicUsize,
 }
@@ -74,7 +72,6 @@ impl RetiredBoxOverflow {
             cmd_cursor: AtomicUsize::new(0),
             slims: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
             slim_cursor: AtomicUsize::new(0),
-            overwritten_total: AtomicUsize::new(0),
             discarded_total: AtomicUsize::new(0),
         }
     }
@@ -126,12 +123,6 @@ impl RetiredBoxOverflow {
         if let Err(rejected) = self.try_push(item) {
             std::mem::forget(rejected);
         }
-    }
-
-    /// Returns total undrained pointers overwritten in the overflow table.
-    #[inline]
-    pub(crate) fn overwritten_total(&self) -> usize {
-        self.overwritten_total.load(Ordering::Relaxed)
     }
 
     /// Returns total retired boxes discarded or rejected when full.
@@ -227,7 +218,10 @@ impl RetiredBoxSink<'_> {
             Err(rtrb::PushError::Full(item)) => {
                 for slot in self.parking_lot.iter_mut() {
                     if slot.is_none() {
-                        *slot = Some(item);
+                        // Old value is guaranteed `None`; avoid emitting `RetiredBox`
+                        // drop glue (`__rust_dealloc`) in the compiled RT path.
+                        let prev = slot.replace(item);
+                        std::mem::forget(prev);
                         self.parking_lot_dirty.store(true, Ordering::Release);
                         return;
                     }
@@ -252,7 +246,10 @@ pub(crate) fn drain_box_parking_lot(
     for slot in parking_lot.iter_mut() {
         let Some(item) = slot.take() else { continue };
         if let Err(rtrb::PushError::Full(returned)) = tx.push(item) {
-            *slot = Some(returned);
+            // `slot` was just emptied by `slot.take()`; avoid emitting
+            // `RetiredBox` drop glue (`__rust_dealloc`) in the compiled RT path.
+            let prev = slot.replace(returned);
+            std::mem::forget(prev);
             any_remaining = true;
             break;
         }
@@ -300,13 +297,13 @@ mod tests {
                 model_r: None,
                 generation: i as u64,
                 model: None,
+                sri_l: None,
+                sri_r: None,
             })));
         }
 
-        assert_eq!(overflow.overwritten_total(), 0);
         assert_eq!(overflow.drain(), 256 + 32);
         assert_eq!(overflow.drain(), 0);
-        assert_eq!(overflow.overwritten_total(), 0);
     }
 
     #[test]
@@ -323,7 +320,6 @@ mod tests {
             }
         }
         assert_eq!(rejected_cmds, cmd_pushes - 256);
-        assert_eq!(overflow.overwritten_total(), 0);
         assert_eq!(overflow.discarded_total(), rejected_cmds);
 
         let slim_pushes = 37usize;
@@ -335,6 +331,8 @@ mod tests {
                     model_r: None,
                     generation: i as u64,
                     model: None,
+                    sri_l: None,
+                    sri_r: None,
                 })))
             {
                 rejected_slims += 1;
@@ -344,11 +342,9 @@ mod tests {
 
         let expected_rejected = (cmd_pushes - 256) + (slim_pushes - 32);
         assert_eq!(rejected_slims, slim_pushes - 32);
-        assert_eq!(overflow.overwritten_total(), 0);
         assert_eq!(overflow.discarded_total(), expected_rejected);
         assert_eq!(overflow.drain(), 256 + 32);
         assert_eq!(overflow.drain(), 0);
-        assert_eq!(overflow.overwritten_total(), 0);
         assert_eq!(overflow.discarded_total(), expected_rejected);
     }
 
@@ -370,9 +366,7 @@ mod tests {
             }
         }
 
-        let overwritten = overflow.overwritten_total();
         let discarded = overflow.discarded_total();
-        assert_eq!(overwritten, 0);
         assert_eq!(rejected_count, 10);
         assert_eq!(discarded, 10);
         assert_eq!(drops.load(Ordering::Relaxed), 10);

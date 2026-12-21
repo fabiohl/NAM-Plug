@@ -11,7 +11,7 @@ use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::params::bypass_bool_to_u32;
 use crate::clap::extensions::state_transaction::commit::store_conditioning_atomics;
 use crate::clap::plugin::retired_box::{RetiredBox, RetiredBoxSink};
-use crate::clap::plugin::shared::{LoadModelPayload, RestoreTxn};
+use crate::clap::plugin::shared::{LoadModelPayload, RestoreTxn, SriSwapPayload};
 use crate::clap::plugin::{ClapParamPayload, NamClapShared, StructuralKind};
 use crate::clap::processor::dsp::dry_delay::DryDelayLine;
 use crate::clap::processor::dsp::musical_gate::GateStage;
@@ -185,6 +185,7 @@ impl ClapCommandSwapHandler<'_, '_> {
                 output_mult_adj,
                 cal_meta,
                 prewarm_cost_ns,
+                sri_swap,
             } => self.cold_load_model(
                 LoadModelPayload {
                     generation,
@@ -197,6 +198,7 @@ impl ClapCommandSwapHandler<'_, '_> {
                     output_mult_adj,
                     cal_meta,
                     prewarm_cost_ns,
+                    sri_swap,
                 },
                 gc,
             ),
@@ -239,6 +241,7 @@ impl ClapCommandSwapHandler<'_, '_> {
                 model_r,
                 new_resampler,
                 new_stream,
+                sri_swap,
                 ..
             } => {
                 if let Some(old_l) = model_l {
@@ -246,6 +249,15 @@ impl ClapCommandSwapHandler<'_, '_> {
                 }
                 if let Some(old_r) = model_r {
                     gc.retire(GcItem::Model(old_r));
+                }
+                if let Some(SriSwapPayload {
+                    banks: Some(banks), ..
+                }) = sri_swap
+                {
+                    gc.retire(GcItem::SriModelBank(banks.l));
+                    if let Some(r) = banks.r {
+                        gc.retire(GcItem::SriModelBank(r));
+                    }
                 }
                 gc.retire(GcItem::Resampler(new_resampler));
                 gc.retire(GcItem::Streaming(new_stream));
@@ -288,6 +300,7 @@ impl ClapCommandSwapHandler<'_, '_> {
             output_mult_adj,
             cal_meta,
             prewarm_cost_ns,
+            sri_swap,
         } = payload;
         *self.model_generation = generation;
         if let Some(old_l) = std::mem::replace(self.model_l, model_l) {
@@ -320,6 +333,32 @@ impl ClapCommandSwapHandler<'_, '_> {
             .cold
             .current_stream_latency
             .store(self.stream.latency_samples(), Ordering::Relaxed);
+
+        if let Some(swap) = sri_swap {
+            match swap.banks {
+                Some(banks) => {
+                    if let Some(old) = self.sri_l.replace(banks.l) {
+                        gc.retire(GcItem::SriModelBank(old));
+                    }
+                    if let Some(old) = std::mem::replace(self.sri_r, banks.r) {
+                        gc.retire(GcItem::SriModelBank(old));
+                    }
+                }
+                None => {
+                    if let Some(old) = self.sri_l.take() {
+                        gc.retire(GcItem::SriModelBank(old));
+                    }
+                    if let Some(old) = self.sri_r.take() {
+                        gc.retire(GcItem::SriModelBank(old));
+                    }
+                }
+            }
+            *self.applied_os_factor = swap.applied_factor;
+            self.shared
+                .cold
+                .applied_oversample_factor
+                .store(swap.applied_factor.to_f32() as u32, Ordering::Relaxed);
+        }
 
         *self.model_cal_meta = cal_meta;
         let has_meta = cal_meta.input_level_dbu.is_some()
@@ -361,11 +400,17 @@ impl ClapCommandSwapHandler<'_, '_> {
         // which replaces the legacy half-band contribution when present.
         let os_native_latency: u32 = match self.sri_l.as_deref() {
             Some(bank) => bank.effective_latency_samples() as u32,
+            None if *self.applied_os_factor == OversampleFactor::Off => 0,
             None => self.os_l.latency_samples() as u32,
         };
         let host_rate = self.shared.cold.sample_rate.load(Ordering::Relaxed);
         let model_rate = self.shared.cold.model_sample_rate.load(Ordering::Relaxed);
-        effective_latency += convert_os_latency_to_host(os_native_latency, host_rate, model_rate);
+        let os_host_latency = convert_os_latency_to_host(os_native_latency, host_rate, model_rate);
+        effective_latency += os_host_latency;
+        self.shared
+            .cold
+            .current_os_latency
+            .store(os_host_latency, Ordering::Relaxed);
         let cab_latency = self
             .cab_slot
             .as_ref()
@@ -477,6 +522,10 @@ impl ClapCommandSwapHandler<'_, '_> {
         gc: &mut GcSink<'_>,
     ) {
         *self.applied_os_factor = os_l.factor();
+        self.shared
+            .cold
+            .applied_oversample_factor
+            .store(os_l.factor().to_f32() as u32, Ordering::Relaxed);
         let old_l = std::mem::replace(self.os_l, os_l);
         let old_r = std::mem::replace(self.os_r, os_r);
         gc.retire(GcItem::Oversample(old_l));

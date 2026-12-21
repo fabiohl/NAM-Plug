@@ -1116,11 +1116,10 @@ fn t08_5_oversample_requires_named_param_and_restart_lifecycle() {
     use nam_plug::clap::extensions::params::{PARAM_ACTIVATION, PARAM_OVERSAMPLE};
 
     let (_entry, _host, mut instance) = test_util::make_test_plugin();
-    let amp = write_text_asset(
-        "os_amp_1x1",
-        "nam",
-        &linear_cab_json(1.0, 48_000, Some("Amp"), false),
-    );
+    // A non-linear model is required so the polyphase bank applies real 2x/4x
+    // oversampling instead of the `Linear` intelligent bypass (0 spl).
+    let amp = test_util::model_path("wavenet_a1_standard.nam");
+    assert!(amp.exists(), "wavenet_a1_standard.nam fixture missing");
     let state_off = make_v2_state(
         Some(&amp),
         None,
@@ -1244,6 +1243,4 @@ fn t08_5_oversample_requires_named_param_and_restart_lifecycle() {
         );
         instance.deactivate(proc.stop_processing());
     }
-
-    let _ = std::fs::remove_file(amp);
 }

@@ -4,9 +4,10 @@
 //! CLAP Plugin Integration Test Harness Entrypoint (`NAM-Plug`).
 //!
 //! This module serves as the primary entrypoint for `NAM-Plug` integration tests.
-//! When the `heap-audit` feature is enabled, it registers [`CountingAllocator`] as
-//! the global allocator to verify zero heap allocations on the audio thread during
-//! `process()` execution.
+//! When `heap-audit` is disabled, this harness registers the local
+//! `CountingAllocator` as the global allocator. When `heap-audit` is enabled,
+//! the engine provides the active global allocator for zero-allocation audio
+//! thread verification during `process()` execution.
 //!
 //! # Submodules
 //! - [`artifact_validator`]: Dynamic `.so` binary discovery and SHA256 hashing.
@@ -21,11 +22,11 @@
 
 mod common;
 
+#[cfg(not(feature = "heap-audit"))]
 use common::alloc_audit::CountingAllocator;
 
-#[cfg_attr(not(feature = "heap-audit"), global_allocator)]
-// Allocator audit static; unused warning suppressed when heap-audit feature is active.
-#[allow(dead_code, clippy::allow_attributes)]
+#[cfg(not(feature = "heap-audit"))]
+#[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
 #[path = "clap/artifact_validator.rs"]

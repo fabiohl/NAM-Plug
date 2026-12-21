@@ -9,29 +9,28 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . utils/_lib.sh
 
-case "${1:-}" in "") ;; -h|--help) echo "Uso: utils/mod-update.sh"; exit 0 ;; *) usage_fail "mod-update.sh aceita apenas -h/--help" ;; esac
+case "${1:-}" in "") ;; -h|--help) help_exit "Uso: utils/mod-update.sh" ;; *) usage_fail "mod-update.sh aceita apenas -h/--help" ;; esac
 lib_init
 trap 'trap_fail $?' ERR
 
 # 1. Update Rust Toolchain
-PHASE_NAME=rustup; phase rustup
 if command -v rustup &>/dev/null; then
-    rustup update || FAILS+=(rustup)
+    run_step rustup rustup update || true
 else
     warn "rustup not found. Skipping toolchain update."; gap "rustup-missing"
 fi
 
 # 2. Upgrade dependencies in Cargo.toml
-PHASE_NAME=cargo-upgrade; phase cargo-upgrade
 if command -v cargo-upgrade >/dev/null 2>&1; then
-    cargo upgrade --verbose || FAILS+=(cargo-upgrade)
+    run_step cargo-upgrade cargo upgrade --verbose || true
 else
     warn "cargo-edit (cargo upgrade) not found. Install with: cargo install cargo-edit"; gap "cargo-upgrade-missing"
 fi
 
 # 3. Update Cargo.lock
-PHASE_NAME=cargo-update; phase cargo-update
-cargo update --verbose || FAILS+=(cargo-update)
+run_step cargo-update cargo update --verbose || true
 
-ok "supply chain update complete"
+if [ ${#FAILS[@]} -eq 0 ]; then
+    ok "supply chain update complete"
+fi
 finish || exit 1

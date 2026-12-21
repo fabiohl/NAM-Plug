@@ -320,17 +320,6 @@ impl<'a> NamClapMainThread<'a> {
             }
         }
 
-        let box_overwritten = self.shared.cold.box_overflow.overwritten_total();
-        let last_box_overwritten = self.last_seen_box_overwritten.get();
-        if box_overwritten > last_box_overwritten {
-            self.last_seen_box_overwritten.set(box_overwritten);
-            let delta = box_overwritten - last_box_overwritten;
-            let msg_str = format!(
-                "NAM-Plug: RetiredBoxOverflow overwrote {delta} undrained box shell(s) (total={box_overwritten})."
-            );
-            self.emit_alert_log(LogSeverity::Error, &msg_str);
-        }
-
         let box_discarded = self.shared.cold.box_overflow.discarded_total();
         let last_box_discarded = self.last_seen_box_discarded.get();
         if box_discarded > last_box_discarded {

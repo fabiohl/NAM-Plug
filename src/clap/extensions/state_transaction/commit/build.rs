@@ -66,6 +66,9 @@ pub(crate) fn build_restore_package(
             }
         }),
         model_rate: r.model_rate,
+        model_data: r.model_data.clone(),
+        is_dual_mono: r.is_dual_mono,
+        is_coupled: r.is_coupled,
     });
 
     let model_component = match model {
@@ -83,7 +86,18 @@ pub(crate) fn build_restore_package(
                 model_metadata: _,
                 model_info: _,
                 model_hash: _,
+                model_data,
+                is_dual_mono,
+                is_coupled,
             } = resources;
+            let sri_swap = crate::clap::processor::activate::sri::build_sri_swap_payload(
+                model_data.as_deref(),
+                effective_params.oversample,
+                neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF,
+                is_dual_mono,
+                is_coupled,
+                model_l.is_some(),
+            );
             // Off-RT cost calibration for the restored model.
             // Cap the block at the negotiated quantum so it never exceeds the
             // model's `max_buffer_size` (composed models truncate the block).
@@ -112,6 +126,7 @@ pub(crate) fn build_restore_package(
                 output_mult_adj,
                 cal_meta,
                 prewarm_cost_ns,
+                sri_swap: Some(sri_swap),
             })
         }
         None => match mode {
@@ -147,6 +162,7 @@ pub(crate) fn build_restore_package(
                     output_mult_adj: 1.0,
                     cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
                     prewarm_cost_ns: None,
+                    sri_swap: Some(crate::clap::plugin::shared::SriSwapPayload::off()),
                 })
             }
             RestoreMode::ForPreset => None,

@@ -552,6 +552,8 @@ mod tests {
                 generation: 0,
                 model: Some(make_linear_model()),
                 model_r: None,
+                sri_l: None,
+                sri_r: None,
             }))
             .expect("slimmable push");
         }

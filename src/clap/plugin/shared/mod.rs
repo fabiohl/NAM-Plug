@@ -16,7 +16,7 @@ pub use payloads::{
     ClapParamPayload, LoadModelPayload, MAX_PENDING_MODEL_REQUESTS, ModelRequestOrigin,
     NamModelMetadata, PendingModel, PendingModelRequest, PendingRestore, PresetLocationOrigin,
     RecoveredCommands, RestoreModelPublish, RestorePublish, RestoreTxn, SlimmableRebuild,
-    StagedRestore, StructuralKind,
+    SriSwapPayload, StagedRestore, StructuralKind,
 };
 pub(crate) use payloads::{PendingRestartOs, StagedSwap, preinject_rt_status};
 pub use state_blocks::{
@@ -174,16 +174,10 @@ impl neural_amp_modeler_rs::common::diagnostics::HasRuntimeSnapshot for GuiShare
     }
 
     fn extra_telemetry(&self) -> Vec<(&'static str, u64)> {
-        vec![
-            (
-                "retired_box_overwritten",
-                self.cold.box_overflow.overwritten_total() as u64,
-            ),
-            (
-                "retired_box_discarded",
-                self.cold.box_overflow.discarded_total() as u64,
-            ),
-        ]
+        vec![(
+            "retired_box_discarded",
+            self.cold.box_overflow.discarded_total() as u64,
+        )]
     }
 }
 

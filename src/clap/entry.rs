@@ -29,6 +29,8 @@ impl Entry for NamEntry {
             return Err(EntryLoadError);
         }
 
+        crate::clap::gui::worker::entry_loaded();
+
         Ok(Self {
             plugin_factory: PluginFactoryWrapper::new(NamPluginFactory {
                 descriptor: nam_descriptor(),
@@ -40,6 +42,12 @@ impl Entry for NamEntry {
     fn declare_factories<'a>(&'a self, builder: &mut EntryFactories<'a>) {
         builder.register_factory(&self.plugin_factory);
         builder.register_factory(&self.preset_discovery_factory);
+    }
+}
+
+impl Drop for NamEntry {
+    fn drop(&mut self) {
+        crate::clap::gui::worker::entry_unloaded();
     }
 }
 

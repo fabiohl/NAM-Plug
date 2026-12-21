@@ -13,7 +13,7 @@
 //!   It validates the harness, not the product.
 //! - `external_reference_parity` compares every cell with operator-provided renders in
 //!   `NAM_REFERENCE_RENDER_DIR`. Missing renders, P05 and any failed measurement keep it red.
-//! - `external_cell_p01` .. `external_cell_p04` run one cell. Their scope is `partial`: they
+//! - `external_cell_p01` .. `external_cell_p05` run one cell. Their scope is `partial`: they
 //!   never report the matrix as complete, and the omitted cells are listed as GAP.
 
 use clack_host::events::event_types::ParamValueEvent;
@@ -35,6 +35,7 @@ use clack_extensions::state::PluginState;
 
 const WAVENET: &str = "wavenet_a1_standard.nam";
 const LSTM: &str = "lstm.nam";
+const CONVNET: &str = "convnet_test.nam";
 const IR: &str = "cabsim_ir_pgo.wav";
 const GATE_THRESHOLD_DB: f32 = -70.0;
 const CALIBRATION_LEVEL_DBU: f32 = 12.0;
@@ -51,7 +52,7 @@ struct Cell {
     calibrate: bool,
 }
 
-const CELLS: [Cell; 4] = [
+const CELLS: [Cell; 5] = [
     Cell {
         id: "P01",
         sample_rate: 48_000,
@@ -84,12 +85,17 @@ const CELLS: [Cell; 4] = [
         gate_active: false,
         calibrate: false,
     },
+    Cell {
+        id: "P05",
+        sample_rate: 96_000,
+        block: 64,
+        model: CONVNET,
+        gate_active: false,
+        calibrate: false,
+    },
 ];
 
-const UNRUNNABLE_CELLS: [(&str, &str); 1] = [(
-    "P05",
-    "GAP: no ConvNet model in tests/fixtures/models (96 kHz, block 64)",
-)];
+const UNRUNNABLE_CELLS: [(&str, &str); 0] = [];
 
 fn target_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("reference-parity")
@@ -507,4 +513,10 @@ fn external_cell_p03() {
 #[ignore] // operator renders for P04 only; partial scope
 fn external_cell_p04() {
     external_run(&CELLS[3..4], Scope::Partial);
+}
+
+#[test]
+#[ignore] // operator renders for P05 only; partial scope
+fn external_cell_p05() {
+    external_run(&CELLS[4..5], Scope::Partial);
 }

@@ -276,19 +276,51 @@ impl<'a> NamClapMainThread<'a> {
                 &mut model_r,
             );
 
-            // Strict Restart Policy: a model swap only changes the physical
-            // latency when the streaming adapter's latency changes (i.e. the
-            // model rate differs). The audio thread publishes the latency
-            // contribution of the *installed* stream in
-            // `current_stream_latency`, so comparing it against the new
-            // stream's latency is the authoritative same-latency check.
+            // Strict Restart Policy: a model swap changes the effective amp
+            // latency whenever the streaming adapter's latency *or* the
+            // effective oversampling latency changes (e.g. WaveNet <-> Linear
+            // or Mono <-> Coupled while 2x/4x is selected). Compare the total
+            // effective amp latency against the installed contributions
+            // published by the audio thread.
+            let pending_os = crate::clap::plugin::shared::PendingRestartOs::load(
+                &self.shared.cold.pending_restart_os_factor,
+                Ordering::Relaxed,
+            );
+            let requested_os = match pending_os {
+                crate::clap::plugin::shared::PendingRestartOs::Pending(f) => f,
+                crate::clap::plugin::shared::PendingRestartOs::None => {
+                    neural_amp_modeler_rs::dsp::oversample::OversampleFactor::from_f32(
+                        self.shared
+                            .ui_to_rt
+                            .param_oversample
+                            .load(Ordering::Relaxed) as f32,
+                    )
+                }
+            };
+            let sri_swap = crate::clap::processor::activate::sri::build_sri_swap_payload(
+                model_data.as_deref(),
+                requested_os,
+                neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF,
+                is_dual_mono,
+                is_coupled,
+                model_l.is_some(),
+            );
+            let new_os_latency = neural_amp_modeler_rs::dsp::oversample::convert_os_latency_to_host(
+                sri_swap.native_latency_samples(),
+                current_host_rate,
+                model_rate,
+            );
             let current_stream_latency = self
                 .shared
                 .cold
                 .current_stream_latency
                 .load(Ordering::Relaxed);
+            let current_os_latency = self.shared.cold.current_os_latency.load(Ordering::Relaxed);
+            let current_effective_amp_latency =
+                current_stream_latency.saturating_add(current_os_latency);
             let new_stream_latency = new_stream.latency_samples();
-            if new_stream_latency == current_stream_latency {
+            let new_effective_amp_latency = new_stream_latency.saturating_add(new_os_latency);
+            if new_effective_amp_latency == current_effective_amp_latency {
                 // Same exact latency ⇒ continuous hot swap: deliver through
                 // the SPSC and supersede any previously staged model (latest
                 // user intent already landed).
@@ -315,6 +347,7 @@ impl<'a> NamClapMainThread<'a> {
                             output_mult_adj,
                             cal_meta,
                             prewarm_cost_ns,
+                            sri_swap: Some(sri_swap),
                         });
                 match push_result {
                     Ok(_seq) => {
@@ -349,8 +382,10 @@ impl<'a> NamClapMainThread<'a> {
                             output_mult_adj,
                             cal_meta,
                             prewarm_cost_ns: _,
+                            sri_swap,
                         } = payload
                         {
+                            drop(sri_swap); // rebuilt by flush_pending_model()
                             drop(new_resampler); // rebuilt by flush_pending_model()
                             drop(new_stream); // rebuilt by flush_pending_model()
                             *lock_cold(&self.shared.cold.pending_model, "pending_model") =
@@ -400,6 +435,7 @@ impl<'a> NamClapMainThread<'a> {
                         output_mult_adj,
                         cal_meta,
                         prewarm_cost_ns,
+                        sri_swap: Some(sri_swap),
                     });
                 }
                 self.host.request_restart();

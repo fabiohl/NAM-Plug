@@ -353,7 +353,7 @@ impl<'a> CommandProducer<'a> {
             | ClapParamPayload::CabBypass(_) => (0, 0),
             #[cfg(test)]
             ClapParamPayload::TestDrop(_) => (0, 0),
-            ClapParamPayload::LoadModel { .. } => (4, 4),
+            ClapParamPayload::LoadModel { .. } => (6, 6),
             ClapParamPayload::LoadCabIr { pair: None } => {
                 if self.last_cab_clear_seq.is_some() {
                     (0, 0)
@@ -365,7 +365,7 @@ impl<'a> CommandProducer<'a> {
             | ClapParamPayload::RebuildCabNam { .. } => (3, 3),
             ClapParamPayload::SetOversample { .. } => (2, 2),
             ClapParamPayload::RestoreTxn(txn) => {
-                let cost = (if txn.model.is_some() { 4 } else { 0 })
+                let cost = (if txn.model.is_some() { 6 } else { 0 })
                     + (if txn.ir.is_some() { 3 } else { 0 });
                 (cost, cost)
             }

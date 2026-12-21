@@ -4,7 +4,10 @@
 use super::*;
 
 impl<'a> NamClapProcessor<'a> {
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal hot-path helper avoids bundling short-lived mutable block borrows"
+    )]
     pub(super) fn process_wet_sub_blocks(
         &mut self,
         slice_base: usize,

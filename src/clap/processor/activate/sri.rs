@@ -8,12 +8,12 @@
 //!
 //! # Scope (D1)
 //!
-//! `SriModelBank` is a mono-only construct: it holds `M` independent mono
-//! model instances (one per polyphase class). The initial delivery therefore
-//! covers mono `(1,1)` models and True Dual-Mono (`1×1 + 1×1`) pairs. Coupled
-//! topologies — `(1,2)`, `(2,1)` and `(2,2)` — fall back to `Off` (bypass of
-//! the oversampling without rate-shift), with an explicit warning and
-//! telemetry, until a dedicated phase adds multi-channel support.
+//! `SriModelBank` holds `M` independent native model instances (one per
+//! polyphase class). It covers mono `(1,1)` models, True Dual-Mono
+//! (`1×1 + 1×1`) pairs, and coupled mono-to-stereo `(1,2)` models (with two
+//! independent half-band decimators inside the bank). Multi-input coupled
+//! topologies — `(2,1)` and `(2,2)` — fall back to `Off` (bypass of the
+//! oversampling without rate-shift), with an explicit warning and telemetry.
 //!
 //! The fallback is *fail-safe*: the plugin keeps running, but the applied
 //! oversampling factor is the one the bank actually applied, so the UI never
@@ -44,9 +44,9 @@ pub(crate) struct SriBankBuild {
 pub(crate) enum SriBuildSkip {
     /// The requested factor is `Off` — the Zero-Touch path.
     FactorOff,
-    /// The model is a coupled topology (`(1,2)`, `(2,1)`, `(2,2)`) and the
-    /// mono-only bank cannot represent it (D1). The applied factor degrades to
-    /// `Off` (bypass without rate-shift).
+    /// The model is a multi-input coupled topology (`(2,1)`, `(2,2)`) that the
+    /// bank cannot represent. The applied factor degrades to `Off` (bypass
+    /// without rate-shift).
     CoupledTopology,
     /// The model is `Linear`: oversampling a linear system is an identity
     /// operation, so the bank degenerates to `Off` inside the engine
@@ -65,7 +65,9 @@ impl SriBuildSkip {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             SriBuildSkip::FactorOff => "oversampling factor is Off",
-            SriBuildSkip::CoupledTopology => "model has a coupled (non-mono) topology",
+            SriBuildSkip::CoupledTopology => {
+                "model has an unsupported multi-input coupled topology"
+            }
             SriBuildSkip::LinearBypass => "model is Linear (oversampling is an identity)",
             SriBuildSkip::NoModelData => "no retained model data",
             SriBuildSkip::OutOfMemory => "allocation failed",
@@ -97,9 +99,9 @@ pub(crate) type SriBuildOutcome = Result<SriBankBuild, SriBuildSkip>;
 
 /// Builds the polyphase banks for `factor` from the retained model data.
 ///
-/// `model_data` is the parsed root data kept alive by the main thread
-/// (Tarefa 3.1). When it is absent, or when the factor is `Off`, no bank is
-/// built (Zero-Touch) and the caller keeps the legacy half-band path.
+/// `model_data` is the parsed root data kept alive by the main thread. When it
+/// is absent, or when the factor is `Off`, no bank is built (Zero-Touch) and
+/// the caller keeps the legacy half-band path.
 ///
 /// `is_dual_mono` selects whether a right-channel bank is built. It must only
 /// be `true` for a True Dual-Mono pair (two independent mono models).
@@ -124,10 +126,10 @@ pub(crate) fn build_sri_banks(
 
     let bank_l = SriModelBank::from_config(data, factor, max_block)
         .map_err(|_| SriBuildSkip::OutOfMemory)?;
-    // The bank only accepts mono models (D1). A coupled topology cannot be
-    // split into lockstep polyphase classes, so it falls back to `Off`
-    // (bypass without rate-shift) instead of the legacy half-band path.
-    if !bank_l.is_mono_model() {
+    // The bank supports mono `(1, 1)` and coupled mono-to-stereo `(1, 2)`
+    // models. Topologies with multiple inputs (`(2, 1)`, `(2, 2)`) mix channels
+    // before the model runs and fall back to `Off` (bypass without rate-shift).
+    if !bank_l.is_sri_supported() {
         return Err(SriBuildSkip::CoupledTopology);
     }
     // A `Linear` model degenerates to `Off` inside the bank itself (the
@@ -140,7 +142,7 @@ pub(crate) fn build_sri_banks(
         return Err(SriBuildSkip::LinearBypass);
     }
 
-    let bank_r = if is_dual_mono {
+    let bank_r = if is_dual_mono && !bank_l.is_coupled_1x2() {
         Some(
             SriModelBank::from_config(data, factor, max_block)
                 .map_err(|_| SriBuildSkip::OutOfMemory)?,
@@ -243,5 +245,65 @@ pub(crate) fn resolve_effective_factor(
                 }
             }
         }
+    }
+}
+
+/// Builds the [`SriSwapPayload`] bundled with a model load, clear, or restore.
+///
+/// Mirrors [`resolve_effective_factor`] so hot-swaps, restarts, and state
+/// restores agree on the effective oversampling factor and latency:
+///
+/// * No model (`has_model == false`) or `OversampleFactor::Off` — Zero-Touch:
+///   returns `banks: None, applied_factor: Off` (`0 spl`).
+/// * Multi-input coupled topology (`(2,1)`/`(2,2)` with `is_coupled == true`
+///   and unsupported by `SriModelBank`), `Linear` model, or OOM — degrades to
+///   `banks: None, applied_factor: Off` (`0 spl`).
+/// * Coupled mono-to-stereo `(1,2)` model with retained `model_data` — builds a
+///   single polyphase bank (`r: None`) with `applied_factor: requested`.
+/// * Missing retained `model_data` with a valid non-coupled model — preserves
+///   `applied_factor: requested` with `banks: None` so the legacy half-band
+///   engines carry the oversampling.
+/// * Valid mono or True Dual-Mono model with `requested != Off` — builds the
+///   polyphase bank pair off-RT and returns `banks: Some(build), applied_factor: requested`.
+pub(crate) fn build_sri_swap_payload(
+    model_data: Option<&NamModelData>,
+    requested: OversampleFactor,
+    max_block: usize,
+    is_dual_mono: bool,
+    is_coupled: bool,
+    has_model: bool,
+) -> crate::clap::plugin::shared::SriSwapPayload {
+    use crate::clap::plugin::shared::SriSwapPayload;
+
+    if !has_model || requested == OversampleFactor::Off {
+        return SriSwapPayload::off();
+    }
+    if is_coupled && model_data.is_none() {
+        log::warn!(
+            "NAM-Plug: oversampling factor {} requested but the model has a coupled \
+             topology with no retained data; degrading to Off",
+            requested.to_f32()
+        );
+        return SriSwapPayload::off();
+    }
+    if is_linear_model(model_data) {
+        log::warn!(
+            "NAM-Plug: oversampling factor {} requested but the model is Linear \
+             (oversampling is an identity); degrading to Off (0 spl)",
+            requested.to_f32()
+        );
+        return SriSwapPayload::off();
+    }
+    let resolution = resolve_effective_factor(model_data, requested, max_block, is_dual_mono);
+    if let Some(skip) = resolution.degraded {
+        log::warn!(
+            "NAM-Plug: SRI oversampling bank skipped ({}); the applied factor degrades to Off \
+             (zero rate-shift, 0 spl of oversampling latency)",
+            skip.reason()
+        );
+    }
+    SriSwapPayload {
+        banks: resolution.build,
+        applied_factor: resolution.factor,
     }
 }

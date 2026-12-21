@@ -45,6 +45,9 @@ pub(super) fn local_commit(
             model_metadata,
             model_info,
             model_hash: _,
+            model_data,
+            is_dual_mono,
+            is_coupled,
         } = resources;
 
         // Store full WaveNet weights for slimmable rebuild.
@@ -90,6 +93,17 @@ pub(super) fn local_commit(
             .cold
             .model_sample_rate
             .store(model_rate, Ordering::Relaxed);
+        main_thread
+            .shared
+            .cold
+            .model_is_dual_mono
+            .store(is_dual_mono, Ordering::Relaxed);
+        main_thread
+            .shared
+            .cold
+            .model_is_coupled
+            .store(is_coupled, Ordering::Relaxed);
+        *lock_cold(&main_thread.shared.cold.model_data, "model_data") = model_data;
 
         if let Some(ref basename) = model_basename {
             *lock_cold(&main_thread.shared.cold.ui_model_name, "ui_model_name") = basename.clone();
@@ -129,6 +143,17 @@ pub(super) fn local_commit(
             .cold
             .model_sample_rate
             .store(48000, Ordering::Relaxed);
+        main_thread
+            .shared
+            .cold
+            .model_is_dual_mono
+            .store(false, Ordering::Relaxed);
+        main_thread
+            .shared
+            .cold
+            .model_is_coupled
+            .store(false, Ordering::Relaxed);
+        *lock_cold(&main_thread.shared.cold.model_data, "model_data") = None;
     }
 
     // ── Commit IR (local) ──

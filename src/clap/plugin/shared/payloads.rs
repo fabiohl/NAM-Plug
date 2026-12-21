@@ -88,6 +88,46 @@ impl PendingRestartOs {
     }
 }
 
+/// Polyphase oversampling bank swap bundled with a model load, clear, or restore.
+///
+/// `banks: None` clears any installed banks on the audio thread (Zero-Touch,
+/// model unload, or degradation to `Off`). `applied_factor` is the effective
+/// oversampling factor actually honored by this swap and reflected in latency.
+pub struct SriSwapPayload {
+    /// Pre-built polyphase banks (`None` clears installed banks).
+    pub(crate) banks: Option<crate::clap::processor::activate::sri::SriBankBuild>,
+    /// Effective oversampling factor applied by this swap.
+    pub(crate) applied_factor: OversampleFactor,
+}
+
+impl SriSwapPayload {
+    /// Returns a payload that clears installed banks and sets the effective
+    /// factor to `Off` (`0 spl` latency).
+    pub(crate) const fn off() -> Self {
+        Self {
+            banks: None,
+            applied_factor: OversampleFactor::Off,
+        }
+    }
+
+    /// Native (model-rate) oversampling latency in samples for this swap.
+    pub(crate) fn native_latency_samples(&self) -> u32 {
+        match self.banks.as_ref() {
+            Some(build) => build.l.effective_latency_samples() as u32,
+            None => match self.applied_factor {
+                OversampleFactor::X2 | OversampleFactor::X4 => {
+                    neural_amp_modeler_rs::dsp::oversample::OversampleEngine::new(
+                        self.applied_factor,
+                        1,
+                    )
+                    .map_or(0, |e| e.latency_samples() as u32)
+                }
+                _ => 0,
+            },
+        }
+    }
+}
+
 /// Main -> RT communication payload for the CLAP plugin.
 pub enum ClapParamPayload {
     /// Parameter update (gain, gate, bypass).
@@ -125,6 +165,11 @@ pub enum ClapParamPayload {
         /// by the loader from the engine's cost calibration (U-02). `None`
         /// selects the conservative per-family prewarm table.
         prewarm_cost_ns: Option<f32>,
+        /// Optional polyphase bank swap installed atomically with this model.
+        /// `None` leaves the currently installed banks untouched (legacy unit
+        /// tests); `Some(payload)` replaces/clears them and updates the
+        /// applied oversampling factor.
+        sri_swap: Option<SriSwapPayload>,
     },
     /// Loading of a new cabinet slot asset (WAV IR or 1x1 NAM model) via SPSC.
     /// Constructed off-RT, swapped atomically on the audio thread, and retired
@@ -272,6 +317,8 @@ pub struct LoadModelPayload {
     /// the engine's [`measure_cost_ns_per_sample`](neural_amp_modeler_rs::models::NamModel::measure_cost_ns_per_sample).
     /// `None` selects the conservative per-family prewarm table.
     pub prewarm_cost_ns: Option<f32>,
+    /// Optional polyphase bank swap installed atomically with this model.
+    pub(crate) sri_swap: Option<SriSwapPayload>,
 }
 
 /// Pre-injects the canonical `RtStatusFlags` instance into both channel models
@@ -378,6 +425,12 @@ pub struct RestoreModelPublish {
     pub full_wavenet: Option<Box<StaticModel>>,
     /// Model native sample rate.
     pub model_rate: u32,
+    /// Parsed root model data retained so SRI banks can be rebuilt off-RT.
+    pub model_data: Option<Arc<neural_amp_modeler_rs::loader::nam_json::NamModelData>>,
+    /// `true` when the restored model pair is True Dual-Mono.
+    pub is_dual_mono: bool,
+    /// `true` when the restored model has a coupled (non-mono) topology.
+    pub is_coupled: bool,
 }
 
 /// UI/path/hash publication payload for a restore, applied only after the audio
@@ -578,6 +631,12 @@ pub struct SlimmableRebuild {
     /// The rebuilt model for the secondary (dual-mono) channel. `None` for a
     /// mono request; the RT handler replaces `model_r` only when present.
     pub model_r: Option<Box<StaticModel>>,
+    /// Optional rebuilt polyphase bank for the left channel (built off-RT only
+    /// when the applied oversampling factor is non-`Off`).
+    pub sri_l: Option<Box<neural_amp_modeler_rs::dsp::oversample::SriModelBank>>,
+    /// Optional rebuilt polyphase bank for the right channel (True Dual-Mono
+    /// with a non-`Off` applied oversampling factor).
+    pub sri_r: Option<Box<neural_amp_modeler_rs::dsp::oversample::SriModelBank>>,
 }
 
 /// Commands recovered from the command ring after a failed activation.

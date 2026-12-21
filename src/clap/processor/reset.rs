@@ -51,15 +51,25 @@ impl<'a> NamClapProcessor<'a> {
                 model.prewarm_reset();
                 self.prewarm_pending = true;
             }
+            if let Some(bank) = &mut self.sri_l {
+                bank.prewarm_reset();
+                self.prewarm_pending = true;
+            }
             let is_stereo_config = self
                 .shared
                 .cold
                 .selected_port_config
                 .load(Ordering::Relaxed)
                 == crate::clap::plugin::CONFIG_ID_STEREO;
-            if is_stereo_config && let Some(model) = &mut self.model_r {
-                model.prewarm_reset();
-                self.prewarm_pending = true;
+            if is_stereo_config {
+                if let Some(model) = &mut self.model_r {
+                    model.prewarm_reset();
+                    self.prewarm_pending = true;
+                }
+                if let Some(bank) = &mut self.sri_r {
+                    bank.prewarm_reset();
+                    self.prewarm_pending = true;
+                }
             }
             if self.prewarm_pending {
                 self.shared

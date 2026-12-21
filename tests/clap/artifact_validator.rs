@@ -27,7 +27,10 @@ pub struct TestedArtifact {
     /// Absolute path to the `.so` file being tested.
     pub path: PathBuf,
     /// SHA256 hex digest of the binary contents.
-    #[expect(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "kept on TestedArtifact for provenance logging and diagnostics"
+    )]
     pub sha256: String,
 }
 
@@ -40,7 +43,7 @@ impl TestedArtifact {
     ///
     /// 1. `CLAP_PLUGIN_PATH` environment variable (explicit override).
     /// 2. `CARGO_TARGET_DIR` + `/release/libnam_plug.so` (cargo-managed
-    ///    release build — what tests-quick.sh / build-release.sh produce).
+    ///    release build).
     /// 3. `target/release/libnam_plug.so` relative to `CARGO_MANIFEST_DIR`.
     /// 4. `target/release-nolto/libnam_plug.so` relative to `CARGO_MANIFEST_DIR`.
     /// 5. `target/debug/libnam_plug.so` relative to `CARGO_MANIFEST_DIR`.

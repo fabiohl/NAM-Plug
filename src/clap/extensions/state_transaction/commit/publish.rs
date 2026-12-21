@@ -72,6 +72,17 @@ pub(crate) fn publish_restore(publish: RestorePublish, main_thread: &NamClapMain
             .cold
             .model_sample_rate
             .store(model.model_rate, Ordering::Relaxed);
+        main_thread
+            .shared
+            .cold
+            .model_is_dual_mono
+            .store(model.is_dual_mono, Ordering::Relaxed);
+        main_thread
+            .shared
+            .cold
+            .model_is_coupled
+            .store(model.is_coupled, Ordering::Relaxed);
+        *lock_cold(&main_thread.shared.cold.model_data, "model_data") = model.model_data;
         if let Some(ref basename) = model_basename {
             *lock_cold(&main_thread.shared.cold.ui_model_name, "ui_model_name") = basename.clone();
         }
@@ -101,6 +112,17 @@ pub(crate) fn publish_restore(publish: RestorePublish, main_thread: &NamClapMain
             .cold
             .model_sample_rate
             .store(48000, Ordering::Relaxed);
+        main_thread
+            .shared
+            .cold
+            .model_is_dual_mono
+            .store(false, Ordering::Relaxed);
+        main_thread
+            .shared
+            .cold
+            .model_is_coupled
+            .store(false, Ordering::Relaxed);
+        *lock_cold(&main_thread.shared.cold.model_data, "model_data") = None;
     }
 
     // ── IR publication (only after the audio thread applied the package) ──

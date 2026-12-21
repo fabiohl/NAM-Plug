@@ -38,6 +38,50 @@ pub const TELEMETRY_PERIOD_LOW: std::time::Duration = std::time::Duration::from_
 /// to [`TELEMETRY_PERIOD_LOW`].
 pub const TELEMETRY_LOW_CADENCE_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Unpacks an ARGB `u32` written by `track_info`/`param_indication`.
+/// Returns `None` when `alpha == 0` (sentinel for "no host color").
+#[inline]
+fn unpack_argb(packed: u32) -> Option<slint::Color> {
+    let a = ((packed >> 24) & 0xFF) as u8;
+    if a == 0 {
+        return None;
+    }
+    let r = ((packed >> 16) & 0xFF) as u8;
+    let g = ((packed >> 8) & 0xFF) as u8;
+    let b = (packed & 0xFF) as u8;
+    Some(slint::Color::from_argb_u8(a, r, g, b))
+}
+
+/// Resolves `param_indication` bitflags into `(kind, color)` for `RotaryKnob`:
+/// `0` = none, `1` = mapped, `2` = automating, `3` = overriding.
+#[inline]
+fn resolve_param_indication(bits: u8, packed_color: u32) -> (i32, slint::Color) {
+    use crate::clap::extensions::param_indication::{
+        INDICATION_AUTOMATING, INDICATION_MAPPED, INDICATION_OVERRIDING,
+    };
+    if bits & INDICATION_OVERRIDING != 0 {
+        (
+            3,
+            unpack_argb(packed_color)
+                .unwrap_or_else(|| slint::Color::from_rgb_u8(0xBF, 0x61, 0x6A)),
+        )
+    } else if bits & INDICATION_AUTOMATING != 0 {
+        (
+            2,
+            unpack_argb(packed_color)
+                .unwrap_or_else(|| slint::Color::from_rgb_u8(0xEB, 0xCB, 0x8B)),
+        )
+    } else if bits & INDICATION_MAPPED != 0 {
+        (
+            1,
+            unpack_argb(packed_color)
+                .unwrap_or_else(|| slint::Color::from_rgb_u8(0x88, 0xC0, 0xD0)),
+        )
+    } else {
+        (0, slint::Color::from_argb_u8(0, 0, 0, 0))
+    }
+}
+
 /// Silence threshold for the adaptive cadence: peaks below −90 dBFS map to a
 /// 0.0 meter fraction.
 const SILENCE_PEAK_AMP: f32 = 3.162_277_7e-5; // 10^(−90/20)
@@ -158,6 +202,7 @@ impl SlintViewModelInner {
         let (raw_l, raw_r) = self.update_meters();
         let channels = self.update_indicators();
         self.sync_params_to_ui();
+        self.sync_host_visual_cues();
         self.sync_model_and_cab_status();
 
         // Status Bar Telemetry (cached — F-UX-08).
@@ -171,6 +216,65 @@ impl SlintViewModelInner {
 
         self.evaluate_alert_pill();
         self.evaluate_cadence(raw_l, raw_r)
+    }
+
+    fn sync_host_visual_cues(&self) {
+        let track_packed = self.shared.cold.track_accent_color.load(Ordering::Relaxed);
+        if let Some(color) = unpack_argb(track_packed) {
+            if !self.window.get_has_track_accent() {
+                self.window.set_has_track_accent(true);
+            }
+            if self.window.get_track_accent_color() != color {
+                self.window.set_track_accent_color(color);
+            }
+        } else if self.window.get_has_track_accent() {
+            self.window.set_has_track_accent(false);
+        }
+
+        let (in_kind, in_color) =
+            self.read_param_indication(crate::clap::extensions::params::PARAM_INPUT_GAIN as usize);
+        if self.window.get_input_gain_indication() != in_kind {
+            self.window.set_input_gain_indication(in_kind);
+        }
+        if self.window.get_input_gain_indication_color() != in_color {
+            self.window.set_input_gain_indication_color(in_color);
+        }
+
+        let (out_kind, out_color) =
+            self.read_param_indication(crate::clap::extensions::params::PARAM_OUTPUT_GAIN as usize);
+        if self.window.get_output_gain_indication() != out_kind {
+            self.window.set_output_gain_indication(out_kind);
+        }
+        if self.window.get_output_gain_indication_color() != out_color {
+            self.window.set_output_gain_indication_color(out_color);
+        }
+
+        let (gate_kind, gate_color) =
+            self.read_param_indication(crate::clap::extensions::params::PARAM_GATE_THRESH as usize);
+        if self.window.get_gate_thresh_indication() != gate_kind {
+            self.window.set_gate_thresh_indication(gate_kind);
+        }
+        if self.window.get_gate_thresh_indication_color() != gate_color {
+            self.window.set_gate_thresh_indication_color(gate_color);
+        }
+    }
+
+    fn read_param_indication(&self, idx: usize) -> (i32, slint::Color) {
+        let bits = self
+            .shared
+            .cold
+            .param_indication
+            .get(idx)
+            .map(|a| a.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        let packed_color = self
+            .shared
+            .cold
+            .param_indication_color
+            .get(idx)
+            .map(|a| a.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        resolve_param_indication(bits, packed_color)
     }
 
     fn update_meters(&mut self) -> (f32, f32) {

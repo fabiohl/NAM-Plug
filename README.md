@@ -189,7 +189,7 @@ In guitar production, an authentic recorded amp tone consists of two distinct co
    * **Why it matters musically:** Nonlinear amp saturation generates harmonics above the 24 kHz Nyquist limit (at 48 kHz) that fold back as inharmonic "digital fizz," metallic harshness, or downward-pitching artifacts during high-gain leads and bends. Oversampling raises the ceiling to 96 kHz (`2×`) or 192 kHz (`4×`) and attenuates >100 dB above the audible band before downsampling. With **Sample-Rate-Independent (SRI)** polyphase banks, `(1,1)` and Dual-Mono models keep their exact native tone and output level (no +1/+2 octave shift).
    * **`Off` (Default / Live Mode):** Zero added latency (`0` samples); ideal for cleans, light crunch, and ultra-low-latency tracking.
    * **`2×` (`+12` native samples):** Cleans up most high-gain fizz and upper-fret harshness at moderate CPU cost.
-   * **`4×` (`+18` native samples):** Maximum smoothness for screaming high-gain leads and dense mixes (`Linear` models bypass automatically at `0` latency; coupled `(1,2)`/`(2,1)`/`(2,2)` topologies fall back to `Off` without rate-shift).
+   * **`4×` (`+18` native samples):** Maximum smoothness for screaming high-gain leads and dense mixes (`Linear` models bypass automatically at `0` latency; coupled `(1,2)` models are supported directly by SRI polyphase banks, while multi-input `(2,1)`/`(2,2)` topologies fall back to `Off` without rate-shift).
 7. **Select Activation Math Mode:**
    * **`Std` (Standard / Default):** Exact precision Taylor minimax math (+89.5 dB SNR).
    * **`Fast`:** Padé polynomial approximation, reducing CPU consumption on dense sessions.
@@ -360,8 +360,8 @@ The table below summarizes verified GUI presentation and host integration behavi
 
 When running in a host or display server environment where the custom graphical interface is not displayed (such as Fender Studio Pro under native Wayland), NAM-Plug remains fully operational via the host's generic parameter controls and CLAP preset discovery:
 
-* **DSP Parameter Control (18 Parameters):** All continuous, discrete, and bypass parameters are exposed to the host and can be automated, adjusted, or modulated directly from the generic parameter panel:
-  * **Core Gain, Gate & Routing:** `Input Gain` (`-24…+24 dB`), `Output Gain` (`-48…+24 dB`), `Gate Active`, `Gate Threshold` (`-70 dB` default), `Gate Mode` (`Musical` default), `Bypass`, and `Active Model` (read-only indicator).
+* **DSP Parameter Control (19 Parameters):** All continuous, discrete, and bypass parameters are exposed to the host and can be automated, adjusted, or modulated directly from the generic parameter panel:
+  * **Core Gain, Gate & Routing:** `Input Gain` (`-24…+24 dB`), `Output Gain` (`-48…+24 dB`), `Gate Active`, `Gate Threshold` (`-70 dB` default), `Gate Mode` (`Musical` default), `Gate Profile` (`-80 dB` profile override), `Bypass`, and `Active Model` (read-only indicator).
   * **Quality & Adaptive Compute:** `Adaptive Compute`, `Slim Override`, `Oversampling`, `Activation Precision`, `DC Blocker` (default on) and `Output Limit` (default off).
   * **Calibration & Cabinet Control:** `Calibrate Input`, `Input Cal Level` (0.1 dBu resolution), `Output Mode`, `IR Level Policy` (`LoudnessNormalized` default), and `Cabinet Bypass`.
 * **Remote-Control Pages:** Hosts without the GUI get three eight-slot pages — *Gain & Gate*, *Calibration & Cabinet* and *Quality & Protection*.
@@ -370,7 +370,7 @@ When running in a host or display server environment where the custom graphical 
   * NAM-Plug's CLAP preset discovery provider automatically adapts to the host indexer: hosts identifying as PreSonus/Fender receive `CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN` entries with per-file `load_key` metadata, whereas Bitwig Studio and other standard hosts receive `CLAP_PRESET_DISCOVERY_LOCATION_FILE`. Both location kinds are supported identically by `clap_plugin_preset_load`.
   * In **Fender Studio Pro 8.2**, all models in `~/.nam/models` appear in the FX Browser (`Effects > Fabio Lima > NAM-Plug`) and in the generic editor's preset selector, and load asynchronously on selection. Adding new `.nam`/`.namb` files to `~/.nam/models` is picked up automatically when reopening the host (or immediately via **Plug-in Manager → Update Plug-in List**).
 * **Session Persistence & State Restores:**
-  * When a DAW project (`.song`), track template, or host preset (`.clappreset`) is saved, the host serializes the full plugin state (`StateEnvelope` v3, including the active amp model path, basename, and 64-character SHA-256 hash).
+  * When a DAW project (`.song`), track template, or host preset (`.clappreset`) is saved, the host serializes the full plugin state (`StateEnvelope` v4, including the active amp model path, basename, and 64-character SHA-256 hash).
   * Upon reloading the session or track, NAM-Plug restores the exact model instance and parameters: it first checks the recorded absolute path, and if relocated, automatically searches `~/.nam/models` for a matching filename and SHA-256 checksum.
   * Full model-bearing session persistence (`.song` save, close, reopen, and embedded `.clappreset` state with populated `model_path`, `model_basename`, and `model_hash`) is verified in both X11 hosts and Fender Studio Pro 8.2.
 * **Important Operational Boundaries:**

@@ -706,3 +706,100 @@ fn gui_x11_embedded_open_close_cycles_no_leak() {
     );
     eprintln!("  ✓ GUI embedded X11: 10 open/close cycles with zero leaked children");
 }
+
+#[cfg(feature = "gui-x11")]
+#[test]
+#[ignore = "requires dedicated Xvfb: run utils/tests-long.sh --only gui"]
+fn gui_x11_two_instances_open_and_close_independently() {
+    let display_set = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    let xdg_session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    let dedicated_x11 = std::env::var("NAM_GUI_DEDICATED_X11").as_deref() == Ok("1");
+    if !display_set || x11rb::connect(None).is_err() || (xdg_session == "wayland" && !dedicated_x11)
+    {
+        println!("TEST_RESULT[gui_x11_two_instances]=GAP:no_dedicated_x11");
+        return;
+    }
+
+    let (conn_a, parent_a) = match create_host_parent_window() {
+        Some(pair) => pair,
+        None => {
+            println!("TEST_RESULT[gui_x11_two_instances]=GAP:no_dedicated_x11");
+            return;
+        }
+    };
+    let (conn_b, parent_b) = match create_host_parent_window() {
+        Some(pair) => pair,
+        None => {
+            println!("TEST_RESULT[gui_x11_two_instances]=GAP:no_dedicated_x11");
+            return;
+        }
+    };
+
+    let (_entry_a, _host_info_a, mut inst_a) = test_util::make_test_plugin();
+    let (_entry_b, _host_info_b, mut inst_b) = test_util::make_test_plugin();
+    let gui_a = inst_a
+        .plugin_handle()
+        .get_extension::<PluginGui>()
+        .expect("PluginGui extension missing on instance A");
+    let gui_b = inst_b
+        .plugin_handle()
+        .get_extension::<PluginGui>()
+        .expect("PluginGui extension missing on instance B");
+    let handle_a = inst_a.plugin_handle();
+    let handle_b = inst_b.plugin_handle();
+
+    gui_a
+        .create(&handle_a, x11_embedded())
+        .expect("instance A create failed");
+    // SAFETY: `parent_a` outlives `inst_a`.
+    unsafe {
+        gui_a
+            .set_parent(
+                &handle_a,
+                Window::from_x11_handle(parent_a as std::os::raw::c_ulong),
+            )
+            .expect("instance A set_parent failed");
+    }
+    gui_a.show(&handle_a).expect("instance A show failed");
+
+    gui_b
+        .create(&handle_b, x11_embedded())
+        .expect("instance B create failed");
+    // SAFETY: `parent_b` outlives `inst_b`.
+    unsafe {
+        gui_b
+            .set_parent(
+                &handle_b,
+                Window::from_x11_handle(parent_b as std::os::raw::c_ulong),
+            )
+            .expect("instance B set_parent failed");
+    }
+    gui_b.show(&handle_b).expect("instance B show failed");
+
+    let child_a = wait_for_embedded_child(&conn_a, parent_a, std::time::Duration::from_secs(4))
+        .expect("instance A host window must acquire an embedded child");
+    let child_b = wait_for_embedded_child(&conn_b, parent_b, std::time::Duration::from_secs(4))
+        .expect("instance B host window must acquire an embedded child");
+    assert_ne!(child_a, child_b, "instances must own distinct X11 children");
+
+    // Closing instance A must leave instance B's embedded child alive.
+    gui_a.hide(&handle_a).expect("instance A hide failed");
+    gui_a.destroy(&handle_a);
+    assert!(
+        wait_until_child_destroyed(&conn_a, child_a, std::time::Duration::from_secs(4)),
+        "instance A child must be destroyed on teardown"
+    );
+    let tree_b = conn_b
+        .query_tree(child_b)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .expect("instance B child must stay alive after closing instance A");
+    assert_eq!(tree_b.parent, parent_b);
+
+    gui_b.hide(&handle_b).expect("instance B hide failed");
+    gui_b.destroy(&handle_b);
+    assert!(
+        wait_until_child_destroyed(&conn_b, child_b, std::time::Duration::from_secs(4)),
+        "instance B child must be destroyed on teardown"
+    );
+}

@@ -153,6 +153,8 @@ mod tests {
                     model_r: None,
                     generation: stale_gen,
                     model: Some(make_linear_model(0.5)),
+                    sri_l: None,
+                    sri_r: None,
                 }))
                 .expect("slimmable push must succeed");
         }
@@ -199,6 +201,8 @@ mod tests {
                     model_r: None,
                     generation: active_gen,
                     model: Some(make_linear_model(0.9)),
+                    sri_l: None,
+                    sri_r: None,
                 }))
                 .expect("slimmable push must succeed");
         }
@@ -450,6 +454,7 @@ mod tests {
                 output_mult_adj,
                 cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
                 prewarm_cost_ns: None,
+                sri_swap: None,
             }),
             ir: None,
             params: neural_amp_modeler_rs::common::params::RtProcessingParams::default()
@@ -666,6 +671,8 @@ mod tests {
                     model_r: None,
                     generation: active_gen,
                     model: Some(make_linear_bias(0.2)),
+                    sri_l: None,
+                    sri_r: None,
                 }))
                 .expect("slimmable push must succeed");
         }
@@ -704,6 +711,8 @@ mod tests {
                     model_r: None,
                     generation: active_gen,
                     model: Some(make_linear_model(0.9)),
+                    sri_l: None,
+                    sri_r: None,
                 }))
                 .expect("slimmable push must succeed");
         }
@@ -828,6 +837,8 @@ mod tests {
                 model_r: Some(make_linear_bias(0.7)),
                 generation,
                 model: Some(make_linear_bias(0.1)),
+                sri_l: None,
+                sri_r: None,
             }))
             .expect("slimmable push must succeed");
         process_block(&mut started, &mut bufs);
@@ -857,6 +868,147 @@ mod tests {
                 "the previous R model must be retired to the GC"
             );
         }
+        let stopped = started.stop_processing();
+        plugin_instance.deactivate(stopped);
+    }
+
+    #[test]
+    fn test_slimmable_rebuild_installs_and_retires_sri_banks_and_discards_stale() {
+        use crate::clap::processor::activate::sri::build_sri_banks;
+        use neural_amp_modeler_rs::dsp::oversample::OversampleFactor;
+        use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
+
+        let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+        let model_path = test_util::model_path("wavenet_a1_standard.nam");
+        assert!(model_path.exists(), "wavenet fixture must exist");
+        let mut params = test_util::make_default_params(Some(model_path));
+        params.oversample = OversampleFactor::X2;
+        test_util::load_plugin_state(&mut plugin_instance, &params);
+        plugin_instance.call_on_main_thread_callback();
+
+        let (mut started, shared_ptr, main_thread_ptr) = activate_plugin(&mut plugin_instance);
+        // SAFETY: `shared_ptr` and `main_thread_ptr` point into the live `plugin_instance`; access goes through atomics/interior mutability with no conflicting `&mut`.
+        let shared = unsafe { &*shared_ptr };
+        // SAFETY: `main_thread_ptr` points into the live `plugin_instance`; access uses `&self` interior mutability with no conflicting `&mut`.
+        let mt = unsafe { &*main_thread_ptr };
+        let mut bufs = MonoTestBuffers::new(N, 0.0);
+        // Drain deferred LoadModel so model_l and sri_l are installed, then clear GC.
+        process_block(&mut started, &mut bufs);
+        while mt.gc_rx.borrow_mut().pop().is_ok() {}
+
+        let model_data = shared
+            .cold
+            .model_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .expect("model_data must be retained after restore");
+        // SAFETY: the processor is stopped between blocks and owned exclusively by `plugin_instance`.
+        let active_gen = unsafe { &*audio_processor_ptr(&mut plugin_instance) }.model_generation;
+
+        // 1. Stale rebuild carrying an X2 bank must retire it via GcItem::SriModelBank.
+        let stale_bank = build_sri_banks(
+            Some(model_data.as_ref()),
+            OversampleFactor::X2,
+            MAX_RESAMP_BUF,
+            false,
+        )
+        .expect("build stale X2 bank");
+        mt.slimmable_tx
+            .borrow_mut()
+            .push(Box::new(SlimmableRebuild {
+                request_id: 0,
+                generation: active_gen.wrapping_sub(1),
+                model: Some(make_linear_model(0.3)),
+                model_r: None,
+                sri_l: Some(stale_bank.l),
+                sri_r: None,
+            }))
+            .expect("push stale slimmable");
+        process_block(&mut started, &mut bufs);
+        let mut stale_sri_gc = 0usize;
+        while let Ok(item) = mt.gc_rx.borrow_mut().pop() {
+            if matches!(item, GcItem::SriModelBank(_)) {
+                stale_sri_gc += 1;
+            }
+        }
+        assert_eq!(
+            stale_sri_gc, 1,
+            "stale slimmable sri_l must be retired to GC"
+        );
+
+        // 2. Factor-mismatched rebuild (X4 over active X2) retires incoming sri_l.
+        let mismatched_bank = build_sri_banks(
+            Some(model_data.as_ref()),
+            OversampleFactor::X4,
+            MAX_RESAMP_BUF,
+            false,
+        )
+        .expect("build mismatched X4 bank");
+        let req_mismatch = shared.cold.publish_slimmable_request(4, active_gen, false);
+        mt.slimmable_tx
+            .borrow_mut()
+            .push(Box::new(SlimmableRebuild {
+                request_id: req_mismatch,
+                generation: active_gen,
+                model: Some(make_linear_model(0.4)),
+                model_r: None,
+                sri_l: Some(mismatched_bank.l),
+                sri_r: None,
+            }))
+            .expect("push mismatched slimmable");
+        process_block(&mut started, &mut bufs);
+        // SAFETY: the processor is stopped between blocks and owned exclusively by `plugin_instance`.
+        let proc_factor = unsafe { &*audio_processor_ptr(&mut plugin_instance) }
+            .sri_l
+            .as_deref()
+            .expect("active sri_l must stay installed")
+            .factor();
+        assert_eq!(
+            proc_factor,
+            OversampleFactor::X2,
+            "factor-mismatched rebuild must not overwrite active X2 bank"
+        );
+        let mut mismatch_sri_gc = 0usize;
+        while let Ok(item) = mt.gc_rx.borrow_mut().pop() {
+            if matches!(item, GcItem::SriModelBank(_)) {
+                mismatch_sri_gc += 1;
+            }
+        }
+        assert_eq!(mismatch_sri_gc, 1);
+
+        // 3. Matching X2 rebuild installs and retires the previous X2 bank.
+        let matching_bank = build_sri_banks(
+            Some(model_data.as_ref()),
+            OversampleFactor::X2,
+            MAX_RESAMP_BUF,
+            false,
+        )
+        .expect("build matching X2 bank");
+        let req_match = shared.cold.publish_slimmable_request(4, active_gen, false);
+        mt.slimmable_tx
+            .borrow_mut()
+            .push(Box::new(SlimmableRebuild {
+                request_id: req_match,
+                generation: active_gen,
+                model: Some(make_linear_model(0.8)),
+                model_r: None,
+                sri_l: Some(matching_bank.l),
+                sri_r: None,
+            }))
+            .expect("push matching slimmable");
+        process_block(&mut started, &mut bufs);
+        let mut installed_sri_gc = 0usize;
+        while let Ok(item) = mt.gc_rx.borrow_mut().pop() {
+            if matches!(item, GcItem::SriModelBank(_)) {
+                installed_sri_gc += 1;
+            }
+        }
+        assert_eq!(
+            installed_sri_gc, 1,
+            "matching slimmable rebuild must install new sri_l and retire old bank to GC"
+        );
+
         let stopped = started.stop_processing();
         plugin_instance.deactivate(stopped);
     }

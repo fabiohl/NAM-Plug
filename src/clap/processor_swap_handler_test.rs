@@ -164,6 +164,7 @@ mod tests {
             output_mult_adj: 1.0,
             cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
             prewarm_cost_ns: None,
+            sri_swap: None,
         }
     }
 
@@ -704,6 +705,7 @@ mod tests {
             output_mult_adj: 1.0,
             cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
             prewarm_cost_ns: None,
+            sri_swap: None,
         };
 
         let mut next_gen = 1u64;
@@ -775,6 +777,7 @@ mod tests {
                         cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(
                         ),
                         prewarm_cost_ns: None,
+                        sri_swap: None,
                     }),
                     ir: Some(Some(make_cab_nam())),
                     params: RtProcessingParams::default(),
@@ -815,6 +818,8 @@ mod tests {
                 generation: next_gen.saturating_sub(1),
                 model: Some(make_linear()),
                 model_r: Some(make_linear()),
+                sri_l: None,
+                sri_r: None,
             }));
 
             if round % 2 == 1 {

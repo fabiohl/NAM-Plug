@@ -51,11 +51,7 @@ pub(super) fn format_gain_text(val: f32) -> String {
 
 #[inline]
 pub(super) fn format_gate_text(val: f32) -> String {
-    if val <= -90.0 {
-        "OFF".to_string()
-    } else {
-        format!("{} dB", val.round() as i32)
-    }
+    format!("{} dB", val.round() as i32)
 }
 
 /// Formats the loaded model's architecture/topology for the status bar:
@@ -248,5 +244,17 @@ pub(super) fn simd_badge_text(isa: InstructionSet) -> &'static str {
         InstructionSet::Avx2 => "AVX2+FMA",
         InstructionSet::Avx512 => "AVX-512",
         _ => "UNKNOWN",
+    }
+}
+
+#[cfg(test)]
+mod gate_text_tests {
+    use super::format_gate_text;
+
+    #[test]
+    fn gate_text_always_formats_db() {
+        assert_eq!(format_gate_text(-90.0), "-90 dB");
+        assert_eq!(format_gate_text(-70.0), "-70 dB");
+        assert_eq!(format_gate_text(0.0), "0 dB");
     }
 }

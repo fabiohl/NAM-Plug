@@ -40,7 +40,7 @@ impl<'a> NamClapProcessor<'a> {
                     let t = time as usize;
                     sorted &= t >= last_time;
                     last_time = t;
-                    events.push(ScheduledEvent {
+                    let _ = events.push_checked(ScheduledEvent {
                         time: t,
                         param_id: clap_id.get(),
                         value: param_event.value() as f32,
@@ -54,7 +54,7 @@ impl<'a> NamClapProcessor<'a> {
                     let t = time as usize;
                     sorted &= t >= last_time;
                     last_time = t;
-                    events.push(ScheduledEvent {
+                    let _ = events.push_checked(ScheduledEvent {
                         time: t,
                         param_id: clap_id.get(),
                         value: mod_event.amount() as f32,

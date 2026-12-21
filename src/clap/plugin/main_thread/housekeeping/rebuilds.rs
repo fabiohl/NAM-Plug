@@ -69,9 +69,10 @@ impl<'a> NamClapMainThread<'a> {
     ) -> Result<(), Box<crate::clap::plugin::SlimmableRebuild>> {
         let cmd_gc = self.shared.cold.cmd_in_flight_gc.load(Ordering::Acquire);
         let slim_in_flight = self.shared.cold.slimmable_in_flight.load(Ordering::Acquire);
-        let needed_gc = 2usize
+        // Worst-case GC items per slimmable swap: model_l, model_r, sri_l, sri_r.
+        let needed_gc = 4usize
             .saturating_add(cmd_gc)
-            .saturating_add(slim_in_flight.saturating_mul(2));
+            .saturating_add(slim_in_flight.saturating_mul(4));
         let gc_saturated = neural_amp_modeler_rs::common::spsc::check_gc_backpressure(
             &self.shared.cold.gc_overflow,
             needed_gc,
@@ -224,10 +225,10 @@ impl<'a> NamClapMainThread<'a> {
             .os_rebuild_generation
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
-        // The effective factor is resolved before the engines are built
-        // (Tarefa 6.1): a coupled topology (D1), a `Linear` model or an OOM
-        // (D4) degrades the factor to `Off`, so the engines carry no
-        // rate-shift and the declared latency is `0 spl`.
+        // The effective factor is resolved before the engines are built: a
+        // multi-input coupled topology (D1), a `Linear` model, or an OOM (D4)
+        // degrades the factor to `Off`, so the engines carry no rate-shift and
+        // the declared latency is `0 spl`.
         let outcome = crate::clap::plugin::main_thread::model_loader::build_oversample_inline(
             &self.shared.cold,
             factor,

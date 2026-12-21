@@ -17,28 +17,24 @@ Control begins formally with version 1.0.0.
 
 ### Added [Unreleased]
 
+- **Gate Profile parameter (`PARAM_GATE_PROFILE`, id `18`) & `StateEnvelope` v4:** Exposed the 19th CLAP parameter selecting the `-80 dB` gate profile while preserving the user's base `gate_thresh_db` and `gate_active` values, persisted in `StateEnvelope` v4.
+- **Host track-info and parameter-indication visuals in Slint GUI:** `track_accent_color` renders a subtle 2 px header accent strip, and `param_indication` displays mapping/automation/override rings and corner dots on the `INPUT`, `OUTPUT`, and `GATE` knobs.
+- **Fused NEON/FMA output kernel (`aarch64`):** Added `sanitize_copy_peak_sum_sq_neon` in `audio_loop/output.rs` with branchless finiteness masking and parity coverage against the scalar reference.
 - **Long QA on Linux aarch64:** `long.yml` runs the hosted long suite on `ubuntu-26.04-arm` in parallel with x86-64-v3, using the identical phase list. The aarch64 leg compiles the pinned `clap-validator` revision from source because upstream publishes no Linux aarch64 asset.
 
 ### Changed [Unreleased]
 
-- **Polyphase (SRI) oversampling bank adoption documented:** `docs/architecture.md` §6.7.1 describes the off-RT bank construction, the Zero-Touch `Off` path, the coupled-topology fallback (D1), the intelligent linear bypass, the host-rate latency conversion (`convert_os_latency_to_host`) folded into `initial_latency` and published through `clap_plugin_latency`, and the RT ownership model where an attached bank owns its channel's model.
+- **Migrated to `NeuralAmpModeler-rs` 5.0 API:** `NamResampler::new` / `new_linear` replace the removed `new_simple*` constructors; `CabSimLoadedIr` replaces `CabSimIr` (in-memory IR loading no longer stages a temporary WAV file); `CabSimPair` is built through `CabSimPair::new` / `from_samples`; `DspPipelineContext` carries `channel_mode` (`DualMono`); `InstructionSet::Avx512VnniBf16` badge removed; cabinet and model loads use `ModelLoader`.
+- **`dual-mono` Cargo feature removed:** stereo processing is always compiled and selected at runtime through the Stereo port configuration; default behaviour is unchanged. Unused `anyhow` dependency removed.
+- **Polyphase (SRI) oversampling bank adoption documented:** `docs/architecture.md` §6.7.1 describes the off-RT bank construction, the Zero-Touch `Off` path, coupled `(1,2)` support alongside `(1,1)` and True Dual-Mono (with `(2,1)`/`(2,2)` fallback to `Off`), the intelligent linear bypass, the host-rate latency conversion (`convert_os_latency_to_host`) folded into `initial_latency` and published through `clap_plugin_latency`, and the RT ownership model where an attached bank owns its channel's model.
 - **`x4` phase-plane transposition is now a full 4x4 SIMD transpose:** the engine's `deinterleave_x4` / `reinterleave_x4` kernels consume 16 interleaved samples per iteration and write each phase plane with contiguous 128-bit stores instead of the previous broadcast-plus-scalar-store scheme. The transposition is a pure permutation, so the audio output is bit-identical to the scalar reference for every block length. Measured on an isolated core of the reference host: deinterleave −34.0%, reinterleave −20.6%. The `Off` path and the legacy rate-shifting path are untouched, so the shipped `perf-contract_x86_zen3_laptop.json` baselines are unaffected.
 
 ### Fixed [Unreleased]
 
 - **Release build on aarch64:** `utils/build-release.sh` no longer applies `-Ctarget-cpu=x86-64-v3` on non-x86_64 hosts. The `.cargo/config.toml` scope (`cfg(target_arch = "x86_64")`) was lost by the rustflags extraction, and on aarch64 an explicit `target-cpu` discards the default target features and crashes `rustc` (SIGSEGV in LLVM scheduling-model lookup) under PGO instrumentation.
 - **PGO on aarch64:** `utils/build-release.sh` resolves `llvm-profdata` from the host triple instead of the hardcoded `x86_64-unknown-linux-gnu` sysroot.
-
-### Changed [Unreleased]
-
-- **Migrated to `NeuralAmpModeler-rs` 5.0 API:** `NamResampler::new` / `new_linear` replace the removed `new_simple*` constructors; `CabSimLoadedIr` replaces `CabSimIr` (the in-memory IR path no longer stages a temporary WAV file); `CabSimPair` is built through `CabSimPair::new` / `from_samples`; `DspPipelineContext` carries `channel_mode` (`DualMono`); `InstructionSet::Avx512VnniBf16` badge removed; cabinet and model loads use `ModelLoader`.
-- **`dual-mono` Cargo feature removed:** stereo processing is always compiled and selected at runtime through the Stereo port configuration; default behaviour is unchanged. Unused `anyhow` dependency removed.
-
-### Fixed [Unreleased]
-
 - **Audio-thread panics defer crash-report I/O to the main thread:** the processor marks its audio thread for the engine panic hook and the watchdog housekeeping persists the deferred report, so a contained panic no longer writes files inside the audio callback.
 - **Cabinet post-stack `head` coverage corrected:** integration tests now use a well-formed `1→1` WaveNet head fixture (accepted, finite audio) and separately assert fail-closed rejection of an unbuildable head weight stream, replacing a malformed fixture that made the old rejection assertion pass for the wrong reason. Documentation no longer claims that all post-stack head models are rejected.
-- **Lean build no longer pulls the engine `dual-mono` feature transitively.** The normal dependency on `NeuralAmpModeler-rs` no longer force-enables `dual-mono`; the local `dual-mono` feature (part of `default`) is now the sole forwarder to the engine. `dev-dependencies` (`NeuralAmpModeler-rs`, `nam-plug` self) also dropped their implicit default features, so `cargo test --no-default-features` exercises the real lean graph instead of re-unifying `dual-mono`. `cargo build --no-default-features` now produces a plugin whose engine runs single-chain inference (mono result published on both channels), while default builds are unchanged. Tests that assert stereo semantics are gated on the `dual-mono` feature; a lean-specific test pins the mono-mirror behaviour.
 
 ## [1.3.0] - Unreleased
 

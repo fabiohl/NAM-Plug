@@ -54,6 +54,14 @@ pub(crate) struct ModelResources {
     pub(crate) model_info: ModelInfo,
     /// Streaming SHA-256 digest of the model file for cache validation and state tracking.
     pub(crate) model_hash: String,
+    /// Parsed root model data retained so SRI banks can be rebuilt off-RT
+    /// without re-reading the model file from disk.
+    pub(crate) model_data:
+        Option<std::sync::Arc<neural_amp_modeler_rs::loader::nam_json::NamModelData>>,
+    /// `true` when the loaded pair is a True Dual-Mono (two independent mono models).
+    pub(crate) is_dual_mono: bool,
+    /// `true` when the loaded model has a coupled (non-mono) topology.
+    pub(crate) is_coupled: bool,
 }
 
 /// Validated single-slot cabinet resources (WAV IR or 1-in/1-out NAM/NAMB).
@@ -426,6 +434,7 @@ pub(crate) fn build_model_resources_from_bytes(
     let cal_meta =
         crate::clap::extensions::calibration::ModelCalibrationMeta::from_loaded_model(&model_pair);
     let metadata = model_pair.metadata.clone();
+    let model_data = model_pair.model_data.clone();
     let architecture = model_pair.architecture.clone();
     let topology = model_pair.topology.clone();
 
@@ -438,6 +447,9 @@ pub(crate) fn build_model_resources_from_bytes(
     } else {
         model_pair.model_r
     };
+    let is_dual_mono = model_r.is_some();
+    let is_coupled =
+        is_coupled_stereo_out || model_l.as_deref().is_some_and(|m| m.in_channels() > 1);
     let input_mult_adj = model_pair.input_mult_adj;
     let output_mult_adj = model_pair.output_mult_adj;
     let max_amp_frames =
@@ -528,6 +540,9 @@ pub(crate) fn build_model_resources_from_bytes(
         model_metadata,
         model_info,
         model_hash,
+        model_data,
+        is_dual_mono,
+        is_coupled,
     })
 }
 
@@ -888,26 +903,6 @@ pub(crate) fn load_cabsim_from_verified_bytes(
     })
 }
 
-/// Builds WAV IR cabinet resources directly from an in-memory byte slice.
-pub(crate) fn build_ir_resources_from_bytes(
-    data: &[u8],
-    path_for_diagnostic: &Path,
-    ir_level_policy: crate::clap::extensions::ir_level_policy::IrLevelPolicy,
-    host_rate: u32,
-    buffer_size: u32,
-    sys: &neural_amp_modeler_rs::common::diagnostics::SystemSnapshot,
-) -> Result<IrResources, Box<NamDiagnostic>> {
-    build_cab_resources_from_bytes(
-        data,
-        CabAssetKind::WavIr,
-        path_for_diagnostic,
-        ir_level_policy,
-        host_rate,
-        buffer_size,
-        sys,
-    )
-}
-
 /// Builds single-slot cabinet resources (`.wav` IR or 1-in/1-out `.nam`/`.namb` model) from memory.
 pub(crate) fn build_cab_resources_from_bytes(
     data: &[u8],
@@ -971,31 +966,6 @@ pub(crate) fn build_cab_resources_from_bytes(
             })
         }
     }
-}
-
-/// Builds IR resources from a filesystem path without side-effects (reads bytes once).
-#[expect(dead_code)]
-pub(crate) fn build_ir_resources(
-    path: &Path,
-    host_rate: u32,
-    buffer_size: u32,
-    sys: &neural_amp_modeler_rs::common::diagnostics::SystemSnapshot,
-) -> Result<IrResources, Box<NamDiagnostic>> {
-    let bytes = read_ir_file_bytes(path).map_err(|e| {
-        Box::new(
-            NamDiagnostic::new(NamErrorCode::IrLoadFailed, sys)
-                .message(format!("Failed to read IR bytes: {:?}", path))
-                .param("error", e.to_string()),
-        )
-    })?;
-    build_ir_resources_from_bytes(
-        &bytes,
-        path,
-        crate::clap::extensions::ir_level_policy::IrLevelPolicy::default(),
-        host_rate,
-        buffer_size,
-        sys,
-    )
 }
 
 pub(crate) fn validate_ir(

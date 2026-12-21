@@ -654,7 +654,7 @@ fn test_gui_gate_active_emits_begin_value_end() {
 }
 
 #[test]
-fn test_diagnostic_bundle_exposes_retired_box_overwritten_total() {
+fn test_diagnostic_bundle_exposes_retired_box_discarded_total() {
     use crate::clap::plugin::retired_box::RetiredBox;
     use crate::clap::plugin::shared::ClapParamPayload;
     use neural_amp_modeler_rs::common::diagnostics::{AudioMetadata, DiagnosticBundle};
@@ -677,10 +677,6 @@ fn test_diagnostic_bundle_exposes_retired_box_overwritten_total() {
 
     let meta = AudioMetadata::new(2, "ClapTestHost");
     let rendered = DiagnosticBundle::capture_with_runtime(&shared, &meta).render();
-    assert!(
-        rendered.contains("telemetry.retired_box_overwritten=0"),
-        "DiagnosticBundle must expose retired_box_overwritten=0:\n{rendered}"
-    );
     assert!(
         rendered.contains("telemetry.retired_box_discarded=3"),
         "DiagnosticBundle must expose retired_box_discarded=3:\n{rendered}"

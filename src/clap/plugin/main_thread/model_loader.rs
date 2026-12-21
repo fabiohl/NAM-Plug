@@ -38,8 +38,8 @@
 //!   `HostSharedHandle::request_callback()` so the main thread polls it on the
 //!   next `housekeeping()` tick.
 //! - [`ModelLoader::shutdown`] drops the job channel and returns the join
-//!   handle for a bounded join / reaper fallback (same protocol as
-//!   `GuiWorker::shutdown`).
+//!   handle for a bounded join / reaper fallback (same bounded protocol as
+//!   the shared GUI worker shutdown).
 //!
 //! The worker owns an `Arc<GuiSharedState>`, so no raw pointer can dangle: the
 //! state outlives every load even if the instance is destroyed mid-`prepare`.
@@ -259,12 +259,36 @@ pub(super) fn build_slimmable(
     let StaticModel::WavenetDyn(w) = model.as_ref() else {
         return SlimmableRebuildOutcome::Skipped(request_id);
     };
-    let prepare = |mut slimmed: neural_amp_modeler_rs::models::wavenet::WaveNetModelDyn| {
+    let applied_os = OversampleFactor::from_f32(
+        shared
+            .cold
+            .applied_oversample_factor
+            .load(Ordering::Relaxed) as f32,
+    );
+    let prepare_model = |mut slimmed: neural_amp_modeler_rs::models::wavenet::WaveNetModelDyn| {
         slimmed.prewarm();
         if buffer_size > 0 {
             let _ = slimmed.set_max_buffer_size(buffer_size);
         }
-        Box::new(StaticModel::WavenetDyn(Box::new(slimmed)))
+        StaticModel::WavenetDyn(Box::new(slimmed))
+    };
+    let build_sri_bank = |w: &neural_amp_modeler_rs::models::wavenet::WaveNetModelDyn,
+                          factor: OversampleFactor|
+     -> Result<neural_amp_modeler_rs::dsp::oversample::SriModelBank, ()> {
+        let m = factor.multiplier().max(1);
+        let mut phases = Vec::with_capacity(m);
+        for _ in 0..m {
+            let mut slimmed = slice_wavenet_model(w, target_ch as usize).map_err(|_| ())?;
+            slimmed.prewarm();
+            let _ = slimmed.set_max_buffer_size(MAX_RESAMP_BUF);
+            phases.push(StaticModel::WavenetDyn(Box::new(slimmed)));
+        }
+        neural_amp_modeler_rs::dsp::oversample::SriModelBank::from_models(
+            factor,
+            MAX_RESAMP_BUF,
+            phases,
+        )
+        .map_err(|_| ())
     };
     match slice_wavenet_model(w, target_ch as usize) {
         Ok(slimmed) => {
@@ -273,19 +297,40 @@ pub(super) fn build_slimmable(
             // allocation-free.
             let model_r = if dual {
                 match slice_wavenet_model(w, target_ch as usize) {
-                    Ok(right) => Some(prepare(right)),
+                    Ok(right) => Some(Box::new(prepare_model(right))),
                     Err(_) => return SlimmableRebuildOutcome::Failed(request_id),
                 }
             } else {
                 None
+            };
+            // Only build polyphase banks when the applied oversampling factor
+            // is active (Zero-Touch when `Off`).
+            let (sri_l, sri_r) = if applied_os != OversampleFactor::Off {
+                let bank_l = match build_sri_bank(w, applied_os) {
+                    Ok(b) => Some(Box::new(b)),
+                    Err(_) => return SlimmableRebuildOutcome::Failed(request_id),
+                };
+                let bank_r = if dual {
+                    match build_sri_bank(w, applied_os) {
+                        Ok(b) => Some(Box::new(b)),
+                        Err(_) => return SlimmableRebuildOutcome::Failed(request_id),
+                    }
+                } else {
+                    None
+                };
+                (bank_l, bank_r)
+            } else {
+                (None, None)
             };
             SlimmableRebuildOutcome::Ready(
                 request_id,
                 Box::new(SlimmableRebuild {
                     request_id,
                     generation,
-                    model: Some(prepare(slimmed)),
+                    model: Some(Box::new(prepare_model(slimmed))),
                     model_r,
+                    sri_l,
+                    sri_r,
                 }),
             )
         }
@@ -361,25 +406,23 @@ fn resolve_rebuild_factor(
             build: None,
         };
     }
-    // D1 — a coupled model cannot use the mono-only bank: degrade to `Off`
-    // (bypass without rate-shift) with an explicit diagnostic.
-    if cold.model_is_coupled.load(Ordering::Relaxed) {
-        log::warn!(
-            "NAM-Plug: oversampling factor {} requested but the model has a coupled \
-             topology; degrading to Off (D1)",
-            requested.to_f32()
-        );
-        return RebuildFactorResolution {
-            factor: OversampleFactor::Off,
-            build: None,
-        };
-    }
     let model_data = cold
         .model_data
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let Some(model_data) = model_data else {
+        if cold.model_is_coupled.load(Ordering::Relaxed) {
+            log::warn!(
+                "NAM-Plug: oversampling factor {} requested for a coupled model with no retained \
+                 data; degrading to Off",
+                requested.to_f32()
+            );
+            return RebuildFactorResolution {
+                factor: OversampleFactor::Off,
+                build: None,
+            };
+        }
         log::warn!(
             "NAM-Plug: SRI oversampling bank skipped — no retained model data; \
              falling back to the half-band oversampler"

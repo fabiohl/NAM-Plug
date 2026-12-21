@@ -38,6 +38,7 @@ fn make_restore_txn(generation: u64, gain: f32, mult_adj: f32) -> RestoreTxn {
             output_mult_adj: mult_adj,
             cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
             prewarm_cost_ns: None,
+            sri_swap: None,
         }),
         ir: Some(None),
         params: rt_gain(gain),
@@ -651,6 +652,7 @@ fn structural_classification_light_vs_heavy() {
             output_mult_adj: 1.0,
             cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
             prewarm_cost_ns: None,
+            sri_swap: None,
         },
         ClapParamPayload::LoadCabIr { pair: None },
         ClapParamPayload::RebuildCabNam {

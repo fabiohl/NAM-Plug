@@ -47,8 +47,8 @@ CARGO_BUILD_WARNINGS=allow cargo +nightly miri setup >"$CUR_LOG" 2>&1
 emit "PHASE: preflight PASS log=$CUR_LOG"
 
 # -Zmiri-disable-isolation: allow host clock / pseudo-sleeps.
-# -Zmiri-ignore-leaks: `RetiredBoxOverflow` intentionally leaks overwritten
-# shells by design (fail-closed overflow policy), so leak reports are expected.
+# -Zmiri-ignore-leaks: `RetiredBoxOverflow::push` intentionally leaks rejected
+# shells when full (zero-heap-drop RT policy), so leak reports are expected.
 export MIRIFLAGS="${MIRIFLAGS:--Zmiri-disable-isolation -Zmiri-ignore-leaks}"
 
 PHASE_NAME=retired_box; CUR_LOG="$LOG_DIR/miri-audit-retired-box.log"; phase retired_box

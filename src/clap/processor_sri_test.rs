@@ -3,7 +3,7 @@
 
 //! Coverage for the SRI (polyphase oversampling) adoption in the CLAP host.
 //!
-//! The tests pin the four invariants of Sprint 3:
+//! The tests pin four invariants:
 //!
 //! * **Zero-Touch** — `Off` never builds a bank, so the plugin keeps its
 //!   pre-SRI allocation footprint.
@@ -160,7 +160,7 @@ fn test_sri_bank_reports_memory_footprint() {
     );
 }
 
-// ── Sprint 6 — fechamento dos fallbacks (Linear / D1 / D4) ──
+// ── Fallbacks (`Linear` / D1 / D4) ──
 
 /// A `Linear` model must degrade the applied factor to `Off`: oversampling a
 /// linear system is an identity operation, so the requested rate-shift is
@@ -306,4 +306,526 @@ fn test_skip_classification_drives_the_degradation() {
     assert!(!SriBuildSkip::NoModelData.degrades_to_off());
     // The Zero-Touch path is not a degradation.
     assert!(!SriBuildSkip::FactorOff.degrades_to_off());
+}
+
+/// Hot-swapping a model with `X2` active must replace `sri_l`, retire the old
+/// bank via `GcItem::SriModelBank`, and keep `current_os_latency` and
+/// `applied_oversample_factor` synchronized.
+#[test]
+fn test_load_model_hot_swap_replaces_and_retires_sri_banks() {
+    use crate::clap::plugin::ClapParamPayload;
+    use crate::clap::processor::activate::sri::build_sri_swap_payload;
+    use clack_host::prelude::*;
+    use neural_amp_modeler_rs::common::diagnostics::SystemSnapshot;
+    use neural_amp_modeler_rs::common::spsc::GcItem;
+    use neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF;
+    use neural_amp_modeler_rs::dsp::resampler::NamResampler;
+    use neural_amp_modeler_rs::loader::LoadOptions;
+    use neural_amp_modeler_rs::loader::build::load_and_build_model;
+    use std::sync::atomic::Ordering;
+
+    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+    let model_path = test_util::model_path("wavenet_a1_standard.nam");
+    assert!(
+        model_path.exists(),
+        "wavenet_a1_standard.nam fixture missing"
+    );
+    let mut params = test_util::make_default_params(Some(model_path.clone()));
+    params.oversample = OversampleFactor::X2;
+    test_util::load_plugin_state(&mut instance, &params);
+    instance.call_on_main_thread_callback();
+
+    let stopped = instance
+        .activate(
+            |_, _| (),
+            PluginAudioConfiguration {
+                sample_rate: 48_000.0,
+                min_frames_count: 1,
+                max_frames_count: 512,
+            },
+        )
+        .expect("activate");
+    let mut started = stopped.start_processing().expect("start_processing");
+
+    let shared_ptr = test_util::extract_shared(&mut instance);
+    let raw_ptr = instance.plugin_handle().as_raw_ptr();
+    // SAFETY: `instance` stays alive for the duration of this test.
+    let mt = unsafe {
+        clack_plugin::extensions::wrapper::PluginWrapper::<crate::clap::NamClapPlugin>::handle(
+            raw_ptr,
+            |w| Ok(w.main_thread() as *const crate::clap::plugin::NamClapMainThread<'static>),
+        )
+        .unwrap()
+    };
+    // SAFETY: `shared_ptr` points into the live `instance` owned by this test; access uses atomics/interior mutability.
+    let shared = unsafe { &*shared_ptr };
+    assert_eq!(
+        shared.cold.current_os_latency.load(Ordering::Relaxed),
+        OS_NATIVE_X2
+    );
+    assert_eq!(
+        shared
+            .cold
+            .applied_oversample_factor
+            .load(Ordering::Relaxed),
+        OversampleFactor::X2.to_f32() as u32
+    );
+
+    let sys = SystemSnapshot::capture();
+    let pair = load_and_build_model(&model_path, &sys, false, LoadOptions::default())
+        .expect("reload fixture");
+    let sri_swap = build_sri_swap_payload(
+        pair.model_data().map(std::sync::Arc::as_ref),
+        OversampleFactor::X2,
+        MAX_RESAMP_BUF,
+        false,
+        false,
+        true,
+    );
+    assert!(sri_swap.banks.is_some());
+
+    let mut bufs = test_util::MonoTestBuffers::new(512, 0.0);
+    // Warm-up: drain deferred LoadModel from activate() -> flush_pending_model().
+    {
+        let mut input_channels = [bufs.in_buf.as_mut_slice()];
+        let input_audio = bufs.input_ports.with_input_buffers([AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_input_only(
+                input_channels.iter_mut().map(InputChannel::constant),
+            ),
+        }]);
+        let output_channels = [bufs.out_buf.as_mut_slice()];
+        let mut output_audio = bufs.output_ports.with_output_buffers([AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_output_only(output_channels.into_iter()),
+        }]);
+        let input_events = InputEvents::empty();
+        let mut output_events = OutputEvents::from_buffer(&mut bufs.output_events_buffer);
+        let _ = started
+            .process(
+                &input_audio,
+                &mut output_audio,
+                &input_events,
+                &mut output_events,
+                None,
+                None,
+            )
+            .expect("warmup process");
+    }
+    // SAFETY: `mt` points into the live `instance` owned by this test; access uses `&self` interior mutability.
+    while unsafe { &*mt }.gc_rx.borrow_mut().pop().is_ok() {}
+
+    let generation = shared.cold.allocate_model_generation();
+    // SAFETY: `mt` points into the live `instance` owned by this test; access uses `&self` interior mutability.
+    unsafe { &*mt }
+        .cmd_producer
+        .borrow_mut()
+        .push_command(ClapParamPayload::LoadModel {
+            generation,
+            model_l: pair.model_l,
+            model_r: None,
+            new_resampler: Box::new(NamResampler::new(48_000, 48_000).expect("resampler")),
+            new_stream: crate::clap::plugin::build_stream_adapter(48_000, 48_000, 512)
+                .expect("stream"),
+            model_rate: 48_000,
+            input_mult_adj: 1.0,
+            output_mult_adj: 1.0,
+            cal_meta: crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
+            prewarm_cost_ns: None,
+            sri_swap: Some(sri_swap),
+        })
+        .expect("push LoadModel");
+
+    let mut input_channels = [bufs.in_buf.as_mut_slice()];
+    let input_audio = bufs.input_ports.with_input_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_input_only(
+            input_channels.iter_mut().map(InputChannel::constant),
+        ),
+    }]);
+    let output_channels = [bufs.out_buf.as_mut_slice()];
+    let mut output_audio = bufs.output_ports.with_output_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_output_only(output_channels.into_iter()),
+    }]);
+    let input_events = InputEvents::empty();
+    let mut output_events = OutputEvents::from_buffer(&mut bufs.output_events_buffer);
+    let _ = started
+        .process(
+            &input_audio,
+            &mut output_audio,
+            &input_events,
+            &mut output_events,
+            None,
+            None,
+        )
+        .expect("process");
+
+    let mut retired_sri_count = 0usize;
+    // SAFETY: `mt` points into the live `instance` owned by this test; access uses `&self` interior mutability.
+    while let Ok(item) = unsafe { &*mt }.gc_rx.borrow_mut().pop() {
+        if matches!(item, GcItem::SriModelBank(_)) {
+            retired_sri_count += 1;
+        }
+    }
+    // `wavenet_a1_standard.nam` activates in Dual-Mono (`sri_l` + `sri_r`), so
+    // replacing it with a mono payload (`r: None`) must retire both old banks
+    // via `GcItem::SriModelBank` without dropping on the audio thread.
+    assert_eq!(
+        retired_sri_count, 2,
+        "previous SriModelBank pair (L + R) must be retired via GcItem::SriModelBank"
+    );
+    assert_eq!(
+        shared.cold.current_os_latency.load(Ordering::Relaxed),
+        OS_NATIVE_X2
+    );
+    assert_eq!(
+        shared
+            .cold
+            .applied_oversample_factor
+            .load(Ordering::Relaxed),
+        OversampleFactor::X2.to_f32() as u32
+    );
+
+    let stopped = started.stop_processing();
+    instance.deactivate(stopped);
+}
+
+/// Loading a `Linear` model while `X4` is active changes the effective amp
+/// latency (`18 spl -> 0 spl`) and must therefore stage the swap + request a
+/// host restart instead of hot-swapping mid-stream.
+#[test]
+fn test_load_model_degrading_linear_stages_restart_and_clears_sri() {
+    use clack_host::prelude::*;
+    use std::sync::atomic::Ordering;
+
+    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+    let wavenet_path = test_util::model_path("wavenet_a1_standard.nam");
+    let linear_path = test_util::model_path("linear_mono.nam");
+    let mut params = test_util::make_default_params(Some(wavenet_path));
+    params.oversample = OversampleFactor::X4;
+    test_util::load_plugin_state(&mut instance, &params);
+    instance.call_on_main_thread_callback();
+
+    let stopped = instance
+        .activate(
+            |_, _| (),
+            PluginAudioConfiguration {
+                sample_rate: 48_000.0,
+                min_frames_count: 1,
+                max_frames_count: 512,
+            },
+        )
+        .expect("activate");
+    let shared_ptr = test_util::extract_shared(&mut instance);
+    let raw_ptr = instance.plugin_handle().as_raw_ptr();
+    // SAFETY: `instance` stays alive for the duration of this test.
+    let mt = unsafe {
+        clack_plugin::extensions::wrapper::PluginWrapper::<crate::clap::NamClapPlugin>::handle(
+            raw_ptr,
+            |w| Ok(w.main_thread() as *const crate::clap::plugin::NamClapMainThread<'static>),
+        )
+        .unwrap()
+    };
+    // SAFETY: `shared_ptr` points into the live `instance` owned by this test; access uses atomics/interior mutability.
+    let shared = unsafe { &*shared_ptr };
+    assert_eq!(
+        shared.cold.current_os_latency.load(Ordering::Relaxed),
+        OS_NATIVE_X4
+    );
+
+    // SAFETY: `mt` points into the live `instance` owned by this test; access uses `&self` interior mutability.
+    unsafe { &*mt }
+        .load_model(&linear_path)
+        .expect("load linear_mono.nam");
+
+    // SAFETY: `mt` points into the live `instance` owned by this test; access uses `&self` interior mutability.
+    let staged = unsafe { &*mt }.staged_swap.borrow();
+    let staged_model = staged
+        .as_ref()
+        .and_then(|s| s.model.as_ref())
+        .expect("WaveNet X4 -> Linear 0 spl must stage the swap for host restart");
+    let sri_swap = staged_model
+        .sri_swap
+        .as_ref()
+        .expect("staged model must carry sri_swap");
+    assert!(sri_swap.banks.is_none());
+    assert_eq!(sri_swap.applied_factor, OversampleFactor::Off);
+    drop(staged);
+
+    // Clearing the model must reset topology flags and retained data.
+    // SAFETY: `mt` points into the live `instance` owned by this test; access uses `&self` interior mutability.
+    unsafe { &*mt }.clear_model().expect("clear_model");
+    assert!(!shared.cold.model_is_dual_mono.load(Ordering::Relaxed));
+    assert!(!shared.cold.model_is_coupled.load(Ordering::Relaxed));
+    assert!(
+        shared
+            .cold
+            .model_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+    );
+
+    instance.deactivate(stopped);
+}
+
+/// `reset_state()` must call `prewarm_reset()` on installed `SriModelBank`s and
+/// latch `prewarm_pending` so `sri_l` converges in lockstep with `model_l`.
+#[test]
+fn test_reset_state_prewarm_resets_sri_banks_in_lockstep() {
+    use clack_host::prelude::*;
+    use std::sync::atomic::Ordering;
+
+    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+    let model_path = test_util::model_path("wavenet_a1_standard.nam");
+    let mut params = test_util::make_default_params(Some(model_path));
+    params.oversample = OversampleFactor::X2;
+    test_util::load_plugin_state(&mut instance, &params);
+    instance.call_on_main_thread_callback();
+
+    let stopped = instance
+        .activate(
+            |_, _| (),
+            PluginAudioConfiguration {
+                sample_rate: 48_000.0,
+                min_frames_count: 1,
+                max_frames_count: 512,
+            },
+        )
+        .expect("activate");
+    let mut started = stopped.start_processing().expect("start_processing");
+    let shared_ptr = test_util::extract_shared(&mut instance);
+    // SAFETY: `shared_ptr` points into the live `instance` owned by this test; access uses atomics/interior mutability.
+    let shared = unsafe { &*shared_ptr };
+    assert_eq!(
+        shared.cold.current_os_latency.load(Ordering::Relaxed),
+        OS_NATIVE_X2
+    );
+
+    let mut bufs = test_util::MonoTestBuffers::new(512, 0.25);
+    let mut input_channels = [bufs.in_buf.as_mut_slice()];
+    let input_audio = bufs.input_ports.with_input_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_input_only(
+            input_channels.iter_mut().map(InputChannel::constant),
+        ),
+    }]);
+    let output_channels = [bufs.out_buf.as_mut_slice()];
+    let mut output_audio = bufs.output_ports.with_output_buffers([AudioPortBuffer {
+        latency: 0,
+        channels: AudioPortBufferType::f32_output_only(output_channels.into_iter()),
+    }]);
+    let input_events = InputEvents::empty();
+    let mut output_events = OutputEvents::from_buffer(&mut bufs.output_events_buffer);
+    let _ = started
+        .process(
+            &input_audio,
+            &mut output_audio,
+            &input_events,
+            &mut output_events,
+            None,
+            None,
+        )
+        .expect("dirty block");
+
+    let stopped = started.stop_processing();
+    let mut started = stopped.start_processing().expect("restart");
+    started.reset();
+    let raw_ptr = instance.plugin_handle().as_raw_ptr();
+    // SAFETY: `instance` stays alive; checking the reset latch immediately after `reset()`.
+    let prewarm_armed = unsafe {
+        clack_plugin::extensions::wrapper::PluginWrapper::<crate::clap::NamClapPlugin>::handle(
+            raw_ptr,
+            |w| Ok(w.audio_processor().unwrap().as_ref().prewarm_pending),
+        )
+        .unwrap()
+    };
+    assert!(
+        prewarm_armed,
+        "reset_state() must arm prewarm_pending when sri_l is installed"
+    );
+    assert!(
+        shared.rt_to_ui.prewarm_pending.load(Ordering::Relaxed),
+        "reset_state() must publish prewarm_pending telemetry"
+    );
+
+    let stopped = started.stop_processing();
+    instance.deactivate(stopped);
+}
+
+/// Builds a synthetic coupled `1→2` WaveNet `NamModelData` so tests exercise
+/// polyphase bank construction, stereo processing, reset, and clear without
+/// depending on an external binary fixture.
+fn synthetic_coupled_1x2_wavenet() -> neural_amp_modeler_rs::loader::nam_json::NamModelData {
+    let json = serde_json::json!({
+        "version": "0.5.4",
+        "architecture": "WaveNet",
+        "metadata": {},
+        "config": {
+            "layers": [{
+                "input_size": 1,
+                "condition_size": 1,
+                "head_size": 2,
+                "channels": 2,
+                "kernel_size": 2,
+                "dilations": [1],
+                "activation": "Tanh",
+                "gated": false,
+                "head_bias": true
+            }]
+        },
+        "weights": [
+            // rechannel: 2x1
+            0.5, -0.5,
+            // layer 0 conv: 2x2x2 = 8 + bias 2 = 10
+            0.2, 0.1, -0.1, 0.2, 0.1, -0.2, 0.2, 0.1, 0.0, 0.0,
+            // layer 0 input_mixin: 2x1 = 2
+            0.3, -0.3,
+            // layer 0 1x1: 2x2 = 4 + bias 2 = 6
+            0.1, 0.0, 0.0, 0.1, 0.0, 0.0,
+            // head_rechannel: 2x2 = 4 + bias 2 = 6
+            0.4, 0.1, -0.1, 0.4, 0.0, 0.0,
+            // head_scale: 1
+            0.8
+        ],
+        "sample_rate": 48000
+    });
+    serde_json::from_value(json).expect("synthetic 1x2 WaveNet config must parse")
+}
+
+/// Coupled mono-to-stereo `(1,2)` models build a single left bank (`r.is_none()`)
+/// for both `X2` and `X4`, report the native polyphase latency, and process
+/// finite stereo output without errors.
+#[test]
+fn test_sri_coupled_1x2_builds_single_bank_for_x2_and_x4() {
+    use crate::clap::processor::activate::sri::build_sri_banks;
+
+    let data = synthetic_coupled_1x2_wavenet();
+    for (factor, expected_latency) in [
+        (OversampleFactor::X2, OS_NATIVE_X2),
+        (OversampleFactor::X4, OS_NATIVE_X4),
+    ] {
+        let build = build_sri_banks(Some(&data), factor, 512, true)
+            .expect("coupled 1x2 WaveNet must build a polyphase bank");
+        assert!(build.l.is_coupled_1x2(), "bank must report coupled 1x2");
+        assert!(
+            build.r.is_none(),
+            "coupled 1x2 must never allocate a second (right) bank even in dual-mono mode"
+        );
+        assert_eq!(build.l.factor(), factor);
+        assert_eq!(
+            build.l.effective_latency_samples() as u32,
+            expected_latency,
+            "latency must match native polyphase delay for {factor:?}"
+        );
+
+        let mut bank = build.l;
+        let input = vec![0.15_f32; 64];
+        let mut out_l = vec![0.0_f32; 64];
+        let mut out_r = vec![0.0_f32; 64];
+        let written = bank.process_1to2(&input, &mut out_l, &mut out_r, None);
+        assert_eq!(written, input.len());
+        assert!(out_l.iter().all(|s| s.is_finite()));
+        assert!(out_r.iter().all(|s| s.is_finite()));
+        assert!(
+            out_l.iter().chain(&out_r).any(|&s| s != 0.0),
+            "coupled 1x2 bank must emit non-silent audio"
+        );
+
+        bank.reset(48_000, 512).expect("coupled 1x2 bank reset");
+        let mut post_reset_l = vec![0.0_f32; 64];
+        let mut post_reset_r = vec![0.0_f32; 64];
+        let written_after = bank.process_1to2(&input, &mut post_reset_l, &mut post_reset_r, None);
+        assert_eq!(written_after, input.len());
+        assert!(post_reset_l.iter().all(|s| s.is_finite()));
+        assert!(post_reset_r.iter().all(|s| s.is_finite()));
+    }
+}
+
+/// Clearing the active model drops any installed `1→2` SRI bank state and
+/// resets the reported oversampling latency to `0`.
+#[test]
+fn test_sri_coupled_1x2_clear_model_resets_latency() {
+    use crate::clap::host_harness::{
+        extract_plugin_main_thread, extract_plugin_shared, make_harness_audio_processor,
+        make_test_plugin_with_harness,
+    };
+    use clack_host::process::PluginAudioConfiguration;
+    use std::sync::atomic::Ordering;
+
+    let data = synthetic_coupled_1x2_wavenet();
+    let dir = std::env::temp_dir().join(format!("nam_plug_sri_1x2_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let model_path = dir.join("coupled_1x2_wavenet.nam");
+    std::fs::write(&model_path, serde_json::to_vec(&data).expect("serialize"))
+        .expect("write synthetic model");
+
+    let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
+    let mut params = test_util::make_default_params(Some(model_path));
+    params.oversample = OversampleFactor::X2;
+    let state_bytes = serde_json::to_vec(&params).expect("serialize params");
+    let state_ext = instance
+        .plugin_handle()
+        .get_extension::<clack_extensions::state::PluginState>()
+        .expect("PluginState extension");
+    state_ext
+        .load(&instance.plugin_handle(), &mut state_bytes.as_slice())
+        .expect("PluginState::load");
+    instance.call_on_main_thread_callback();
+
+    let stopped = instance
+        .activate(
+            {
+                let state = state.clone();
+                move |_, _| make_harness_audio_processor(&state)
+            },
+            PluginAudioConfiguration {
+                sample_rate: 48_000.0,
+                min_frames_count: 1,
+                max_frames_count: 512,
+            },
+        )
+        .expect("activate");
+    let shared_ptr = extract_plugin_shared(&mut instance);
+    // SAFETY: `shared_ptr` points into the live `instance` owned by this test.
+    let shared = unsafe { &*shared_ptr };
+    assert_eq!(
+        shared.cold.current_os_latency.load(Ordering::Relaxed),
+        OS_NATIVE_X2
+    );
+
+    let mt = extract_plugin_main_thread(&mut instance);
+    // SAFETY: `mt` points into the live `instance` owned by this test.
+    unsafe { &*mt }
+        .clear_model()
+        .expect("clear_model must succeed");
+    assert!(
+        !shared.cold.model_is_coupled.load(Ordering::Relaxed),
+        "clear_model must clear the coupled topology flag"
+    );
+    assert!(
+        shared
+            .cold
+            .model_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none(),
+        "clear_model must release retained model_data"
+    );
+    // Clearing a model that carried oversampling latency (`12 -> 0`) stages
+    // `SriSwapPayload::off()` for the host restart.
+    // SAFETY: `mt` points into the live `instance` owned by this test.
+    let staged = unsafe { &*mt }.staged_swap.borrow();
+    let sri_swap = staged
+        .as_ref()
+        .and_then(|s| s.model.as_ref())
+        .and_then(|m| m.sri_swap.as_ref())
+        .expect("clear_model must stage an SRI swap payload");
+    assert!(sri_swap.banks.is_none());
+    assert_eq!(sri_swap.applied_factor, OversampleFactor::Off);
+    drop(staged);
+
+    instance.deactivate(stopped);
+    let _ = std::fs::remove_dir_all(&dir);
 }

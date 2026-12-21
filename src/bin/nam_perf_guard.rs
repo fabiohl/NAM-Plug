@@ -2127,7 +2127,7 @@ fn run_compare(args: &[String]) -> ExitCode {
 }
 
 /// Canonical scenario matrix shared by `certify` and `smoke`.
-fn scenario_configs() -> [ScenarioConfig; 18] {
+fn scenario_configs() -> [ScenarioConfig; 20] {
     [
         ScenarioConfig {
             name: "WaveNet_A1_64_samp",
@@ -2324,6 +2324,28 @@ fn scenario_configs() -> [ScenarioConfig; 18] {
             stereo: true,
             oversample: OversampleFactor::Off,
             event_mode: ScenarioEventMode::ModelSwap,
+            block_size: 64,
+            sample_rate: 48000.0,
+        },
+        ScenarioConfig {
+            name: "Linear_1x2_Stereo_64_samp",
+            topology: "Linear 1x2 Planar Stereo",
+            fixture_file: Some("linear_1x2.nam"),
+            cab_fixture_file: None,
+            stereo: true,
+            oversample: OversampleFactor::Off,
+            event_mode: ScenarioEventMode::None,
+            block_size: 64,
+            sample_rate: 48000.0,
+        },
+        ScenarioConfig {
+            name: "WaveNet_A1_Stereo_Cab1x2_64_samp",
+            topology: "WaveNet A1 + Neural Cab (Linear 1x2)",
+            fixture_file: Some("wavenet_a1_standard.nam"),
+            cab_fixture_file: Some("linear_1x2.nam"),
+            stereo: true,
+            oversample: OversampleFactor::Off,
+            event_mode: ScenarioEventMode::None,
             block_size: 64,
             sample_rate: 48000.0,
         },

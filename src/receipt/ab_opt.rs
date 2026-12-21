@@ -18,11 +18,6 @@ pub const PROMOTION_MARGIN_PCT: f64 = 1.0;
 pub const BOLT_MAX_TAIL_REGRESSION_PCT: f64 = 10.0;
 pub const MARGIN_EPSILON: f64 = 1e-9;
 
-/// Retained for the receipt only, never used to decide a promotion.
-/// A BOLT promotion requires a strict non-tie win plus complete evidence,
-/// independently of this margin.
-pub const BOLT_GAIN_THRESHOLD_PCT_PENDING_PO: f64 = 5.0;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RunMetrics {
     pub p99: f64,
@@ -983,18 +978,6 @@ pub fn evaluate_ceremony(
     }
 
     doc.insert("ledger".to_string(), Value::Array(ledger));
-    doc.insert(
-        "bolt_gain_threshold_pct".to_string(),
-        json!(BOLT_GAIN_THRESHOLD_PCT_PENDING_PO),
-    );
-    doc.insert(
-        "bolt_gain_threshold_status".to_string(),
-        json!("pending_po_approval"),
-    );
-    doc.insert(
-        "bolt_gain_threshold_used_for_promotion".to_string(),
-        json!(false),
-    );
     doc.insert("min_bolt_gain_pct".to_string(), json!(min_bolt_gain_pct));
     doc.insert(
         "min_bolt_max_gain_pct".to_string(),

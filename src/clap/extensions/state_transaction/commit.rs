@@ -124,6 +124,27 @@ fn atomic_commit(
         None => false,
     };
 
+    let current_os_latency = main_thread
+        .shared
+        .cold
+        .current_os_latency
+        .load(Ordering::Relaxed);
+    let sri_os_latency_differs = match txn
+        .model
+        .as_ref()
+        .and_then(|m| m.sri_swap.as_ref().map(|s| (m.model_rate, s)))
+    {
+        Some((model_rate, sri_swap)) => {
+            let new_os_lat = neural_amp_modeler_rs::dsp::oversample::convert_os_latency_to_host(
+                sri_swap.native_latency_samples(),
+                host_rate,
+                model_rate,
+            );
+            new_os_lat != current_os_latency
+        }
+        None => false,
+    };
+
     let current_os = OversampleFactor::from_f32(
         main_thread
             .shared
@@ -138,7 +159,8 @@ fn atomic_commit(
     let os_differs =
         publish.params.oversample != current_os || pending_os != PendingRestartOs::None;
 
-    let latency_differs = stream_latency_differs || cabsim_latency_differs || os_differs;
+    let latency_differs =
+        stream_latency_differs || cabsim_latency_differs || os_differs || sri_os_latency_differs;
 
     if !latency_differs {
         // Same latency ⇒ continuous atomic restore through SPSC (ack-gated).

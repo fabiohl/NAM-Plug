@@ -87,8 +87,8 @@ x11rb = "0.14"
 name = "clap_bench"
 harness = false
 
-# Supplementary Sprint 5 suite for the DAW 1→2 amp/cabinet policy. Evidence
-# only; not part of the certified clap_bench contract.
+# Supplementary suite for the DAW 1→2 amp/cabinet policy. Evidence only; not
+# part of the certified clap_bench contract.
 [[bench]]
 name = "multichannel_clap"
 harness = false
@@ -153,9 +153,9 @@ panic = "unwind"
 # the single largest peak-memory operation in this repository and could OOM a
 # 16 GiB host. Thin LTO keeps cross-crate inlining while bounding memory.
 # Consequence: codegen differs from the shipped fat-LTO `release`/`dist`
-# binaries, so the operator must re-bootstrap the Criterion baseline
-# (`nam_perf_gate run --bootstrap-baseline`) before treating
-# `--check` as a regression signal.
+# binaries, so the operator must re-save the Criterion baseline
+# (`utils/perf-contract.sh --save`) before treating `--check` as a regression
+# signal.
 [profile.bench]
 lto = "thin"
 codegen-units = 1

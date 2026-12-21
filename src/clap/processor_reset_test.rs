@@ -1312,18 +1312,16 @@ mod tests {
     /// Validates the two-phase reset amortization:
     /// - **RT Budget Contract (fail-closed):** The combined wall-clock time of the phase-zero
     ///   `reset()` + the immediate first post-reset audio block — the first amortized drain
-    ///   callback (`64` samples @ 48 kHz) — is `assert!`ed per fixture: the LSTM/WaveNet A1
-    ///   families hold the universal callback budget (`p99 ≤ RT_BUDGET_NS` mono, `2 * RT_BUDGET_NS` stereo).
-    ///   The WaveNet A2 cascade inherently breaches this universal deadline due to engine structure
-    ///   (~2.1 ms p50 phase zero); it is formally documented as an architectural GAP (D-11 / S08.1)
-    ///   with known xrun risk rather than masking the breach with an artificially relaxed threshold.
+    ///   callback (`64` samples @ 48 kHz) — is `assert!`ed per fixture: LSTM, WaveNet A1, and
+    ///   WaveNet A2 all hold the universal callback budget (`p99 ≤ RT_BUDGET_NS` mono,
+    ///   `2 * RT_BUDGET_NS` stereo).
     /// - **In-place Zero Allocation:** Neither the phase-zero `reset()` nor the first drained
     ///   block allocate heap memory.
     /// - **Equivalence / Parity:** The first wet block after the window converges within the
     ///   `1e-6` tolerance of a freshly initialized instance.
     #[cfg(feature = "heap-audit")]
     #[test]
-    #[ignore = "timing/micro-latency certification: run in Phase 3 of utils/tests-long.sh on a pinned core with --test-threads=1"]
+    #[ignore = "timing/micro-latency certification: run in rt-heap phase (phase6) of utils/tests-long.sh on a pinned core with --test-threads=1"]
     fn test_reset_wall_clock_time_within_contract() {
         const TIMING_BLOCK: usize = 64;
         const N_ITERS: usize = 250;
@@ -1589,14 +1587,8 @@ mod tests {
                     RT_BUDGET_NS
                 };
 
-                let budget_label = match (fixture_name, layout_id) {
-                    ("a2_example.nam", CONFIG_ID_STEREO) => {
-                        "p99 ≤ 2.66 ms [ARCHITECTURAL GAP: A2 stereo breaches universal budget]"
-                    }
-                    ("a2_example.nam", _) => {
-                        "p99 ≤ 1.33 ms [ARCHITECTURAL GAP: A2 breaches universal budget]"
-                    }
-                    (_, CONFIG_ID_STEREO) => "p99 ≤ 2.66 ms (stereo universal RT budget)",
+                let budget_label = match layout_id {
+                    CONFIG_ID_STEREO => "p99 ≤ 2.66 ms (stereo universal RT budget)",
                     _ => "p99 ≤ 1.33 ms (universal RT budget)",
                 };
                 println!(
@@ -1616,28 +1608,12 @@ mod tests {
                 );
 
                 // Fail-closed budget gate: one assert per fixture for granular
-                // diagnostics (which family breached, by how much). LSTM/WaveNet
-                // A1 hold the universal RT callback budget on the p99 total.
-                // The A2 cascade inherently breaches the universal budget due to
-                // frozen engine v2.0.0 architecture; per S08.1 / D-11, relaxing this
-                // threshold to 4.0 ms / 8.0 ms is reverted, and A2 is recorded as a
-                // formal architectural GAP (GAP-RESET-A2-ENVELOPE).
-                match fixture_name {
-                    "a2_example.nam" => {
-                        println!(
-                            "[ARCHITECTURAL-GAP] {} ({}): p50={:.2} µs, p99={:.2} µs breaches universal RT budget ({:.2} µs). Formal GAP-RESET-A2-ENVELOPE.",
-                            fixture_name,
-                            layout_label,
-                            p50_total as f64 / 1_000.0,
-                            p99_total as f64 / 1_000.0,
-                            max_budget_universal as f64 / 1_000.0
-                        );
-                    }
-                    _ => assert!(
-                        p99_total <= max_budget_universal,
-                        "{fixture_name} ({layout_label}): p99 total {p99_total} ns excede {max_budget_universal} ns"
-                    ),
-                }
+                // diagnostics (which family breached, by how much). LSTM, WaveNet A1,
+                // and WaveNet A2 hold the universal RT callback budget on the p99 total.
+                assert!(
+                    p99_total <= max_budget_universal,
+                    "{fixture_name} ({layout_label}): p99 total {p99_total} ns excede {max_budget_universal} ns"
+                );
             }
         }
     }

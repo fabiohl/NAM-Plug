@@ -52,6 +52,10 @@ fn set_local_alloc_count(val: usize) {
 pub struct CountingAllocator;
 
 #[cfg(feature = "heap-audit")]
+#[expect(
+    unused_imports,
+    reason = "re-exports engine CountingAllocator for integration tests when heap-audit is enabled"
+)]
 pub use neural_amp_modeler_rs::common::alloc_audit::CountingAllocator;
 
 #[cfg(not(feature = "heap-audit"))]

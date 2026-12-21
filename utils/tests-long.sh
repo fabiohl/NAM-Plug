@@ -206,7 +206,7 @@ run_named() {
 # more cases than the single Cargo invocation the log parser can observe.
 subcase_count() {
     case "$1" in
-        *test_clap_parity_multi_rate) echo 9 ;;   # 3 fixtures x 3 host rates
+        *test_clap_parity_multi_rate) echo 12 ;;  # 4 fixtures x 3 host rates
         *test_clap_parity_oversample) echo 2 ;;   # X2 + X4
         *test_clap_parity_asymmetric_stereo) echo 2 ;; # L + R independent renders
         *) echo 1 ;;
@@ -310,6 +310,10 @@ if should_run "artifact"; then
                     art_rc=1
                 fi
             done
+            if run_named "artifact" "reference_parity_harness_test::self_reference_control" \
+                timeout --kill-after=30 "$art_to" cargo test --locked --features testing --test reference_parity_harness_test \
+                self_reference_control_matches_identical_instance -- --ignored --exact --nocapture
+            then art_cases=$((art_cases + 1)); else art_rc=1; fi
         fi
 
         # clap-validator if installed
@@ -523,6 +527,7 @@ if should_run "rt-heap"; then
         if run_rt_heap_test --lib test_structural_burst_p99_within_contract -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
         if run_rt_heap_test --lib processor_drain_latency_test -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 2)); fi
         if run_rt_heap_test --lib test_reset_wall_clock_time_within_contract -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
+        if run_rt_heap_test --lib measure_non_finite_containment_callback_distribution -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
     fi
 
     close_phase "phase6" "rt-heap" "$rt_rc" "$plog" $(( (SECONDS - t_start) * 1000 )) "$rt_cases" false "$rt_gaps"

@@ -22,12 +22,66 @@ use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
 use neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ScheduledEvent {
     pub(crate) time: usize,
     pub(crate) param_id: u32,
     pub(crate) value: f32,
     pub(crate) is_mod: bool,
+}
+
+/// Fixed-capacity event buffer allocated once off-RT in `activate()`.
+///
+/// Unlike `Vec<ScheduledEvent>`, `push_checked` never references
+/// `RawVec::grow_one`, guaranteeing zero heap-growth calls appear in the
+/// compiled RT hot path on any architecture.
+pub(crate) struct ScheduledEventBuf {
+    storage: Box<[ScheduledEvent]>,
+    len: usize,
+}
+
+impl ScheduledEventBuf {
+    /// Wraps a pre-allocated slice produced off-RT (e.g., in `activate()`).
+    pub(crate) fn from_storage(storage: Box<[ScheduledEvent]>) -> Self {
+        Self { storage, len: 0 }
+    }
+
+    #[inline(always)]
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    #[inline(always)]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline(always)]
+    pub(crate) fn push_checked(&mut self, event: ScheduledEvent) -> bool {
+        if let Some(slot) = self.storage.get_mut(self.len) {
+            *slot = event;
+            self.len += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl std::ops::Index<usize> for ScheduledEventBuf {
+    type Output = ScheduledEvent;
+
+    #[inline(always)]
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.storage[..self.len][index]
+    }
+}
+
+impl std::ops::IndexMut<usize> for ScheduledEventBuf {
+    #[inline(always)]
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        &mut self.storage[..self.len][index]
+    }
 }
 
 /// One intra-sub-block gain targeting step produced while fusing a run of

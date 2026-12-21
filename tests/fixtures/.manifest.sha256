@@ -13,6 +13,7 @@
 f6950250ede1303eadf416e03de53f7e9a0061b6d8417116f8813644021e75a5  logs/parity_wrapped_nocapture_pass.log
 2d2d744516dc0197737a2c5001010429692d4cb20d72b08264781de626fcf4ca  models/a2_example.nam
 422bf2dae9d72a1dd0ae6bbbfe8739fc12086193c09ef5a0936b8db4d531b90c  models/cabsim_ir_pgo.wav
+af46f05270ffac608b47707d89e059bb380aff675ecef8ad2093a909ae6b1221  models/convnet_test.nam
 df9f78c49f49c2bb32411df47e3f53746075adb206b92d017e06379d1e56234a  models/lstm.nam
 b17a4315b7fce2ecf2e71611b47af4e6495d9c80ee601ceaf1c4be3b329db9c9  models/linear_1x2.nam
 95449b7337b9e5f74ae4ba09a59de1e6774a65fd3a9699b8039fcbb3524284bb  models/linear_mono.nam
@@ -22,6 +23,7 @@ b78568bb0b042ef6aa09600b4b62153c0bcd7e3694f131aa85ef38083df18fe6  models/wavenet
 771ed6813ebfca873f649aef160ba348bd1904aac9af5d2ff3bed948c7c65aa5  models/wavenet_post_head_k13.nam
 
 # MODEL-REGISTRY: a2_example.nam
+# MODEL-REGISTRY: convnet_test.nam
 # MODEL-REGISTRY: lstm.nam
 # MODEL-REGISTRY: linear_1x2.nam
 # MODEL-REGISTRY: linear_mono.nam
@@ -33,6 +35,7 @@ b78568bb0b042ef6aa09600b4b62153c0bcd7e3694f131aa85ef38083df18fe6  models/wavenet
 # Provenance:
 #   models/wavenet_a1_standard.nam — Official Real; WaveNet A1 (CH=16) CC0 / S. Atkinson.
 #   models/a2_example.nam          — Synthetic; SlimmableContainer A2, Apache-2.0 / generate_a2_fixtures.py.
+#   models/convnet_test.nam        — Distributed engine fixture (Apache-2.0); ConvNet (CH=8, 6 blocks, batchnorm, Tanh), copied verbatim from NeuralAmpModeler-rs tests/fixtures/models.
 #   models/lstm.nam                — Official Real; LSTM (1 layer, H=3) CC0 / S. Atkinson.
 #   models/slimmable_wavenet.nam   — Distributed engine fixture (Apache-2.0); Slimmable single-net WaveNet, inference-only, copied verbatim from NeuralAmpModeler-rs tests/fixtures/models.
 #   models/linear_mono.nam         — Distributed engine fixture (Apache-2.0); Linear (1,1) mono architecture, copied verbatim from NeuralAmpModeler-rs tests/fixtures/models/linear_nobias.nam.

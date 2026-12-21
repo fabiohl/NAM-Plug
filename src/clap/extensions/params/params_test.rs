@@ -14,8 +14,8 @@ use clack_plugin::prelude::ClapId;
 
 use std::collections::HashSet;
 
-/// T-D.1 (a): Após carga de modelo via load_model, o rescan pedido
-/// pelo plugin ao host DEVE conter `VALUES | TEXT` (F-05).
+/// After loading a model via `load_model`, the rescan requested from the host
+/// must contain `VALUES | TEXT`.
 #[test]
 fn test_model_load_rescan_includes_values_and_text() {
     let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
@@ -67,8 +67,8 @@ fn test_model_load_rescan_includes_values_and_text() {
     }
 }
 
-/// T-D.1 (a): Após restauração de estado (PluginState::load), o rescan pedido
-/// pelo plugin ao host DEVE conter `VALUES | TEXT` (F-05).
+/// After state restoration (`PluginState::load`), the rescan requested from
+/// the host must contain `VALUES | TEXT`.
 #[test]
 fn test_state_restore_rescan_includes_values_and_text() {
     let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
@@ -113,9 +113,9 @@ fn test_state_restore_rescan_includes_values_and_text() {
     }
 }
 
-/// T-D.1 (b): Os 4 parâmetros discretos (`Adaptive Compute`, `Slim Override`,
-/// `Oversampling`, `Activation Precision`) DEVEM ter `IS_ENUM` e `IS_STEPPED`,
-/// e `value_to_text()` não pode ser vazio nem duplicado em todo o domínio [min, max] (F-04).
+/// The four discrete parameters (`Adaptive Compute`, `Slim Override`,
+/// `Oversampling`, `Activation Precision`) must set `IS_ENUM` and `IS_STEPPED`,
+/// and `value_to_text()` must be non-empty and distinct across `[min, max]`.
 #[test]
 fn test_four_enum_parameters_flags_and_distinct_text_in_domain() {
     let (_entry, _host_info, mut instance) = test_util::make_test_plugin();

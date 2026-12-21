@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # lints.sh — Análise estática, formatação e conformidade textual. Classe A.
 # Uso: utils/lints.sh
-# Orçamento: 130         # +15: margem preventiva cross_target bidirecional e scan spdx
+# Orçamento: 140         # +10: isolation guard (.agents/|xerj) in phase_policies
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -103,6 +103,23 @@ phase_policies() {
       echo "ERROR: Version mismatch between Cargo.toml ($cargo_ver) and $metainfo_file ($xml_ver)!" >&2
       exit 1
     fi
+  fi
+
+  local leak_hits
+  leak_hits=$(git ls-files -- ':(exclude)utils/lints.sh' 'src/' 'tests/' 'docs/' 'README.md' 'CHANGELOG.md' 'packaging/' 'utils/' \
+    | xargs -r grep -En '\.agents/|xerj' || true)
+  if [ -n "$leak_hits" ]; then
+    echo "ERROR: Private governance reference (.agents/ or xerj) leaked in tracked files:" >&2
+    echo "$leak_hits" >&2
+    exit 1
+  fi
+  local sprint_hits
+  sprint_hits=$(git ls-files -- ':(exclude)utils/lints.sh' ':(exclude)CHANGELOG.md' 'src/' 'tests/' 'benches/' 'docs/' 'README.md' 'Cargo.toml' 'packaging/' 'utils/' \
+    | xargs -r grep -En '\bSprint [0-9]+\b' || true)
+  if [ -n "$sprint_hits" ]; then
+    echo "ERROR: Ephemeral Sprint reference leaked outside CHANGELOG.md:" >&2
+    echo "$sprint_hits" >&2
+    exit 1
   fi
 }
 run_step policies phase_policies

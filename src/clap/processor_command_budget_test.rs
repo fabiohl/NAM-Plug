@@ -528,7 +528,7 @@ fn test_structural_burst_deferral_counts_deterministic() {
 /// cost negligible so the measurement isolates the *drain* cost.
 #[cfg(feature = "heap-audit")]
 #[test]
-#[ignore = "timing/micro-latency certification: run in Phase 3 of utils/tests-long.sh on a pinned core with --test-threads=1"]
+#[ignore = "timing/micro-latency certification: run in rt-heap phase (phase6) of utils/tests-long.sh on a pinned core with --test-threads=1"]
 fn test_structural_burst_p99_within_contract() {
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
     let (mut started, shared_ptr, main_thread_ptr) = activate_plugin(&mut plugin_instance, 64);

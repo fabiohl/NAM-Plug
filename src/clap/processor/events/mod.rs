@@ -18,6 +18,11 @@ use std::sync::atomic::Ordering;
 
 impl<'a> NamClapProcessor<'a> {
     /// Processes SPSC payloads, GUI parameter sync, latency, and render mode.
+    // Keep out-of-line (matching `handle_prewarm_pending`): on aarch64 PGO,
+    // inlining `process_events` inside `process()`'s `catch_unwind` closure
+    // bloats `process()` ~9x and folds the unwind landing pad's
+    // `Option<Box<SlimmableRebuild>>` drop glue into the audited `process()` body.
+    #[inline(never)]
     pub(super) fn process_events(&mut self, output: &mut OutputEvents) {
         self.shared.write_gui_events(output);
 
@@ -248,6 +253,8 @@ macro_rules! slimmable_swap_parts {
             $crate::clap::processor::events::SlimmableSwapHandler {
                 model_l: &mut $s.model_l,
                 model_r: &mut $s.model_r,
+                sri_l: &mut $s.sri_l,
+                sri_r: &mut $s.sri_r,
                 model_generation: &$s.model_generation,
                 shared: $s.shared,
                 box_gc: $crate::clap::plugin::retired_box::RetiredBoxSink {

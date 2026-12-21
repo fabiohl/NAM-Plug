@@ -230,7 +230,15 @@ ENV_LOG="$LOG_DIR/build-release-env_verify.log"
 } 2>&1 | tee "$ENV_LOG"
 
 VERSION=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml 2>/dev/null || echo "1.0.0")
-ARCHIVE_NAME="nam-plug-${VERSION}-linux-x86_64"
+case "$(uname -m)" in
+    x86_64)  ARCH_TAG="linux-x86_64" ;;
+    aarch64) ARCH_TAG="linux-aarch64" ;;
+    *)
+        echo "Unsupported host architecture: $(uname -m) (expected x86_64 or aarch64)" >&2
+        exit 2
+        ;;
+esac
+ARCHIVE_NAME="nam-plug-${VERSION}-${ARCH_TAG}"
 TARBALL="$DIST_DIR/${ARCHIVE_NAME}.tar.zst"
 FLATPAK_BUNDLE="$DIST_DIR/${ARCHIVE_NAME}.flatpak"
 

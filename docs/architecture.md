@@ -131,7 +131,7 @@ Core DSP neural inference is mono by definition. Buffer extraction and VU meteri
 
 ### 3.2 Parameter Surface Catalog
 
-Exposed via `src/clap/extensions/params/` and synchronized via `src/clap/processor/params.rs` (using engine parameters from `RtProcessingParams`). Parameter IDs are `u32` constants (`PARAM_*`, 0–17):
+Exposed via `src/clap/extensions/params/` and synchronized via `src/clap/processor/params.rs` (using engine parameters from `RtProcessingParams`). Parameter IDs are `u32` constants (`PARAM_*`, 0–18; 19 parameters total):
 
 | Parameter                | ID                             | Type    | Range / Options                                                 | Description                                                                                                          |
 |:------------------------ |:------------------------------ |:------- |:--------------------------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------- |
@@ -153,6 +153,7 @@ Exposed via `src/clap/extensions/params/` and synchronized via `src/clap/process
 | **DC Blocker**           | `dc_blocker` (15)              | Binary  | `0.0` (Off) / `1.0` (On / v3 default)                           | Post-IR 5 Hz `f64` TDF-II DC blocker.                                                                                |
 | **Gate Active**          | `gate_active` (16)             | Binary  | `0.0` (Inactive / v3 default) / `1.0` (Active)                  | Dedicated gate enable; threshold is preserved while inactive.                                                        |
 | **Output Limit**         | `output_limit` (17)            | Stepped | `0` `Off` (default), `1` `Clamp`, `2` `SoftClip`                | Zero-latency playback protection (true-peak is standalone-only to avoid hidden PDC).                                 |
+| **Gate Profile**         | `gate_profile` (18)            | Binary  | `0.0` (Off / default) / `1.0` (On, `-80 dB` profile)            | Selects the `-80 dB` Musical gate profile while preserving base `Gate Threshold` and `Gate Active` (`StateEnvelope` v4). |
 
 The table lists the host-facing (authoritative) ranges and defaults. The GUI uses the same ranges (`INPUT` −24 to +24 dB, `OUTPUT` −48 to +24 dB); values written by the GUI are clamped by the parameter layer (`src/clap/extensions/params/mod.rs`). Legacy `v0`–`v2` states preserve their historical defaults and are soft-clamped only when outside the unified range.
 
@@ -172,9 +173,7 @@ Every asset reference persisted in state **must** carry its SHA-256 hex digest (
 | **Legacy Presets (No Hash)**           | Rejected during automatic restore. Users migrate presets via the explicit GUI action — loading the model/IR file via the dialog recomputes the digest and saves an updated preset.                                                                                                                                                                                  |
 | **State Save**                         | `state.save` and `state-context.save` refuse to persist any asset reference lacking a well-formed digest.                                                                                                                                                                                                                                                           |
 
-All adoption paths compute the digest up-front and **fail closed** if it cannot be computed (e.g., file exceeding the 256 MiB streaming-hash limit). An asset without a digest is never adopted and never persisted.
-
-> **GAP-IR-INMEMORY-DECODE:** IR bytes are read once, bounded by 256 MiB, hashed, and staged to an exclusively-created private temp file (`create_new`, removed on every exit path) before `CabSimIr::load` decodes them. The pinned engine (`NeuralAmpModeler-rs` 4.0.0) exposes no `load_from_bytes` API for WAV IRs, so a true in-memory decode cannot be implemented without expanding engine scope. The temp round-trip is content-safe (the verified buffer is written verbatim, never re-read from the source path), but it remains a documented residual GAP; removing it requires a new engine API.
+All adoption paths compute the digest up-front and **fail closed** if it cannot be computed (e.g., file exceeding the 256 MiB streaming-hash limit). An asset without a digest is never adopted and never persisted. Verified WAV IR bytes are decoded in memory via `NeuralAmpModeler-rs` 5.0's `CabSimLoadedIr` API with zero temporary-file round-trip.
 
 ---
 
@@ -193,7 +192,7 @@ Extensions are registered in `declare_extensions()` (`src/clap/plugin/mod.rs`) v
 | `clap_plugin_state_context`           | `src/clap/extensions/state_context.rs`          | Context-aware state restore (distinguishes portable presets vs. project duplicates).        |
 | `clap_plugin_latency`                 | `src/clap/extensions/latency.rs`                | Dynamic latency reporting (resampler + oversample + CabSim total delay).                    |
 | `clap_plugin_track_info`              | `src/clap/extensions/track_info.rs`             | Host track color synchronization to GUI accent theme.                                       |
-| `clap_plugin_remote_controls`         | `src/clap/extensions/remote_controls.rs`        | "Main" and "Gate" control pages for hardware controllers / DAW device panels.               |
+| `clap_plugin_remote_controls`         | `src/clap/extensions/remote_controls.rs`        | Three 8-slot control pages (*Gain & Gate*, *Calibration & Cabinet*, *Quality & Protection*). |
 | `clap_plugin_param_indication`        | `src/clap/extensions/param_indication.rs`       | GUI visual cues for mapped/automated/overridden parameter status.                           |
 | `clap_plugin_preset_load`             | `src/clap/extensions/preset_load.rs`            | Direct model loading (`.nam`/`.namb`) from host preset browser.                             |
 | `clap_plugin_render`                  | `src/clap/extensions/render.rs`                 | Offline render detection. Forces `AdaptiveCompute::Off` + `Standard` activation precision.  |
@@ -202,7 +201,7 @@ Extensions are registered in `declare_extensions()` (`src/clap/plugin/mod.rs`) v
 | `clap_plugin_gui`                     | `src/clap/extensions/gui.rs`                    | Hardware-accelerated Slint GUI with native X11 XEmbed embedding and floating fallback.      |
 
 > [!NOTE]
-> `clap_plugin_track_info` and `clap_plugin_param_indication` are fully negotiated and their data is stored in shared state (e.g., `track_accent_color`), but the current Slint GUI does not yet render track-color accents or mapping/automation indications.
+> `clap_plugin_track_info` drives a 2 px header accent strip (`track_accent_color`), and `clap_plugin_param_indication` renders mapping/automation/override rings and corner dots on the `INPUT`, `OUTPUT`, and `GATE` knobs in the Slint GUI.
 
 Besides the plugin factory, `NamEntry` (`src/clap/entry.rs`) registers a **preset discovery factory** (`NamPresetDiscoveryFactory`, `src/clap/factory/preset_discovery.rs`) that serves `.nam`/`.namb` model metadata from `~/.nam/models` to host browsers. Using `IndexerInfo` at `create_provider()` time, it declares `CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN` (with per-file `load_key` metadata) for PreSonus/Fender indexers and `CLAP_PRESET_DISCOVERY_LOCATION_FILE` for Bitwig Studio and other standard indexers, while `PluginPresetLoadImpl::load_from_location` (`src/clap/extensions/preset_load.rs`) accepts both location kinds symmetrically and preserves `PresetLocationOrigin` across asynchronous model load notifications.
 
@@ -554,10 +553,10 @@ result is bit-identical to the dilated graph but free of the shift.
 2. **Zero-Touch `Off`:** `OversampleFactor::Off` never builds a bank: the whole
    path is skipped, so the plugin keeps exactly the same allocation footprint
    it had before SRI was adopted.
-3. **Coupled-Topology Fallback (D1):** `SriModelBank` is a mono-only
-   construct (`M` independent mono instances, one per polyphase class). The
-   delivery therefore covers mono `(1,1)` models and True Dual-Mono
-   (`1×1 + 1×1`) pairs. Coupled topologies — `(1,2)`, `(2,1)` and `(2,2)` —
+3. **Coupled-Topology Support and Fallback (D1):** `SriModelBank` supports
+   mono `(1,1)` models, True Dual-Mono (`1×1 + 1×1`) pairs, and coupled
+   mono-to-stereo `(1,2)` models (with two independent half-band decimators
+   inside the bank). Multi-input coupled topologies — `(2,1)` and `(2,2)` —
    fall back to `Off` with an explicit warning and telemetry. The fallback is
    *fail-safe*: the plugin keeps running and the applied factor is the one the
    bank actually applied, so the UI never advertises a factor that was not in
@@ -580,7 +579,7 @@ result is bit-identical to the dilated graph but free of the shift.
 
 To reconcile CLAP synchronous reset requirements with hard real-time deadlines:
 
-1. **Phase Zero (Synchronous `reset()`):** Calls `NamModel::prewarm_reset()` in-place for active models (`model_l` and `model_r`), clearing filter/delay-line histories, phases, FIFOs, and smoothers without heap allocations. Rate/buffer bookkeeping is preserved. For LSTM and WaveNet A1, phase-zero runtime is < 50 µs, fully satisfying the universal real-time callback budget (p99 ≤ 1.33 ms @ 48 kHz). For WaveNet A2 cascade, the frozen engine structure requires ~2.1 ms p50 for phase zero (~3.2 ms total mono / ~6.4 ms total stereo dual-mono), which inherently breaches the universal 1.33 ms RT budget. This is formally classified as an architectural GAP (GAP-RESET-A2-ENVELOPE), with documented risk of xruns during seek/reset on quantum ≤ 64 frames @ 48 kHz (or ≤ 128 @ 96 kHz). Relaxing the budget to manufacture a PASS is prohibited.
+1. **Phase Zero (Synchronous `reset()`):** Calls `NamModel::prewarm_reset()` in-place for active models (`model_l` and `model_r`), clearing filter/delay-line histories, phases, FIFOs, and smoothers without heap allocations. Rate/buffer bookkeeping is preserved. LSTM, WaveNet A1, and WaveNet A2 all satisfy the universal real-time callback budget (`p99 ≤ 1.33 ms` mono / `≤ 2.66 ms` stereo @ 48 kHz; diagnostic `release-nolto` measurement for `a2_example.nam`: mono `p50=110.63 µs, p99=144.92 µs`; stereo `p50=154.28 µs, p99=214.13 µs`, pending final pinned-core certification in `utils/tests-long.sh` `rt-heap` phase).
 2. **Phase One (Proportional Prewarm Amortization):** The stabilization zero feed is amortized across subsequent audio callbacks using `compute_prewarm_step()`. The step scales dynamically with callback frame count and is strictly bounded by the callback period safety margin (75% budget minus overhead). In dual-mono mode (`chains = 2`), the sample step budget is scaled by active chains so that stepping both models never exceeds the real-time deadline.
 3. **Liveness & Zero-Budget Starvation Fallback:** When host callbacks are too small to fit even a single sample without breaching RT deadlines (`available_ns < step_cost_ns`), prewarm work is deferred (`step = 0`) to preserve the audio deadline and output remains strictly on the latency-compensated dry path (`process_dry_contained_block`). If zero-budget callbacks persist, upon reaching `PREWARM_ZERO_BUDGET_STARVATION_LIMIT` (64 callbacks), the transition triggers a single host callback request (`host.request_callback()`) and increments `prewarm_starvation_epoch` telemetry. Subsequent zero-budget callbacks do NOT re-request host callbacks, preventing callback storms. Any elevated EWMA sample cost is cleared to retry against conservative table costs. When the host resumes standard quantum, prewarm converges deterministically and wet processing commences with deterministic parity matching a fresh instance.
 
@@ -649,16 +648,23 @@ Operational warnings are derived off-RT from `ColdShared::ui_alert_bits` and dis
 
 - Captures processor poisoning, host contract violations, CabSim errors, resampler rebuild failures, dynamic CPU degradation, and non-finite input events (3-second hold).
 
-### 7.3 Persistent GUI Worker & Bounded Teardown (`nam-gui-reaper`)
+### 7.3 Process-Shared GUI Worker & Bounded Teardown (`nam-gui-reaper`)
 
-**Thread-Pinning Rationale:** Slint 1.19 binds its platform, event loop, and window hooks to the thread that first initializes it. Creating a new thread per window open/close cycle causes `SetPlatformError`. NAM-Plug therefore runs **one** persistent `"nam-slint-gui"` thread per plugin instance.
+**Thread-Pinning Rationale:** Slint 1.19 binds its platform, event loop, and window hooks to the thread that first initializes it. In in-process CLAP hosts loading multiple or recreated instances, spawning a thread per window or per plugin instance causes `SetPlatformError` ("The Slint platform was initialized in another thread"). NAM-Plug therefore runs **one** process-shared `"nam-slint-gui"` thread for the lifetime of `NamEntry`, even when zero plugin instances are open.
+
+**Shared Event Loop & Per-Instance Isolation:**
+
+- The shared worker initializes the Slint/winit backend once on demand and runs `slint::run_event_loop_until_quit()`, draining commands queued from any host main thread via `slint::invoke_from_event_loop`.
+- Each window generation receives a monotonic `WindowGenId`. Non-`Send` `MainWindow` and `SlintViewModel` values live strictly inside a `thread_local!` map on the `"nam-slint-gui"` thread.
+- `OpenWindow` runs serially on the GUI thread: it writes the target X11 parent id to `x11_embed`, calls `MainWindow::new()` inside `catch_unwind`, and restores `EMBED_TARGET = 0` immediately via an RAII guard, eliminating races on the process-global XEmbed hook.
+- Mixed-backend requests (`BACKEND_KIND` pinned to non-X11 vs. embedded X11) fail closed before enqueuing `OpenWindow`.
 
 **Teardown Protocol:**
 
-1. The host invokes `gui.destroy()` or the user closes the window.
-2. The plugin closes the window (`slint::quit_event_loop()`), while the worker thread remains alive for subsequent `create()` calls.
-3. The worker releases UI components and executes one drained loop iteration to ensure winit's queued `XDestroyWindow` reaches the X server, preventing orphan windows.
-4. Upon **instance destruction**, the worker is joined with a bounded 2000 ms timeout. If the window backend delays release, the handle is handed off to a detached background thread (`"nam-gui-reaper"`), ensuring the DAW main thread is never blocked.
+1. When the host invokes `gui.destroy()`, the user closes the window, or a plugin instance is destroyed, `CloseWindow { gen_id }` removes only that instance's entry from the map, drops its `SlintViewModel` (and telemetry timer), hides and drops the window inside `catch_unwind`, and sends an acknowledgement within a bounded 2000 ms timeout. It **never** calls `slint::quit_event_loop()`, so sibling instances keep running unaffected.
+2. During instance destruction, `alive_fence` is lowered before `CloseWindow`, ensuring any residual callback becomes a no-op even if the acknowledgement times out.
+3. When the last loaded `NamEntry` drops with zero open windows, the plugin enqueues `Shutdown` (`slint::quit_event_loop()`) and joins the shared worker with a bounded 2000 ms timeout, falling back to a detached `"nam-gui-reaper"` thread if the backend delays release.
+4. **Known Slint 1.19 Limit (`deinit()` → `init()` without `dlclose()`):** Once the process-global event loop has exited during `deinit()`, Slint 1.19 does not support re-initializing the platform in the same process without an intervening `dlclose()`. Subsequent `open_window()` / `set_parent()` calls return an honest error instead of panicking or hanging.
 
 ### 7.4 Asynchronous Model Loader (`nam-model-loader`)
 
@@ -689,6 +695,7 @@ NAM-Plug supports native X11 window embedding (XEmbed) under Linux using Slint's
   - *Custom WindowAdapter (Rejected):* Re-implements complex window management already handled by Slint.
 - **Parent ID Passing:** The host window ID is passed by value (`u32`) through an atomic variable (`EMBED_TARGET`), preventing raw pointers from escaping to the GUI thread.
 - **Viability Gate & Honest Fallback:** The plugin checks display reachability at `create()`. If X11 embedding is unavailable (e.g., pure Wayland without XWayland), `create()` rejects the embedded request cleanly (`CLAP_WINDOW_API_WAYLAND` with `is_floating = false` is rejected per CLAP specification). Conforming hosts may negotiate a floating window (`is_floating = true`), or fall back to their native generic parameter editor if floating is not supported or requested by the host (as observed in Fender Studio Pro 8.2).
+- **Stability Caveat & Pinning Policy (`slint/unstable-winit-030`):** `winit` is not a direct dependency; it is re-exported through Slint's `unstable-winit-030` feature (`src/clap/gui/x11_embed.rs`). Because this feature is explicitly outside Slint's SemVer guarantees, upgrades to `slint` or `winit` may break `EventLoopBuilderExtX11` / `WindowAttributesExtX11` APIs on a minor release. Upgrades are therefore pinned via `Cargo.lock` and validated against both embedded X11 and floating Wayland build/smoke checks before bumping the constraint in `Cargo.toml`.
 
 ---
 
@@ -904,7 +911,7 @@ The comparison targets NeuralAmpModelerPlugin `v0.8.2` (commit `698c4e2f8ebb20da
 | Amp `2→1`, `2→2`, `>=2`-in, `>2`-out, inconsistent `Container` | Fail-closed off-RT `InvalidModelTopology` (`E1305`), previous model/state preserved | `tests/cabinet_slot_and_bypass_test.rs` fail-closed guards; state-transaction tests | Arbitrary MIMO is not a host contract. |
 | Cabinet WAV IR | UPOLS convolution, independent latency-aligned bypass | `tests/cabinet_slot_and_bypass_test.rs`, `tests/ir_level_policy_test.rs` | — |
 | Neural cabinet `1→1` / `1→2` | Unity gain, isolated from amp calibration/`IrLevelPolicy`; `1→2` fed by stereo amp averages `0.5*(L+R)` | `tests/cabinet_slot_and_bypass_test.rs`; C++/`f64` oracle parity | — |
-| WaveNet post-stack `config.head` cabinet | Accepted when well-formed (`1→1`); unbuildable head weight streams fail closed | `t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected` (valid head accepted + broken-weight rejection) | Earlier fixture was malformed and masked this behavior; corrected in Sprint 6. |
+| WaveNet post-stack `config.head` cabinet | Accepted when well-formed (`1→1`); unbuildable head weight streams fail closed | `t08_2_fail_closed_guards_preserve_active_cab_and_leave_amp_unaffected` (valid head accepted + broken-weight rejection) | Earlier fixture was malformed and masked this behavior; corrected. |
 | `Sequential 1→2→1` interior | Accepted as external `1→1`; fail-closed for broken links/containers | `tests/cabinet_slot_and_bypass_test.rs` | — |
 | Host bypass / gate / PDC | 64-sample crossfade, constant latency, mono downmix on mono buses | `tests/processor_bypass_test.rs`, `tests/cabinet_slot_and_bypass_test.rs`, `heap-audit` | — |
 | RT safety | Zero allocation/deallocation/locks/panic in callback | `heap-audit` phase; static RT allocation lints | Planar `1→2` deadline/jitter under contention remains a GAP. |

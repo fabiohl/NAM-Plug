@@ -130,28 +130,10 @@ impl<'a> NamClapProcessor<'a> {
                 ),
             };
 
-            // D1 — the polyphase bank is a mono-only construct. A coupled model
-            // (`(1,2)`, `(2,1)`, `(2,2)`) mixes its channels *before* the model
-            // runs, so the polyphase classes could not be kept in lockstep
-            // across the mix. Such a model falls back to `Off` (bypass of the
-            // oversampling without rate-shift), with an explicit diagnostic —
-            // the applied factor degrades to `Off` so the UI never advertises
-            // a factor that was not in effect.
-            let coupled_model = shared.cold.model_is_coupled.load(Ordering::Relaxed);
-            let requested_os_factor =
-                if coupled_model && requested_os_factor != OversampleFactor::Off {
-                    log::warn!(
-                        "NAM-Plug: oversampling factor {} requested but the model has a coupled \
-                     topology; falling back to Off (D1)",
-                        requested_os_factor.to_f32()
-                    );
-                    shared.cold.rt_status.set_flag(
-                        neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED,
-                    );
-                    OversampleFactor::Off
-                } else {
-                    requested_os_factor
-                };
+            // Coupled `(1, 2)` topologies are supported directly by
+            // `SriModelBank` via `resolve_sri_for_session`; `(2, 1)` and
+            // `(2, 2)` still fail closed inside `build_sri_banks` and degrade
+            // the effective factor to `Off`.
 
             // Restore heavy DSP resources from DeactivatedDspState if
             // available, validating sample rate and buffer size invariants. Model
@@ -401,12 +383,14 @@ impl<'a> NamClapProcessor<'a> {
                 model_generation,
                 resampler,
                 stream,
-                os_l,
-                os_r,
+                mut os_l,
+                mut os_r,
                 cabsim_pair,
                 model_input_mult_adj,
                 model_output_mult_adj,
                 model_cal_meta,
+                staged_sri_swap,
+                from_staged_restore,
             ) = if staged_restore_valid {
                 // `staged_restore_valid` is `staged_restore.as_ref().is_some_and(..)`,
                 // so the flag implies a staged value; a `None` here is an internal
@@ -429,6 +413,7 @@ impl<'a> NamClapProcessor<'a> {
                         model_input_mult_adj,
                         model_output_mult_adj,
                         model_cal_meta,
+                        sri_swap,
                     ) = if let Some(m) = txn.model {
                         (
                             m.model_l,
@@ -439,6 +424,7 @@ impl<'a> NamClapProcessor<'a> {
                             m.input_mult_adj,
                             m.output_mult_adj,
                             m.cal_meta,
+                            m.sri_swap,
                         )
                     } else {
                         (
@@ -450,6 +436,7 @@ impl<'a> NamClapProcessor<'a> {
                             deact.model_input_mult_adj,
                             deact.model_output_mult_adj,
                             deact.model_cal_meta,
+                            None,
                         )
                     };
 
@@ -479,6 +466,8 @@ impl<'a> NamClapProcessor<'a> {
                         model_input_mult_adj,
                         model_output_mult_adj,
                         model_cal_meta,
+                        sri_swap,
+                        true,
                     )
                 } else {
                     let (
@@ -490,6 +479,7 @@ impl<'a> NamClapProcessor<'a> {
                         model_input_mult_adj,
                         model_output_mult_adj,
                         model_cal_meta,
+                        sri_swap,
                     ) = if let Some(m) = txn.model {
                         (
                             m.model_l,
@@ -500,6 +490,7 @@ impl<'a> NamClapProcessor<'a> {
                             m.input_mult_adj,
                             m.output_mult_adj,
                             m.cal_meta,
+                            m.sri_swap,
                         )
                     } else {
                         (
@@ -517,6 +508,7 @@ impl<'a> NamClapProcessor<'a> {
                             1.0,
                             1.0,
                             crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
+                            None,
                         )
                     };
 
@@ -544,6 +536,8 @@ impl<'a> NamClapProcessor<'a> {
                         model_input_mult_adj,
                         model_output_mult_adj,
                         model_cal_meta,
+                        sri_swap,
+                        true,
                     )
                 }
             } else if let Some(deact) = rollback.deactivated.take() {
@@ -556,6 +550,7 @@ impl<'a> NamClapProcessor<'a> {
                     model_input_mult_adj,
                     model_output_mult_adj,
                     model_cal_meta,
+                    sri_swap,
                 ) = if staged_model_ok {
                     // `staged_model_ok` is derived from
                     // `staged_swap.model.as_ref().is_some_and(..)`, so the flag
@@ -576,6 +571,7 @@ impl<'a> NamClapProcessor<'a> {
                         m.input_mult_adj,
                         m.output_mult_adj,
                         m.cal_meta,
+                        m.sri_swap,
                     )
                 } else {
                     (
@@ -587,6 +583,7 @@ impl<'a> NamClapProcessor<'a> {
                         deact.model_input_mult_adj,
                         deact.model_output_mult_adj,
                         deact.model_cal_meta,
+                        None,
                     )
                 };
                 let cab_slot = if let Some(ir) = staged_ir {
@@ -613,6 +610,8 @@ impl<'a> NamClapProcessor<'a> {
                     model_input_mult_adj,
                     model_output_mult_adj,
                     model_cal_meta,
+                    sri_swap,
+                    false,
                 )
             } else {
                 let (
@@ -624,6 +623,7 @@ impl<'a> NamClapProcessor<'a> {
                     model_input_mult_adj,
                     model_output_mult_adj,
                     model_cal_meta,
+                    sri_swap,
                 ) = if staged_model_ok {
                     // `staged_model_ok` is derived from
                     // `staged_swap.model.as_ref().is_some_and(..)`, so the flag
@@ -644,6 +644,7 @@ impl<'a> NamClapProcessor<'a> {
                         m.input_mult_adj,
                         m.output_mult_adj,
                         m.cal_meta,
+                        m.sri_swap,
                     )
                 } else {
                     (
@@ -659,6 +660,7 @@ impl<'a> NamClapProcessor<'a> {
                         1.0,
                         1.0,
                         crate::clap::extensions::calibration::ModelCalibrationMeta::empty(),
+                        None,
                     )
                 };
                 let cabsim_pair = if let Some(ir) = staged_ir {
@@ -683,8 +685,45 @@ impl<'a> NamClapProcessor<'a> {
                     model_input_mult_adj,
                     model_output_mult_adj,
                     model_cal_meta,
+                    sri_swap,
+                    false,
                 )
             };
+
+            // A staged restore carries the SRI bank built for the *new* model
+            // (since `publish_restore` has not updated `shared.cold.model_data`
+            // yet when `resolve_sri_for_session` ran above). Apply it directly
+            // so the old model's bank can never leak across a restore.
+            let mut os_factor = os_factor;
+            if let Some(swap) = staged_sri_swap
+                && (from_staged_restore || swap.applied_factor == os_factor)
+            {
+                os_factor = swap.applied_factor;
+                let (new_sri_l, new_sri_r) = match swap.banks {
+                    Some(b) => (Some(b.l), b.r),
+                    None => (None, None),
+                };
+                sri_l = new_sri_l;
+                sri_r = new_sri_r;
+                if os_l.factor() != os_factor || os_r.factor() != os_factor {
+                    os_l = Box::new(OversampleEngine::new(os_factor, MAX_RESAMP_BUF).map_err(
+                        |e| {
+                            static_plugin_error(
+                                errors::dsp_resources::OVERSAMPLER_BUILD_FAILED,
+                                format_args!("(L) staged engine: {e:?}"),
+                            )
+                        },
+                    )?);
+                    os_r = Box::new(OversampleEngine::new(os_factor, MAX_RESAMP_BUF).map_err(
+                        |e| {
+                            static_plugin_error(
+                                errors::dsp_resources::OVERSAMPLER_BUILD_FAILED,
+                                format_args!("(R) staged engine: {e:?}"),
+                            )
+                        },
+                    )?);
+                }
+            }
 
             // A reinstalled cab-sim adapter must not bleed the previous host
             // session's convolution tail into the restarted timeline: the
@@ -878,9 +917,12 @@ impl<'a> NamClapProcessor<'a> {
             // present.
             let os_native_latency: u32 = match sri_l.as_deref() {
                 Some(bank) => bank.effective_latency_samples() as u32,
+                None if os_factor == OversampleFactor::Off => 0,
                 None => os_l.latency_samples() as u32,
             };
-            initial_latency += convert_os_latency_to_host(os_native_latency, host_rate, model_rate);
+            let os_host_latency =
+                convert_os_latency_to_host(os_native_latency, host_rate, stream.model_rate());
+            initial_latency += os_host_latency;
             let cab_latency = cab_slot.as_ref().map_or(0, CabSlotDsp::latency_samples);
             initial_latency += cab_latency;
             // Publish the installed latency contributions so the main thread
@@ -891,6 +933,14 @@ impl<'a> NamClapProcessor<'a> {
                 .cold
                 .current_stream_latency
                 .store(stream.latency_samples(), Ordering::Relaxed);
+            shared
+                .cold
+                .current_os_latency
+                .store(os_host_latency, Ordering::Relaxed);
+            shared
+                .cold
+                .applied_oversample_factor
+                .store(os_factor.to_f32() as u32, Ordering::Relaxed);
             shared
                 .cold
                 .current_cabsim_latency
@@ -1057,7 +1107,14 @@ impl<'a> NamClapProcessor<'a> {
                 silence_hyst,
                 mono_hyst,
                 process_mono: true,
-                scheduled_events: Vec::with_capacity(4096),
+                scheduled_events:
+                    crate::clap::processor::dsp::orchestrator::ScheduledEventBuf::from_storage(
+                        vec![
+                            crate::clap::processor::dsp::orchestrator::ScheduledEvent::default();
+                            4096
+                        ]
+                        .into_boxed_slice(),
+                    ),
                 scheduled_events_sorted: true,
                 bypass_xfade: BypassCrossfader::new(params.bypass),
                 dry_delay,

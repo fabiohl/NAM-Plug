@@ -114,6 +114,7 @@ pub(crate) static TEST_TELEMETRY_MUTEX: std::sync::Mutex<()> = std::sync::Mutex:
 /// the report on the RT thread; persistence happens in the main-thread housekeeping via
 /// `flush_deferred_panic_reports`.
 #[cold]
+#[inline(never)]
 pub(crate) fn panic_to_error(panic_info: Box<dyn std::any::Any + Send>) -> PluginError {
     drop(panic_info);
     PluginError::Message(errors::processor::AUDIO_CALLBACK_PANICKED)
@@ -440,11 +441,16 @@ impl<'a> NamClapProcessor<'a> {
                 .selected_port_config
                 .load(Ordering::Relaxed)
                 == crate::clap::plugin::CONFIG_ID_STEREO;
-            let chains = if is_stereo_config && self.model_r.is_some() {
+            let base_chains = if is_stereo_config && self.model_r.is_some() {
                 2
             } else {
                 1
             };
+            // Each active SRI polyphase bank owns `M` independent model
+            // instances advanced in lockstep with the base chain(s).
+            let sri_chains = self.sri_l.as_ref().map_or(0, |b| b.factor().multiplier())
+                + self.sri_r.as_ref().map_or(0, |b| b.factor().multiplier());
+            let chains = base_chains + sri_chains;
             // The frozen family table replaces the runtime EWMA when the latch is set.
             let measured_cost = if self.prewarm_static {
                 None
@@ -459,6 +465,7 @@ impl<'a> NamClapProcessor<'a> {
                 measured_cost,
                 chains,
             );
+            let sri_pending;
             if step > 0 {
                 self.prewarm_zero_budget_count = 0;
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -470,12 +477,14 @@ impl<'a> NamClapProcessor<'a> {
                 // A polyphase bank owns its own model instances: they must be
                 // stabilized in lockstep with the bank, otherwise the polyphase
                 // classes would drift apart and inject a spurious carrier.
+                let mut sri_pending_step = false;
                 if let Some(bank) = self.sri_l.as_mut() {
-                    let _ = bank.prewarm_step(step);
+                    sri_pending_step |= bank.prewarm_step(step) > 0;
                 }
                 if let Some(bank) = self.sri_r.as_mut() {
-                    let _ = bank.prewarm_step(step);
+                    sri_pending_step |= bank.prewarm_step(step) > 0;
                 }
+                sri_pending = sri_pending_step;
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 {
                     if !self.prewarm_static {
@@ -525,6 +534,8 @@ impl<'a> NamClapProcessor<'a> {
                     let _ = TEST_PREWARM_ELAPSED_NS.swap(0, Ordering::Relaxed);
                 }
             } else {
+                sri_pending = self.sri_l.as_mut().is_some_and(|b| b.prewarm_step(0) > 0)
+                    || self.sri_r.as_mut().is_some_and(|b| b.prewarm_step(0) > 0);
                 self.prewarm_zero_budget_count = self.prewarm_zero_budget_count.saturating_add(1);
                 if self.prewarm_zero_budget_count
                     == prewarm_policy::PREWARM_ZERO_BUDGET_STARVATION_LIMIT
@@ -539,7 +550,7 @@ impl<'a> NamClapProcessor<'a> {
             }
             let right_incomplete =
                 is_stereo_config && self.model_r.as_ref().is_some_and(|m| !m.prewarm_complete());
-            if !model.prewarm_complete() || right_incomplete {
+            if !model.prewarm_complete() || right_incomplete || sri_pending {
                 return Some(self.process_dry_contained_block(audio, input_events, start_nanos));
             }
         }

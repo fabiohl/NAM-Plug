@@ -43,7 +43,7 @@ export component MainWindow inherits Window {
     in-out property <float> gate_thresh_db: -70.0;
     in-out property <string> input_gain_text: "0.0 dB";
     in-out property <string> output_gain_text: "0.0 dB";
-    in-out property <string> gate_thresh_text: "OFF";
+    in-out property <string> gate_thresh_text: "-70 dB";
     in-out property <bool> gate_active: false; // attenuation LED (RT telemetry)
     in-out property <bool> gate_enabled: false; // PARAM_GATE_ACTIVE enable state
     in-out property <bool> gate_profile: false; // PARAM_GATE_PROFILE: selected -80 dB profile (base value kept)
@@ -89,9 +89,8 @@ export component MainWindow inherits Window {
     in-out property <string> buffer_size_text: "— spl";
     in-out property <string> latency_text: "0 spl (0.0 ms)";
     in-out property <string> channels_text: "Stereo";
-    // "—" is the honest placeholder until a real per-block DSP-load metric is
-    // wired: the preview binary and the design-time default previously showed
-    // a hard-coded "1.4% DSP" that never reflected the loaded model or block size.
+    // Placeholder displayed in preview/design-time before live `dsp_load_permille`
+    // telemetry is pushed by `SlintViewModel` (`telemetry.rs`).
     in-out property <string> dsp_load_text: "—";
     in-out property <bool> xrun_active: false;
     in-out property <string> oversample_text: "Off";
@@ -100,6 +99,16 @@ export component MainWindow inherits Window {
     in-out property <bool> alert_active: false;
     in-out property <string> alert_text: "";
     in-out property <color> alert_color: #EBCB8B;
+
+    // ── Host Visual Cues (track_info & param_indication) ──────
+    in-out property <bool> has_track_accent: false;
+    in-out property <color> track_accent_color: #00D4AA;
+    in-out property <int> input_gain_indication: 0;
+    in-out property <color> input_gain_indication_color: transparent;
+    in-out property <int> output_gain_indication: 0;
+    in-out property <color> output_gain_indication_color: transparent;
+    in-out property <int> gate_thresh_indication: 0;
+    in-out property <color> gate_thresh_indication_color: transparent;
 
     // ── Host Interaction Callbacks ────────────────────────────
     callback toggle_bypass();
@@ -136,6 +145,15 @@ export component MainWindow inherits Window {
     // Lifecycle bridge: invoked by the CLAP gui show()/hide() paths so the
     // 60 Hz telemetry timer can be suspended with the window.
     callback set_telemetry_active(bool);
+
+    // Subtle host track-color accent strip along the top edge.
+    if root.has_track_accent : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: 2px;
+        background: root.track_accent_color;
+    }
 
     VerticalLayout {
         padding: 6px;
@@ -185,6 +203,8 @@ export component MainWindow inherits Window {
                             maximum: 24.0;
                             default-value: 0.0;
                             accent-color: #00D4AA;
+                            indication-kind: root.input_gain_indication;
+                            indication-color: root.input_gain_indication_color;
                             editing-started(_) => {
                                 root.input_gain_gesture_begin();
                             }
@@ -205,6 +225,8 @@ export component MainWindow inherits Window {
                             maximum: 24.0;
                             default-value: 0.0;
                             accent-color: #3498db;
+                            indication-kind: root.output_gain_indication;
+                            indication-color: root.output_gain_indication_color;
                             editing-started(_) => {
                                 root.output_gain_gesture_begin();
                             }
@@ -223,16 +245,18 @@ export component MainWindow inherits Window {
                             value <=> root.gate_thresh_db;
                             minimum: -90.0;
                             maximum: 0.0;
-                            default-value: -90.0;
+                            default-value: -70.0;
                             // Overridden by the -80 dB profile while it is effective: the
                             // readout keeps the base value visible, the profile owns the audible gate.
                             custom-display-text: root.gate_profile_effective ? "BASE " + Math.round(root.gate_thresh_db) + " dB" : "";
-                            accent-color: #F5A623;
+                            accent-color: root.gate_active ? #F5A623 : #4A4F5A;
+                            indication-kind: root.gate_thresh_indication;
+                            indication-color: root.gate_thresh_indication_color;
                             editing-started(_) => {
                                 root.gate_thresh_gesture_begin();
                             }
                             value-changed(v) => {
-                                root.gate_thresh_text = Math.round(v) <= -90 ? "OFF" : Math.round(v) + " dB";
+                                root.gate_thresh_text = Math.round(v) + " dB";
                                 root.gate_thresh_changed(v);
                             }
                             editing-finished(_) => {

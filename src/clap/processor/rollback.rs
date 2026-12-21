@@ -176,6 +176,7 @@ impl Drop for ActivateRollbackGuard<'_> {
                     output_mult_adj,
                     cal_meta,
                     prewarm_cost_ns: _,
+                    sri_swap: _,
                 } = *boxed_payload
                 {
                     let candidate = PendingModel {
@@ -371,6 +372,7 @@ mod tests {
             output_mult_adj: 1.0,
             cal_meta: Default::default(),
             prewarm_cost_ns: None,
+            sri_swap: None,
         };
         param_tx
             .push(Box::new(ClapParamPayload::Params(
@@ -443,6 +445,7 @@ mod tests {
                 output_mult_adj: 1.0,
                 cal_meta: Default::default(),
                 prewarm_cost_ns: None,
+                sri_swap: None,
             }))
             .unwrap();
 
@@ -492,6 +495,7 @@ mod tests {
             output_mult_adj: 1.0,
             cal_meta: Default::default(),
             prewarm_cost_ns: None,
+            sri_swap: None,
         };
         let _ = param_tx.push(Box::new(payload));
 

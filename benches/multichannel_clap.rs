@@ -5,8 +5,8 @@
 //!
 //! The certified `clap_bench` contract covers the `1→1` anchor targets only.
 //! This supplementary suite drives a real `NamClapPlugin` instance through the
-//! CLAP audio path with `1→2` amp and neural cabinet models, so the Sprint 5
-//! performance ceremony has direct evidence of the changed route instead of
+//! CLAP audio path with `1→2` amp and neural cabinet models, so performance
+//! validation has direct evidence of the changed route instead of
 //! assuming coverage from a `1→1` anchor. It reuses the shared
 //! [`clap_harness`] host/activation path so both suites cannot drift.
 //!
@@ -100,18 +100,18 @@ fn bench_case(c: &mut Criterion, id: &str, amp: Option<&str>, cabinet: Option<&s
 }
 
 fn bench_multichannel_clap(c: &mut Criterion) {
-    bench_case(c, "Amp_1x1_64", Some("linear_test.nam"), None);
+    bench_case(c, "Amp_1x1_64", Some("linear_mono.nam"), None);
     bench_case(c, "Amp_1x2_64", Some("linear_1x2.nam"), None);
     bench_case(
         c,
         "Amp_1x1_Cab_1x1_64",
-        Some("linear_test.nam"),
-        Some("linear_test.nam"),
+        Some("linear_mono.nam"),
+        Some("linear_mono.nam"),
     );
     bench_case(
         c,
         "Amp_1x1_Cab_1x2_64",
-        Some("linear_test.nam"),
+        Some("linear_mono.nam"),
         Some("linear_1x2.nam"),
     );
     bench_case(

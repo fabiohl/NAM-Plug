@@ -314,6 +314,15 @@ pub struct ColdShared {
     /// Latency contribution (host-rate samples) of the streaming resample
     /// adapter **currently installed** on the audio thread.
     pub current_stream_latency: AtomicU32,
+    /// Latency contribution (host-rate samples) of the active oversampler
+    /// (SRI polyphase bank or legacy half-band engine) **currently installed**
+    /// on the audio thread.
+    pub current_os_latency: AtomicU32,
+    /// Effective oversampling factor **currently applied** on the audio thread,
+    /// encoded with `OversampleFactor::to_f32() as u32` (`0` = Off, `1` = 2×,
+    /// `2` = 4×). May differ from the requested factor when degraded to `Off`
+    /// (e.g., `Linear` bypass, coupled topology, or no model).
+    pub applied_oversample_factor: AtomicU32,
     /// Latency contribution (host-rate samples) of the cab-sim convolution
     /// adapter **currently installed** on the audio thread (`0` when no IR is loaded).
     pub current_cabsim_latency: AtomicU32,
@@ -652,6 +661,8 @@ impl ColdShared {
             sample_rate: AtomicU32::new(0),
             buffer_size: AtomicU32::new(0),
             current_stream_latency: AtomicU32::new(0),
+            current_os_latency: AtomicU32::new(0),
+            applied_oversample_factor: AtomicU32::new(0),
             current_cabsim_latency: AtomicU32::new(0),
             track_accent_color: AtomicU32::new(0),
             param_indication: std::array::from_fn(|_| AtomicU8::new(0)),

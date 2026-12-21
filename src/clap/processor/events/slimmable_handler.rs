@@ -6,6 +6,7 @@
 use crate::clap::plugin::retired_box::{RetiredBox, RetiredBoxSink};
 use crate::clap::plugin::{NamClapShared, SlimmableRebuild};
 use neural_amp_modeler_rs::common::spsc::{GcItem, GcSink, RtSwapHandler};
+use neural_amp_modeler_rs::dsp::oversample::SriModelBank;
 use neural_amp_modeler_rs::models::StaticModel;
 use std::sync::atomic::Ordering;
 
@@ -16,6 +17,10 @@ pub(crate) struct SlimmableSwapHandler<'p, 'a> {
     pub(in crate::clap::processor) model_l: &'p mut Option<Box<StaticModel>>,
     /// Active neural model for the dual-mono R channel, if any.
     pub(in crate::clap::processor) model_r: &'p mut Option<Box<StaticModel>>,
+    /// Active polyphase bank for the left channel, if any.
+    pub(in crate::clap::processor) sri_l: &'p mut Option<Box<SriModelBank>>,
+    /// Active polyphase bank for the dual-mono right channel, if any.
+    pub(in crate::clap::processor) sri_r: &'p mut Option<Box<SriModelBank>>,
     /// Generation of the active model (slimmable staleness anchor, read-only).
     pub(in crate::clap::processor) model_generation: &'p u64,
     /// Shared main<->RT state (stale-discard telemetry counter).
@@ -62,6 +67,8 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
         let latest = self.shared.cold.latest_slimmable_request();
         let model = payload.model.take();
         let model_r = payload.model_r.take();
+        let sri_l = payload.sri_l.take();
+        let sri_r = payload.sri_r.take();
         self.box_gc.retire(RetiredBox::Slimmable(payload));
         if latest != 0 && request_id != latest {
             self.shared
@@ -73,6 +80,12 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
             }
             if let Some(model_r) = model_r {
                 gc.retire(GcItem::Model(model_r));
+            }
+            if let Some(bank) = sri_l {
+                gc.retire(GcItem::SriModelBank(bank));
+            }
+            if let Some(bank) = sri_r {
+                gc.retire(GcItem::SriModelBank(bank));
             }
             self.shared.cold.decrement_slimmable_in_flight();
             return;
@@ -87,6 +100,12 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
             }
             if let Some(model_r) = model_r {
                 gc.retire(GcItem::Model(model_r));
+            }
+            if let Some(bank) = sri_l {
+                gc.retire(GcItem::SriModelBank(bank));
+            }
+            if let Some(bank) = sri_r {
+                gc.retire(GcItem::SriModelBank(bank));
             }
             self.shared.cold.decrement_slimmable_in_flight();
             self.ack_if_still_pending(request_id);
@@ -106,6 +125,32 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
                 gc.retire(GcItem::Model(model_r));
             }
         }
+        if let Some(bank) = sri_l {
+            if self
+                .sri_l
+                .as_deref()
+                .is_some_and(|cur| cur.factor() == bank.factor())
+            {
+                if let Some(old) = self.sri_l.replace(bank) {
+                    gc.retire(GcItem::SriModelBank(old));
+                }
+            } else {
+                gc.retire(GcItem::SriModelBank(bank));
+            }
+        }
+        if let Some(bank) = sri_r {
+            if self
+                .sri_r
+                .as_deref()
+                .is_some_and(|cur| cur.factor() == bank.factor())
+            {
+                if let Some(old) = self.sri_r.replace(bank) {
+                    gc.retire(GcItem::SriModelBank(old));
+                }
+            } else {
+                gc.retire(GcItem::SriModelBank(bank));
+            }
+        }
         self.shared.cold.decrement_slimmable_in_flight();
         self.ack_if_still_pending(request_id);
     }
@@ -117,6 +162,8 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
         let latest = self.shared.cold.latest_slimmable_request();
         let model = payload.model.take();
         let model_r = payload.model_r.take();
+        let sri_l = payload.sri_l.take();
+        let sri_r = payload.sri_r.take();
         self.box_gc.retire(RetiredBox::Slimmable(payload));
         if generation != *self.model_generation || (latest != 0 && request_id != latest) {
             self.shared
@@ -129,6 +176,12 @@ impl RtSwapHandler for SlimmableSwapHandler<'_, '_> {
         }
         if let Some(model_r) = model_r {
             gc.retire(GcItem::Model(model_r));
+        }
+        if let Some(bank) = sri_l {
+            gc.retire(GcItem::SriModelBank(bank));
+        }
+        if let Some(bank) = sri_r {
+            gc.retire(GcItem::SriModelBank(bank));
         }
         self.shared.cold.decrement_slimmable_in_flight();
         self.ack_if_still_pending(request_id);

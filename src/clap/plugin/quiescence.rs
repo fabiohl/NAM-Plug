@@ -249,7 +249,7 @@ impl Drop for QuiescenceGuard<'_> {
 ///
 /// Under the CLAP specification, the DAW host owns the `clap_host` pointer and can deallocate
 /// it or free plugin resources once `destroy()` returns. Any background thread
-/// (`file_dialogs`, `GuiWorker`, `ModelLoader`, `SlintViewModel`) attempting to call the host
+/// (`file_dialogs`, `SharedGuiWorker`, `ModelLoader`, `SlintViewModel`) attempting to call the host
 /// (`request_callback`, `request_flush`, `closed`) must enter this barrier.
 ///
 /// Invariant: after teardown begins, all future calls are rejected immediately, and `destroy()`

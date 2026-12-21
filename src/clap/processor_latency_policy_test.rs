@@ -880,10 +880,15 @@ fn test_restore_combined_model_and_oversample_single_restart() {
     let _started_after = perform_restart(&mut instance, started, &state, audio_config());
 
     let stream_lat = expected_44k_stream_latency();
-    let os_lat =
+    let native_os_lat =
         neural_amp_modeler_rs::dsp::oversample::OversampleEngine::new(OversampleFactor::X2, 256)
             .expect("build os engine")
             .latency_samples() as u32;
+    let os_lat = neural_amp_modeler_rs::dsp::oversample::convert_os_latency_to_host(
+        native_os_lat,
+        48_000,
+        44_100,
+    );
     let total_expected = stream_lat + os_lat;
 
     assert_eq!(

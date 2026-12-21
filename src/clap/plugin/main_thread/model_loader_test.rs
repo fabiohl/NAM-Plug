@@ -1121,6 +1121,8 @@ fn test_slimmable_full_ring_retains_request_identity() {
                 model_r: None,
                 generation: 0,
                 model: None,
+                sri_l: None,
+                sri_r: None,
             }))
             .expect("ring must have room for the four fillers");
     }

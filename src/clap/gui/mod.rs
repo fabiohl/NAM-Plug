@@ -10,7 +10,7 @@ pub(crate) mod file_dialogs;
 pub mod lifecycle;
 /// Slint view-model and telemetry/event bridge.
 pub mod slint_view_model;
-/// Persistent per-instance GUI worker thread.
+/// Process-shared GUI worker thread (`SharedGuiWorker`).
 pub(crate) mod worker;
 /// Process-global X11 XEmbed embed-at-creation engine.
 pub(crate) mod x11_embed;

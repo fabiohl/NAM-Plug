@@ -17,6 +17,7 @@ fn test_slint_widgets_and_five_zones_lifecycle() {
     assert_eq!(window.get_input_gain_db(), 0.0);
     assert_eq!(window.get_output_gain_db(), 0.0);
     assert_eq!(window.get_gate_thresh_db(), -70.0);
+    assert_eq!(window.get_gate_thresh_text(), "-70 dB");
     assert!(!window.get_bypass_active());
     assert!(!window.get_clip_active());
     assert!(window.get_is_stereo());
@@ -204,5 +205,77 @@ fn test_slint_widgets_and_five_zones_lifecycle() {
     assert_eq!(
         act_mode_received.load(std::sync::atomic::Ordering::SeqCst),
         1
+    );
+}
+
+fn extract_slint_knob_default(slint_src: &str, label: &str) -> f64 {
+    let needle = format!("label: \"{label}\";");
+    let start = slint_src
+        .find(&needle)
+        .unwrap_or_else(|| panic!("knob {label} not found in main.slint"));
+    let block = &slint_src[start..];
+    let def_key = "default-value:";
+    let def_pos = block
+        .find(def_key)
+        .unwrap_or_else(|| panic!("default-value not found for knob {label}"));
+    let after = block[def_pos + def_key.len()..].trim_start();
+    let end = after
+        .find(';')
+        .unwrap_or_else(|| panic!("missing semicolon for {label} default-value"));
+    after[..end]
+        .trim()
+        .parse::<f64>()
+        .unwrap_or_else(|e| panic!("invalid default-value for {label}: {e}"))
+}
+
+fn extract_clap_param_default(params_src: &str, param_const: &str) -> f64 {
+    let needle = format!("id: {param_const},");
+    let start = params_src
+        .find(&needle)
+        .unwrap_or_else(|| panic!("param {param_const} not found in params/main.rs"));
+    let block = &params_src[start..];
+    let def_key = "default_value:";
+    let def_pos = block
+        .find(def_key)
+        .unwrap_or_else(|| panic!("default_value not found for {param_const}"));
+    let after = block[def_pos + def_key.len()..].trim_start();
+    let end = after
+        .find(',')
+        .unwrap_or_else(|| panic!("missing comma for {param_const} default_value"));
+    after[..end]
+        .trim()
+        .parse::<f64>()
+        .unwrap_or_else(|e| panic!("invalid default_value for {param_const}: {e}"))
+}
+
+#[test]
+fn test_slint_knob_defaults_match_clap_param_specs() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let slint_src = std::fs::read_to_string(manifest_dir.join("src/clap/gui/slint/main.slint"))
+        .expect("read main.slint");
+    let params_src =
+        std::fs::read_to_string(manifest_dir.join("src/clap/extensions/params/main.rs"))
+            .expect("read params/main.rs");
+
+    for (label, param_const) in [
+        ("INPUT", "PARAM_INPUT_GAIN"),
+        ("OUTPUT", "PARAM_OUTPUT_GAIN"),
+        ("GATE", "PARAM_GATE_THRESH"),
+    ] {
+        let slint_default = extract_slint_knob_default(&slint_src, label);
+        let clap_default = extract_clap_param_default(&params_src, param_const);
+        assert_eq!(
+            slint_default, clap_default,
+            "Slint knob {label} default-value ({slint_default}) must match CLAP {param_const} default_value ({clap_default})"
+        );
+    }
+
+    assert!(
+        slint_src.contains("root.gate_thresh_text = Math.round(v) + \" dB\";"),
+        "GATE knob value-changed must always display dB instead of \"OFF\""
+    );
+    assert!(
+        !slint_src.contains("gate_thresh_text: \"OFF\""),
+        "gate_thresh_text default must not be \"OFF\""
     );
 }

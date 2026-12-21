@@ -89,9 +89,6 @@ pub struct NamClapMainThread<'a> {
     /// Last-seen value of `ColdShared::slimmable_stale_discarded_total`, used to
     /// log stale-slimmable-rebuild discards exactly once.
     pub last_seen_slimmable_stale: Cell<u32>,
-    /// Last-seen value of `ColdShared::box_overflow.overwritten_total()`, used to
-    /// emit diagnostic alerts on newly overwritten retired-box slots.
-    pub(crate) last_seen_box_overwritten: Cell<usize>,
     /// Last-seen value of `ColdShared::box_overflow.discarded_total()`, used to
     /// emit diagnostic alerts when retired-box overflow rejects an item.
     pub(crate) last_seen_box_discarded: Cell<usize>,
@@ -110,11 +107,9 @@ pub struct NamClapMainThread<'a> {
     pub(crate) last_seen_model_load_failed: Cell<bool>,
     /// Slint window handle for GUI lifecycle control.
     pub slint_window: RefCell<Option<slint::Weak<crate::clap::gui::MainWindow>>>,
-    /// Persistent per-instance GUI worker thread (owns the Slint platform and
-    /// event loop for the instance lifetime; survives `gui.destroy()` so
-    /// repeated create/destroy cycles keep working — Slint 1.19 pins the
-    /// platform to the thread that first initialized it).
-    pub(crate) gui_worker: RefCell<Option<crate::clap::gui::worker::GuiWorker>>,
+    /// Generation identifier of the currently open window owned by this
+    /// instance inside the process-shared `nam-slint-gui` worker.
+    pub(crate) window_gen_id: Cell<Option<crate::clap::gui::worker::WindowGenId>>,
     /// Handle for the model file-dialog background thread (if active). Joined during teardown.
     #[expect(dead_code, reason = "held for join on teardown, never read directly")]
     pub(crate) dialog_handle: RefCell<Option<std::thread::JoinHandle<()>>>,
@@ -415,6 +410,35 @@ impl<'a> NamClapMainThread<'a> {
             &mut model_r,
         );
 
+        let pending_os = crate::clap::plugin::shared::PendingRestartOs::load(
+            &self.shared.cold.pending_restart_os_factor,
+            Ordering::Relaxed,
+        );
+        let requested_os = match pending_os {
+            crate::clap::plugin::shared::PendingRestartOs::Pending(f) => f,
+            crate::clap::plugin::shared::PendingRestartOs::None => {
+                neural_amp_modeler_rs::dsp::oversample::OversampleFactor::from_f32(
+                    self.shared
+                        .ui_to_rt
+                        .param_oversample
+                        .load(Ordering::Relaxed) as f32,
+                )
+            }
+        };
+        let sri_swap = {
+            let model_data = lock_cold(&self.shared.cold.model_data, "model_data").clone();
+            let is_dual_mono = self.shared.cold.model_is_dual_mono.load(Ordering::Relaxed);
+            let is_coupled = self.shared.cold.model_is_coupled.load(Ordering::Relaxed);
+            crate::clap::processor::activate::sri::build_sri_swap_payload(
+                model_data.as_deref(),
+                requested_os,
+                neural_amp_modeler_rs::dsp::pipeline::MAX_RESAMP_BUF,
+                is_dual_mono,
+                is_coupled,
+                model_l.is_some(),
+            )
+        };
+
         let push_result =
             self.cmd_producer
                 .borrow_mut()
@@ -429,6 +453,7 @@ impl<'a> NamClapMainThread<'a> {
                     output_mult_adj,
                     cal_meta,
                     prewarm_cost_ns,
+                    sri_swap: Some(sri_swap),
                 });
         match push_result {
             Ok(seq) => {
@@ -453,8 +478,10 @@ impl<'a> NamClapMainThread<'a> {
                     output_mult_adj,
                     cal_meta,
                     prewarm_cost_ns: _,
+                    sri_swap,
                 } = payload
                 {
+                    drop(sri_swap);
                     drop(new_resampler);
                     drop(new_stream);
                     *lock_cold(&self.shared.cold.pending_model, "pending_model") =

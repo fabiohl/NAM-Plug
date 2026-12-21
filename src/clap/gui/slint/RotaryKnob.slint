@@ -11,6 +11,9 @@ export component RotaryKnob inherits Rectangle {
     in property <string> custom-display-text: "";
     in property <color> accent-color: #00D4AA;
     in property <bool> enabled: true;
+    // Host param_indication overlay: 0=none, 1=mapped, 2=automating, 3=overriding.
+    in property <int> indication-kind: 0;
+    in property <color> indication-color: #EBCB8B;
 
     callback value-changed(float);
     callback editing-started(float);
@@ -65,6 +68,29 @@ export component RotaryKnob inherits Rectangle {
         Rectangle {
             width: 64px;
             height: 64px;
+
+            // Host automation/mapping indication ring (zero layout shift)
+            if root.indication-kind > 0 : Rectangle {
+                x: 4px;
+                y: 4px;
+                width: 56px;
+                height: 56px;
+                border-radius: 28px;
+                border-width: 1.5px;
+                border-color: root.indication-color;
+                background: transparent;
+                opacity: 0.75;
+            }
+
+            // Host automation/mapping corner dot
+            if root.indication-kind > 0 : Rectangle {
+                x: 54px;
+                y: 4px;
+                width: 5px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: root.indication-color;
+            }
 
             // Background arc track (full 270 deg)
             Path {
