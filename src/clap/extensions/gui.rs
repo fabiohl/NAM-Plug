@@ -11,7 +11,7 @@ use crate::clap::plugin::NamClapMainThread;
 use crate::clap::plugin::debug_assert_main_thread;
 use crate::clap::plugin::lock::lock_cold;
 use clack_extensions::gui::{
-    GuiApiType, GuiConfiguration, GuiSize, HostGui, PluginGui, PluginGuiImpl, Window,
+    GuiApiType, GuiConfiguration, GuiSize, PluginGui, PluginGuiImpl, Window,
 };
 use clack_plugin::plugin::PluginError;
 use slint::ComponentHandle;
@@ -246,17 +246,11 @@ impl<'a> NamClapMainThread<'a> {
                             log::warn!(
                                 "NAM-Plug: X11 embedding unavailable, failing set_parent: {reason}"
                             );
-                            if let Some(gui_host) = self.host.get_extension::<HostGui>() {
-                                gui_host.closed(&self.host.shared(), true);
-                            }
                             return Err(PluginError::Message(reason));
                         }
                     },
                     None => {
                         log::warn!("NAM-Plug: host X11 Window id could not be extracted");
-                        if let Some(gui_host) = self.host.get_extension::<HostGui>() {
-                            gui_host.closed(&self.host.shared(), true);
-                        }
                         return Err(PluginError::Message(
                             "host X11 Window id could not be extracted from set_parent",
                         ));
@@ -437,10 +431,6 @@ impl<'a> PluginGuiImpl for NamClapMainThread<'a> {
     fn destroy(&self) {
         debug_assert_main_thread(&self.host);
         {
-            // Notify host that the GUI was destroyed by the plugin
-            if let Some(gui_host) = self.host.get_extension::<HostGui>() {
-                gui_host.closed(&self.host.shared(), true);
-            }
             self.close_current_window();
             self.discard_pending_gui_close();
             let mut lifecycle = self.gui_lifecycle.get();
@@ -509,8 +499,10 @@ impl<'a> PluginGuiImpl for NamClapMainThread<'a> {
     /// the Slint window as a native child of the host `Window` (XEmbed,
     /// embed-at-creation, see `x11_embed`).
     ///
-    /// The error path never creates a window, logs the reason loudly, and
-    /// notifies the host through `gui_host.closed()`. Wayland is rejected
+    /// The error path never creates a window and logs the reason loudly
+    /// without calling `HostGui::closed()` (per the CLAP spec, `closed()` is
+    /// reserved for asynchronous plugin-initiated closures, not host-driven
+    /// `set_parent()` failures or `destroy()` calls). Wayland is rejected
     /// outright — the protocol has no generic cross-client embedding and
     /// `is_api_supported` already refuses it.
     fn set_parent(&self, window: Window) -> Result<(), PluginError> {
@@ -523,9 +515,6 @@ impl<'a> PluginGuiImpl for NamClapMainThread<'a> {
             let msg = "embedded GUI is supported only on X11 — Wayland has no \
                        generic cross-client embedding primitive";
             log::error!("NAM-Plug: set_parent rejected: {msg}");
-            if let Some(gui_host) = self.host.get_extension::<HostGui>() {
-                gui_host.closed(&self.host.shared(), true);
-            }
             return Err(PluginError::Message(msg));
         }
         self.spawn_gui(Some(&window), GuiWindowMode::EmbeddedX11)

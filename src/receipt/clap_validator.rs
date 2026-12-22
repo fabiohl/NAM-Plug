@@ -17,15 +17,14 @@ use std::fmt;
 use serde::Deserialize;
 
 /// Test IDs `clap-validator 0.4.1` may skip for NAM-Plug: the plugin processes `f32`
-/// audio only (64-bit float tests) and implements neither `note-ports` nor
-/// `configurable-audio-ports`. Observed on the reference artifact (6 skips).
-pub const CLAP_VALIDATOR_SKIP_ALLOWLIST: [&str; 6] = [
+/// audio only (64-bit float tests) and does not implement `note-ports`.
+/// Observed on the reference artifact (5 skips).
+pub const CLAP_VALIDATOR_SKIP_ALLOWLIST: [&str; 5] = [
     "process-audio-double-out-of-place",
     "process-audio-double-in-place",
     "process-note-out-of-place-basic",
     "process-note-inconsistent",
     "process-note-wildcard",
-    "layout-configurable-audio-ports",
 ];
 
 #[derive(Debug, Deserialize)]

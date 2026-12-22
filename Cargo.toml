@@ -27,6 +27,7 @@ clack-extensions = { version = "0.2", features = [
     "audio-ports-activation",
     "audio-ports-config",
     "clack-plugin",
+    "configurable-audio-ports",
     "gui",
     "latency",
     "log",

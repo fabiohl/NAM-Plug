@@ -186,6 +186,7 @@ Extensions are registered in `declare_extensions()` (`src/clap/plugin/mod.rs`) v
 | `clap_plugin_audio_ports`             | `src/clap/extensions/audio_ports.rs`            | Single main input/output audio port (Mono 1 ch or Stereo 2 ch per negotiated config).       |
 | `clap_plugin_audio_ports_config`      | `src/clap/extensions/audio_ports.rs`            | Layout negotiation: Config 0 ("Mono", default) and Config 1 ("Stereo"). Selection when off. |
 | `clap_plugin_audio_ports_config_info` | `src/clap/extensions/audio_ports.rs`            | Introspection of active configuration and port characteristics per configuration ID.        |
+| `clap_plugin_configurable_audio_ports` | `src/clap/extensions/audio_ports.rs`           | Host-driven push negotiation for symmetric Mono (`1 ch`) or Stereo (`2 ch`) when off.       |
 | `clap_plugin_audio_ports_activation`  | `src/clap/extensions/audio_ports_activation.rs` | Port activation gating; rejects port > 0; strictly rejects Float64 (`f32` only).            |
 | `clap_plugin_params`                  | `src/clap/extensions/params/`                   | Parameter mapping, DAW automation, gesture tracking, and `flush()`.                         |
 | `clap_plugin_state`                   | `src/clap/extensions/state.rs`                  | DAW project state serialization (parameters + model path + IR path).                        |

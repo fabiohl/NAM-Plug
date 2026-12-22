@@ -17,7 +17,7 @@
       "id": "process_sub_block",
       "pattern": "^nam_plug::clap::processor::dsp::orchestrator::audio_loop::process_sub_block(\\.cold|\\.warm|\\.part\\.[0-9]+)?$",
       "required": true,
-      "gates": { "zmm": 0, "libm": 0, "alloc": 0, "div": 0, "tls": 0 }
+      "gates": { "zmm": 0, "libm": 0, "alloc": 0, "div": 0, "tls": 0, "spills_lt": 300 }
     },
     {
       "id": "process_sub_block_chunked",
@@ -29,7 +29,7 @@
       "id": "process_crossfade_sub_block",
       "pattern": "^nam_plug::clap::processor::dsp::orchestrator::audio_loop::crossfade::process_crossfade_sub_block(\\.cold|\\.warm|\\.part\\.[0-9]+)?$",
       "required": false,
-      "gates": { "zmm": 0, "libm": 0, "alloc": 0, "div": 0, "tls": 0 }
+      "gates": { "zmm": 0, "libm": 0, "alloc": 0, "div": 0, "tls": 0, "spills_lt": 360 }
     },
     {
       "id": "process_tail_drain",

@@ -17,8 +17,30 @@ fn compute_sum_sq(samples: &[f32]) -> f32 {
 }
 
 /// Computes absolute peak and sum of squared samples over an input slice.
+///
+/// Non-finite samples (NaN and ±inf) contribute nothing to either metric, matching
+/// the sanitizing copy kernels.
 #[inline]
 pub(crate) fn compute_peak_and_sum_sq(samples: &[f32]) -> (f32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: `x86-64-v3` baseline guarantees AVX2 and FMA unconditionally.
+        unsafe { compute_peak_and_sum_sq_avx2(samples) }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is guaranteed unconditionally on `aarch64`.
+        unsafe { compute_peak_and_sum_sq_neon(samples) }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        compute_peak_and_sum_sq_scalar(samples)
+    }
+}
+
+#[cfg(any(not(any(target_arch = "x86_64", target_arch = "aarch64")), test))]
+#[inline(always)]
+fn compute_peak_and_sum_sq_scalar(samples: &[f32]) -> (f32, f32) {
     let mut peak = 0.0f32;
     let mut sum_sq = 0.0f32;
     for &s in samples {
@@ -28,6 +50,134 @@ pub(crate) fn compute_peak_and_sum_sq(samples: &[f32]) -> (f32, f32) {
             sum_sq += abs * abs;
         }
     }
+    (peak, sum_sq)
+}
+
+/// Horizontal max of an AVX2 register, reducing 8 lanes to one scalar.
+///
+/// # Safety
+///
+/// AVX2 must be available (guaranteed by the `x86-64-v3` baseline).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn hmax_avx2(v: core::arch::x86_64::__m256) -> f32 {
+    use core::arch::x86_64::*;
+    let m128 = _mm_max_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    let m64 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
+    let m32 = _mm_max_ss(m64, _mm_shuffle_ps(m64, m64, 0x55));
+    _mm_cvtss_f32(m32)
+}
+
+/// Horizontal sum of an AVX2 register, reducing 8 lanes to one scalar.
+///
+/// # Safety
+///
+/// AVX2 must be available (guaranteed by the `x86-64-v3` baseline).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn hsum_avx2(v: core::arch::x86_64::__m256) -> f32 {
+    use core::arch::x86_64::*;
+    let s128 = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    let s64 = _mm_add_ps(s128, _mm_movehl_ps(s128, s128));
+    let s32 = _mm_add_ss(s64, _mm_shuffle_ps(s64, s64, 0x55));
+    _mm_cvtss_f32(s32)
+}
+
+/// AVX2/FMA peak and sum-of-squares over finite samples, 8 lanes per iteration.
+///
+/// # Safety
+///
+/// AVX2 and FMA must be available (guaranteed unconditionally on `x86_64` by the
+/// crate's `x86-64-v3` baseline).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn compute_peak_and_sum_sq_avx2(samples: &[f32]) -> (f32, f32) {
+    use core::arch::x86_64::*;
+
+    let len = samples.len();
+    let mut i = 0;
+
+    // SAFETY: the loop guard keeps every 8-lane load within `samples`
+    // (`i + 8 <= len`). AVX2 and FMA are enabled by `#[target_feature]`.
+    let (mut peak, mut sum_sq) = unsafe {
+        let abs_mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        let inf = _mm256_set1_ps(f32::INFINITY);
+        let mut max_v = _mm256_setzero_ps();
+        let mut sum_v = _mm256_setzero_ps();
+
+        while i + 8 <= len {
+            let v = _mm256_loadu_ps(samples.as_ptr().add(i));
+            let abs = _mm256_and_ps(v, abs_mask);
+            // `LT_OQ` is false for NaN and for ±inf, so both are masked out.
+            let finite = _mm256_cmp_ps(abs, inf, _CMP_LT_OQ);
+            let a = _mm256_and_ps(abs, finite);
+            max_v = _mm256_max_ps(max_v, a);
+            sum_v = _mm256_fmadd_ps(a, a, sum_v);
+            i += 8;
+        }
+
+        (hmax_avx2(max_v), hsum_avx2(sum_v))
+    };
+
+    while i < len {
+        let abs = samples[i].abs();
+        if abs.is_finite() {
+            peak = peak.max(abs);
+            sum_sq += abs * abs;
+        }
+        i += 1;
+    }
+
+    (peak, sum_sq)
+}
+
+/// NEON/FMA peak and sum-of-squares over finite samples, 4 lanes per iteration.
+///
+/// # Safety
+///
+/// NEON is guaranteed unconditionally on `aarch64`.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn compute_peak_and_sum_sq_neon(samples: &[f32]) -> (f32, f32) {
+    use core::arch::aarch64::*;
+
+    let len = samples.len();
+    let mut i = 0;
+
+    // SAFETY: the loop guard keeps every 4-lane load within `samples`
+    // (`i + 4 <= len`). NEON is mandatory on `aarch64`.
+    let (mut peak, mut sum_sq) = unsafe {
+        let abs_mask = vdupq_n_u32(0x7FFF_FFFF);
+        let inf_bits = vdupq_n_u32(0x7F80_0000);
+        let mut max_v = vdupq_n_f32(0.0);
+        let mut sum_v = vdupq_n_f32(0.0);
+
+        while i + 4 <= len {
+            let v = vld1q_f32(samples.as_ptr().add(i));
+            let abs_bits = vandq_u32(vreinterpretq_u32_f32(v), abs_mask);
+            // Unsigned `<` on the magnitude bits excludes ±inf and every NaN.
+            let finite = vcltq_u32(abs_bits, inf_bits);
+            let a = vreinterpretq_f32_u32(vandq_u32(abs_bits, finite));
+            max_v = vmaxq_f32(max_v, a);
+            sum_v = vfmaq_f32(sum_v, a, a);
+            i += 4;
+        }
+
+        (vmaxvq_f32(max_v), vaddvq_f32(sum_v))
+    };
+
+    while i < len {
+        let abs = samples[i].abs();
+        if abs.is_finite() {
+            peak = peak.max(abs);
+            sum_sq += abs * abs;
+        }
+        i += 1;
+    }
+
     (peak, sum_sq)
 }
 
@@ -86,14 +236,12 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
     }
 
     let mut i = 0;
-    let mut peak = 0.0f32;
-    let mut sum_sq = 0.0f32;
 
     // SAFETY: the loop guard keeps every 8-lane load/store within `src` and
     // `dst` (`i + 8 <= len`). AVX2 and FMA are enabled by `#[target_feature]`.
-    unsafe {
-        let max = _mm256_set1_ps(f32::MAX);
+    let (mut peak, mut sum_sq) = unsafe {
         let abs_mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        let max = _mm256_set1_ps(f32::MAX);
         let zero = _mm256_setzero_ps();
         let mut max_v = _mm256_setzero_ps();
         let mut sum_v = _mm256_setzero_ps();
@@ -103,39 +251,21 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
             let dst_ptr = dst.as_mut_ptr().add(i);
             let v = _mm256_loadu_ps(src_ptr);
 
-            let ord = _mm256_cmp_ps(v, v, _CMP_ORD_Q);
+            // `LE_OQ` is false for NaN, so it alone rejects NaN, ±inf and nothing else.
             let abs = _mm256_and_ps(v, abs_mask);
-            let le = _mm256_cmp_ps(abs, max, _CMP_LE_OQ);
-
-            let finite = _mm256_and_ps(ord, le);
+            let finite = _mm256_cmp_ps(abs, max, _CMP_LE_OQ);
             let clean = _mm256_blendv_ps(zero, v, finite);
             _mm256_storeu_ps(dst_ptr, clean);
 
-            let abs_clean = _mm256_and_ps(clean, abs_mask);
+            let abs_clean = _mm256_and_ps(abs, finite);
             max_v = _mm256_max_ps(max_v, abs_clean);
             sum_v = _mm256_fmadd_ps(clean, clean, sum_v);
 
             i += 8;
         }
 
-        let hi_m = _mm256_extractf128_ps(max_v, 1);
-        let lo_m = _mm256_castps256_ps128(max_v);
-        let m128 = _mm_max_ps(lo_m, hi_m);
-        let shuf_m = _mm_shuffle_ps(m128, m128, 0xEE);
-        let m64 = _mm_max_ps(m128, shuf_m);
-        let shuf2_m = _mm_shuffle_ps(m64, m64, 0x55);
-        let m32 = _mm_max_ps(m64, shuf2_m);
-        _mm_store_ss(&mut peak, m32);
-
-        let hi_s = _mm256_extractf128_ps(sum_v, 1);
-        let lo_s = _mm256_castps256_ps128(sum_v);
-        let s128 = _mm_add_ps(lo_s, hi_s);
-        let shuf_s = _mm_movehl_ps(s128, s128);
-        let s64 = _mm_add_ps(s128, shuf_s);
-        let shuf2_s = _mm_shuffle_ps(s64, s64, 0x55);
-        let s32 = _mm_add_ss(s64, shuf2_s);
-        _mm_store_ss(&mut sum_sq, s32);
-    }
+        (hmax_avx2(max_v), hsum_avx2(sum_v))
+    };
 
     while i < len {
         let s = src[i];
@@ -244,6 +374,38 @@ fn sanitize_copy_mono_downmix_peak_sum_sq(
     dst: &mut [f32],
 ) -> (f32, f32) {
     let mix_len = core::cmp::min(src_l.len(), src_r.len()).min(dst.len());
+    let (mut peak, mut sum_sq) =
+        mono_downmix_kernel(&src_l[..mix_len], &src_r[..mix_len], &mut dst[..mix_len]);
+    if dst.len() > mix_len && src_l.len() > mix_len {
+        let (p_tail, sq_tail) = sanitize_copy_peak_sum_sq(&src_l[mix_len..], &mut dst[mix_len..]);
+        peak = peak.max(p_tail);
+        sum_sq += sq_tail;
+    }
+    (peak, sum_sq)
+}
+
+#[inline]
+fn mono_downmix_kernel(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: `x86-64-v3` baseline guarantees AVX2 and FMA unconditionally.
+        unsafe { mono_downmix_avx2(src_l, src_r, dst) }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is guaranteed unconditionally on `aarch64`.
+        unsafe { mono_downmix_neon(src_l, src_r, dst) }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        mono_downmix_scalar(src_l, src_r, dst)
+    }
+}
+
+#[cfg(any(not(any(target_arch = "x86_64", target_arch = "aarch64")), test))]
+#[inline(always)]
+fn mono_downmix_scalar(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f32, f32) {
+    let mix_len = core::cmp::min(src_l.len(), src_r.len()).min(dst.len());
     let mut peak = 0.0f32;
     let mut sum_sq = 0.0f32;
     for i in 0..mix_len {
@@ -253,11 +415,120 @@ fn sanitize_copy_mono_downmix_peak_sum_sq(
         peak = peak.max(clean.abs());
         sum_sq += clean * clean;
     }
-    if dst.len() > mix_len && src_l.len() > mix_len {
-        let (p_tail, sq_tail) = sanitize_copy_peak_sum_sq(&src_l[mix_len..], &mut dst[mix_len..]);
-        peak = peak.max(p_tail);
-        sum_sq += sq_tail;
+    (peak, sum_sq)
+}
+
+/// Fused AVX2/FMA mono downmix: `0.5 * (L + R)`, non-finite lanes zeroed, peak and
+/// sum of squares accumulated in 8-lane vectors. Bit-exact to the scalar downmix for
+/// every stored sample; `sum_sq` differs only by reduction order.
+///
+/// # Safety
+///
+/// AVX2 and FMA must be available (guaranteed unconditionally on `x86_64` by the
+/// crate's `x86-64-v3` baseline).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn mono_downmix_avx2(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f32, f32) {
+    use core::arch::x86_64::*;
+
+    let len = core::cmp::min(src_l.len(), core::cmp::min(src_r.len(), dst.len()));
+    let mut i = 0;
+
+    // SAFETY: the loop guard keeps every 8-lane load/store within `len`, which is
+    // bounded by all three slice lengths. AVX2 and FMA are enabled by `#[target_feature]`.
+    let (mut peak, mut sum_sq) = unsafe {
+        let abs_mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        let inf = _mm256_set1_ps(f32::INFINITY);
+        let half = _mm256_set1_ps(0.5);
+        let mut max_v = _mm256_setzero_ps();
+        let mut sum_v = _mm256_setzero_ps();
+
+        while i + 8 <= len {
+            let l = _mm256_loadu_ps(src_l.as_ptr().add(i));
+            let r = _mm256_loadu_ps(src_r.as_ptr().add(i));
+            let s = _mm256_mul_ps(_mm256_add_ps(l, r), half);
+
+            let abs = _mm256_and_ps(s, abs_mask);
+            let finite = _mm256_cmp_ps(abs, inf, _CMP_LT_OQ);
+            // Masking with `finite` yields +0.0 for non-finite lanes, as the scalar path does.
+            let clean = _mm256_and_ps(s, finite);
+            _mm256_storeu_ps(dst.as_mut_ptr().add(i), clean);
+
+            let a = _mm256_and_ps(abs, finite);
+            max_v = _mm256_max_ps(max_v, a);
+            sum_v = _mm256_fmadd_ps(a, a, sum_v);
+
+            i += 8;
+        }
+
+        (hmax_avx2(max_v), hsum_avx2(sum_v))
+    };
+
+    while i < len {
+        let s = 0.5 * (src_l[i] + src_r[i]);
+        let clean = if s.is_finite() { s } else { 0.0 };
+        dst[i] = clean;
+        peak = peak.max(clean.abs());
+        sum_sq += clean * clean;
+        i += 1;
     }
+
+    (peak, sum_sq)
+}
+
+/// Fused NEON mono downmix: `0.5 * (L + R)`, non-finite lanes zeroed, peak and sum of
+/// squares accumulated in 4-lane vectors.
+///
+/// # Safety
+///
+/// NEON is guaranteed unconditionally on `aarch64`.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn mono_downmix_neon(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f32, f32) {
+    use core::arch::aarch64::*;
+
+    let len = core::cmp::min(src_l.len(), core::cmp::min(src_r.len(), dst.len()));
+    let mut i = 0;
+
+    // SAFETY: the loop guard keeps every 4-lane load/store within `len`, which is
+    // bounded by all three slice lengths. NEON is mandatory on `aarch64`.
+    let (mut peak, mut sum_sq) = unsafe {
+        let abs_mask = vdupq_n_u32(0x7FFF_FFFF);
+        let inf_bits = vdupq_n_u32(0x7F80_0000);
+        let half = vdupq_n_f32(0.5);
+        let mut max_v = vdupq_n_f32(0.0);
+        let mut sum_v = vdupq_n_f32(0.0);
+
+        while i + 4 <= len {
+            let l = vld1q_f32(src_l.as_ptr().add(i));
+            let r = vld1q_f32(src_r.as_ptr().add(i));
+            let s = vmulq_f32(vaddq_f32(l, r), half);
+
+            let abs_bits = vandq_u32(vreinterpretq_u32_f32(s), abs_mask);
+            let finite = vcltq_u32(abs_bits, inf_bits);
+            let clean = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(s), finite));
+            vst1q_f32(dst.as_mut_ptr().add(i), clean);
+
+            let a = vreinterpretq_f32_u32(vandq_u32(abs_bits, finite));
+            max_v = vmaxq_f32(max_v, a);
+            sum_v = vfmaq_f32(sum_v, a, a);
+
+            i += 4;
+        }
+
+        (vmaxvq_f32(max_v), vaddvq_f32(sum_v))
+    };
+
+    while i < len {
+        let s = 0.5 * (src_l[i] + src_r[i]);
+        let clean = if s.is_finite() { s } else { 0.0 };
+        dst[i] = clean;
+        peak = peak.max(clean.abs());
+        sum_sq += clean * clean;
+        i += 1;
+    }
+
     (peak, sum_sq)
 }
 

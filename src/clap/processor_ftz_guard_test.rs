@@ -138,6 +138,30 @@ mod tests {
         }
     }
 
+    /// Unit no-op: a register already asserting FTZ/DAZ stays bit-identical through the guard.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn test_ftz_daz_guard_noop_when_host_already_asserted() {
+        let before = read_fp_ctrl() | FP_DENORMAL_MASK;
+        write_fp_ctrl(before);
+
+        {
+            let _guard = super::super::FtzDazGuard::new();
+            assert_eq!(
+                read_fp_ctrl() & FP_DENORMAL_MASK,
+                FP_DENORMAL_MASK,
+                "guard must keep denormal flushing asserted"
+            );
+        }
+
+        assert_eq!(
+            read_fp_ctrl(),
+            before,
+            "guard must leave an already-asserted register untouched"
+        );
+        write_fp_ctrl(before);
+    }
+
     /// Unit roundtrip: bits asserted while alive, host value restored verbatim.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]

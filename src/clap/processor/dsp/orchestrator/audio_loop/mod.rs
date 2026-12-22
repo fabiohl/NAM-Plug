@@ -105,7 +105,7 @@ pub(crate) struct SubBlockMetrics {
 ///   inference operate identically to the upstream C++ DAW processor.
 ///
 /// Returns `(gate_state, amp_is_1to2, amp_out_ch, saved_process_mono)`.
-#[inline(always)]
+#[inline]
 #[expect(
     clippy::too_many_arguments,
     reason = "Stage-1 DAW routing helper mutates disjoint host scratch, gate, smoothers, and pipeline ctx"
@@ -172,6 +172,56 @@ pub(super) fn prepare_amp_stage_with_daw_policy(
     };
 
     (gate_state, amp_is_1to2, amp_out_ch, saved_process_mono)
+}
+
+/// Steady-state master bypass: advances calibration smoothers, meters the raw input, and
+/// copies the latency-compensated dry buffer straight to the host output.
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bypass leg takes the dry/host slices and calibration smoothers explicitly so the wet chain's locals stay out of this frame"
+)]
+fn process_bypass_sub_block(
+    offset: usize,
+    n_samples: usize,
+    out_l: &mut Option<&mut [f32]>,
+    out_r: &mut Option<&mut [f32]>,
+    output_offset: usize,
+    process_mono: bool,
+    buf_host_l: &[f32],
+    buf_host_r: &[f32],
+    dry_l: &mut [f32],
+    dry_r: &mut [f32],
+    smoother_cal_in: &mut ParamSmoother,
+    smoother_cal_out: &mut ParamSmoother,
+    gate_mode: GateMode,
+    musical_gate: &mut GateStage,
+) -> SubBlockMetrics {
+    if gate_mode == GateMode::Musical {
+        musical_gate.reset();
+    }
+    advance_smoother_if_active(smoother_cal_in, n_samples);
+    advance_smoother_if_active(smoother_cal_out, n_samples);
+    let (in_peak_l, in_sum_sq_l) = compute_peak_and_sum_sq(&buf_host_l[offset..offset + n_samples]);
+    let (in_peak_r, in_sum_sq_r) = if process_mono {
+        (in_peak_l, in_sum_sq_l)
+    } else {
+        compute_peak_and_sum_sq(&buf_host_r[offset..offset + n_samples])
+    };
+    let (out_peak_l, out_peak_r, out_sum_sq_l, out_sum_sq_r) =
+        copy_delayed_dry_to_output(out_l, out_r, dry_l, dry_r, output_offset, process_mono);
+    SubBlockMetrics {
+        n_out: n_samples,
+        gate_state: GateState::Open,
+        in_peak_l,
+        in_peak_r,
+        in_sum_sq_l,
+        in_sum_sq_r,
+        out_peak_l,
+        out_peak_r,
+        out_sum_sq_l,
+        out_sum_sq_r,
+    }
 }
 
 /// Processes an audio sub-block (chunked up to MAX_RESAMP_BUF) through input staging,
@@ -287,38 +337,22 @@ pub(crate) fn process_sub_block(
     // 4. Steady-state master bypass: advance calibration smoothers, meter raw input,
     //    and copy the latency-compensated dry buffer directly to the host output.
     if bypass {
-        if gate_mode == GateMode::Musical {
-            musical_gate.reset();
-        }
-        advance_smoother_if_active(smoother_cal_in, n_samples);
-        advance_smoother_if_active(smoother_cal_out, n_samples);
-        let (in_peak_l, in_sum_sq_l) =
-            compute_peak_and_sum_sq(&buf_host_l[offset..offset + n_samples]);
-        let (in_peak_r, in_sum_sq_r) = if process_mono {
-            (in_peak_l, in_sum_sq_l)
-        } else {
-            compute_peak_and_sum_sq(&buf_host_r[offset..offset + n_samples])
-        };
-        let (out_peak_l, out_peak_r, out_sum_sq_l, out_sum_sq_r) = copy_delayed_dry_to_output(
+        return process_bypass_sub_block(
+            offset,
+            n_samples,
             out_l,
             out_r,
-            &mut buf_xfade_dry_l[..n_samples],
-            &mut buf_xfade_dry_r[..n_samples],
             output_offset,
             process_mono,
+            &buf_host_l[..],
+            &buf_host_r[..],
+            &mut buf_xfade_dry_l[..n_samples],
+            &mut buf_xfade_dry_r[..n_samples],
+            smoother_cal_in,
+            smoother_cal_out,
+            gate_mode,
+            musical_gate,
         );
-        return SubBlockMetrics {
-            n_out: n_samples,
-            gate_state: GateState::Open,
-            in_peak_l,
-            in_peak_r,
-            in_sum_sq_l,
-            in_sum_sq_r,
-            out_peak_l,
-            out_peak_r,
-            out_sum_sq_l,
-            out_sum_sq_r,
-        };
     }
 
     // 5. Input trim & pre-model metering (post-trim, pre-gate/pre-calibration).

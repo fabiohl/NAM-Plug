@@ -237,6 +237,26 @@ pub fn extract_shared<H: HostHandlers>(
     .expect("Failed to get plugin wrapper")
 }
 
+/// Extracts a raw pointer to the plugin's `NamClapMainThread` from a `PluginInstance<H>`.
+///
+/// Same lifetime contract as [`extract_shared`]: dereference only while `instance` is alive.
+pub fn extract_main_thread<H: HostHandlers>(
+    instance: &mut PluginInstance<H>,
+) -> *const crate::clap::plugin::NamClapMainThread<'static> {
+    let raw_ptr = instance.plugin_handle().as_raw_ptr();
+    // SAFETY: `raw_ptr` belongs to the live `instance`; `handle` runs the closure
+    // synchronously while the instance is borrowed.
+    unsafe {
+        clack_plugin::extensions::wrapper::PluginWrapper::<NamClapPlugin>::handle(
+            raw_ptr,
+            |wrapper| {
+                Ok(wrapper.main_thread() as *const crate::clap::plugin::NamClapMainThread<'static>)
+            },
+        )
+    }
+    .expect("Failed to get plugin wrapper")
+}
+
 // ── Asynchronous model loading ──
 
 /// Drives the plugin main-thread callback until the asynchronous model loader

@@ -52,6 +52,8 @@ impl Plugin for NamClapPlugin {
         builder.register::<clack_extensions::audio_ports_config::PluginAudioPortsConfig>();
         builder.register::<clack_extensions::audio_ports_config::PluginAudioPortsConfigInfo>();
         builder.register::<clack_extensions::audio_ports_activation::PluginAudioPortsActivation>();
+        builder
+            .register::<clack_extensions::configurable_audio_ports::PluginConfigurableAudioPorts>();
         builder.register::<clack_extensions::params::PluginParams>();
         builder.register::<clack_extensions::state::PluginState>();
         builder.register::<crate::clap::extensions::latency::NamPluginLatency>();

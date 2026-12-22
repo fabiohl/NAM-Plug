@@ -31,7 +31,7 @@ fn reference_cases() -> Vec<Value> {
             Some("scanned in 3 ms"),
         ),
     ];
-    for i in 0..36 {
+    for i in 0..37 {
         cases.push(case(
             "plugin-instance",
             &format!("process-case-{i}"),
@@ -51,24 +51,24 @@ fn reference_cases() -> Vec<Value> {
 }
 
 #[test]
-fn reference_report_with_six_allowlisted_skips_is_accepted() {
+fn reference_report_with_five_allowlisted_skips_is_accepted() {
     let summary = validate_clap_validator_json(&report(reference_cases()))
         .expect("reference artifact report must be accepted");
     assert_eq!(
         summary,
         ClapValidatorSummary {
             total: 44,
-            passed: 38,
-            allowed_skips: 6,
+            passed: 39,
+            allowed_skips: 5,
         }
     );
 }
 
 #[test]
 fn allowlist_matches_the_observed_skip_composition() {
-    assert_eq!(CLAP_VALIDATOR_SKIP_ALLOWLIST.len(), 6);
+    assert_eq!(CLAP_VALIDATOR_SKIP_ALLOWLIST.len(), 5);
     let unique: std::collections::BTreeSet<_> = CLAP_VALIDATOR_SKIP_ALLOWLIST.iter().collect();
-    assert_eq!(unique.len(), 6, "allowlist IDs must be unique");
+    assert_eq!(unique.len(), 5, "allowlist IDs must be unique");
 }
 
 #[test]

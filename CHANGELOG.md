@@ -24,6 +24,11 @@ Control begins formally with version 1.0.0.
 
 ### Changed [Unreleased]
 
+- **Audio-port configuration gated by activation state:** `clap_plugin_audio_ports_config` selection and `clap.configurable-audio-ports` negotiation are rejected from `activate()` until `deactivate()` (CLAP contract), instead of only while processing.
+- **Hot-path codegen gates for sub-block kernels:** the steady-state bypass leg and the crossfade mixing run in dedicated helpers, cutting `process_sub_block` spills from 383 to 276 and instructions from 4513 to 2666 (`verify_rt_codegen`). `spills_lt` gates pin both sub-block targets.
+- **Vectorized metering and downmix (`x86_64` AVX2/FMA, `aarch64` NEON):** input peak/sum-of-squares and the mono downmix sanitize pass process 8 (AVX2) or 4 (NEON) samples per iteration with scalar tails, bit-exact on stored samples.
+- **Cheaper RMS EWMA coefficient:** the meter's `1 - exp(-x)` uses a degree-4 polynomial for `x <= 0.07` (truncation error below `1.4e-8`), with the exact `exp` as fallback.
+- **FTZ/DAZ guard skips redundant control-register writes:** `FtzDazGuard` neither writes on entry nor restores on drop when the host already asserts the bits.
 - **Migrated to `NeuralAmpModeler-rs` 5.0 API:** `NamResampler::new` / `new_linear` replace the removed `new_simple*` constructors; `CabSimLoadedIr` replaces `CabSimIr` (in-memory IR loading no longer stages a temporary WAV file); `CabSimPair` is built through `CabSimPair::new` / `from_samples`; `DspPipelineContext` carries `channel_mode` (`DualMono`); `InstructionSet::Avx512VnniBf16` badge removed; cabinet and model loads use `ModelLoader`.
 - **`dual-mono` Cargo feature removed:** stereo processing is always compiled and selected at runtime through the Stereo port configuration; default behaviour is unchanged. Unused `anyhow` dependency removed.
 - **Polyphase (SRI) oversampling bank adoption documented:** `docs/architecture.md` §6.7.1 describes the off-RT bank construction, the Zero-Touch `Off` path, coupled `(1,2)` support alongside `(1,1)` and True Dual-Mono (with `(2,1)`/`(2,2)` fallback to `Off`), the intelligent linear bypass, the host-rate latency conversion (`convert_os_latency_to_host`) folded into `initial_latency` and published through `clap_plugin_latency`, and the RT ownership model where an attached bank owns its channel's model.
@@ -31,6 +36,10 @@ Control begins formally with version 1.0.0.
 
 ### Fixed [Unreleased]
 
+- **Audio-port config info for unknown IDs:** `clap_plugin_audio_ports_config_info` reports nothing for unknown configuration IDs instead of describing a mono port.
+- **RT panic payload no longer frees on the audio thread:** the terminal panic payload is forgotten rather than dropped in `panic_to_error`, avoiding `free()` on a `SCHED_FIFO` thread (one-shot, once per poisoned processor).
+- **GUI X11 suite fails closed:** `tests-long.sh` runs every `gui_x11_*` test with `--nocapture`, includes `gui_x11_two_instances_open_and_close_independently`, and reports `TEST_RESULT[...]=GAP:` lines as gaps and failures instead of silent passes. The rt-heap case count uses the executed subcase count.
+- **Miri runs with strict provenance:** `utils/miri-audit.sh` adds `-Zmiri-strict-provenance` to `MIRIFLAGS`.
 - **Release build on aarch64:** `utils/build-release.sh` no longer applies `-Ctarget-cpu=x86-64-v3` on non-x86_64 hosts. The `.cargo/config.toml` scope (`cfg(target_arch = "x86_64")`) was lost by the rustflags extraction, and on aarch64 an explicit `target-cpu` discards the default target features and crashes `rustc` (SIGSEGV in LLVM scheduling-model lookup) under PGO instrumentation.
 - **PGO on aarch64:** `utils/build-release.sh` resolves `llvm-profdata` from the host triple instead of the hardcoded `x86_64-unknown-linux-gnu` sysroot.
 - **Audio-thread panics defer crash-report I/O to the main thread:** the processor marks its audio thread for the engine panic hook and the watchdog housekeeping persists the deferred report, so a contained panic no longer writes files inside the audio callback.

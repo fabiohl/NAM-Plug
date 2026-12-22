@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # tests-long.sh — suíte longa de auditoria, certificação e provas de artefato. Classe B.
 # Uso: utils/tests-long.sh [--strict] [--only <fase>[,<fase>]] [--artifact] [-h|--help]
-# Orçamento: 580         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap
+# Orçamento: 595         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap; +11: GAP fail-closed e --nocapture na fase gui
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -o pipefail
 
@@ -415,16 +415,27 @@ if should_run "gui"; then
             clap::extensions::gui::gui_lifecycle_integration_test::gui_x11_embedded_open_close_cycles_no_leak
             clap::extensions::gui::gui_lifecycle_integration_test::gui_x11_lifecycle_embedded_set_parent_honest
             clap::extensions::gui::gui_lifecycle_integration_test::gui_x11_lifecycle_hide_after_show_with_real_window
+            clap::extensions::gui::gui_lifecycle_integration_test::gui_x11_two_instances_open_and_close_independently
             clap::processor::tests::processor_gui_test::tests::gui_x11_headless_clipboard_works
             clap::processor::tests::processor_gui_test::tests::gui_x11_headless_floating_window_lifecycle
         )
         timeout --kill-after=30 600 cargo test --locked --features testing,gui-x11 --profile release-nolto --lib --no-run >> "$plog" 2>&1 || gui_rc=1
         if [ "$gui_rc" -eq 0 ]; then
             for gt in "${GUI_TESTS[@]}"; do
-                LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe NAM_GUI_DEDICATED_X11=1 NAM_GUI_TIMEOUT_MS="${NAM_GUI_TIMEOUT_MS:-15000}" \
+                gname="${gt##*::}"; gsub="$LOG_DIR/long-gui-$gname.log"
+                # --nocapture exposes TEST_RESULT[...] lines; a GAP is an explicit gap, never a silent PASS.
+                if LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe NAM_GUI_DEDICATED_X11=1 NAM_GUI_TIMEOUT_MS="${NAM_GUI_TIMEOUT_MS:-15000}" \
                     run_named "gui" "$gt" timeout --kill-after=30 "$gui_to" xvfb-run -a --server-args="-screen 0 1280x800x24" \
-                    cargo test --locked --features testing,gui-x11 --profile release-nolto --lib "$gt" -- --ignored --exact \
-                    && gui_passed=$((gui_passed + 1)) || gui_rc=1
+                    cargo test --locked --features testing,gui-x11 --profile release-nolto --lib "$gt" -- --ignored --exact --nocapture; then
+                    gap_line="$(grep -o 'TEST_RESULT\[[^]]*\]=GAP:[^[:space:]]*' "$gsub" 2>/dev/null | head -n 1 || true)"
+                    if [ -n "$gap_line" ]; then
+                        gap "gui:$gname:${gap_line##*=GAP:}"; gui_rc=1
+                    else
+                        gui_passed=$((gui_passed + 1))
+                    fi
+                else
+                    gui_rc=1
+                fi
             done
         fi
         close_phase "phase2" "gui" "$gui_rc" "$plog" $(( (SECONDS - t_start) * 1000 )) "$gui_passed" false
@@ -525,7 +536,7 @@ if should_run "rt-heap"; then
 
     if [ "$rt_rc" -eq 0 ]; then
         if run_rt_heap_test --lib test_structural_burst_p99_within_contract -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
-        if run_rt_heap_test --lib processor_drain_latency_test -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 2)); fi
+        if run_rt_heap_test --lib processor_drain_latency_test -- --ignored --test-threads=1; then rt_cases=$((rt_cases + $(sub_passed "$LAST_SUBLOG"))); fi
         if run_rt_heap_test --lib test_reset_wall_clock_time_within_contract -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
         if run_rt_heap_test --lib measure_non_finite_containment_callback_distribution -- --ignored --test-threads=1; then rt_cases=$((rt_cases + 1)); fi
     fi

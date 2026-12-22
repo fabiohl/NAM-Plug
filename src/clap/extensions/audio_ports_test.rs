@@ -3,11 +3,13 @@
 
 use super::*;
 use crate::clap::test_util;
+use crate::clap::test_util::TestHost;
 use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::audio_ports_activation::{PluginAudioPortsActivationSetImpl, SampleSize};
 use clack_extensions::audio_ports_config::{
     AudioPortsConfigBuffer, PluginAudioPortsConfig, PluginAudioPortsConfigInfo,
 };
+use clack_host::prelude::{PluginAudioConfiguration, PluginInstance};
 
 #[test]
 fn test_audio_ports_default_is_mono() {
@@ -130,38 +132,83 @@ fn test_audio_ports_config_declarations_and_switching() {
     assert!(config_ext.select(&handle, ClapId::new(999)).is_err());
 }
 
-#[test]
-fn test_audio_ports_config_rejected_while_active() {
-    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
-    // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.
-    let shared = unsafe { &*test_util::extract_shared(&mut instance) };
-
-    // Simulate active processing state
-    shared.cold.is_processing.store(true, Ordering::Release);
-
+fn assert_config_select_outcome(
+    instance: &mut PluginInstance<TestHost>,
+    accepted: bool,
+    label: &str,
+) {
     let handle = instance.plugin_handle();
     let config_ext = handle
         .get_extension::<PluginAudioPortsConfig>()
         .expect("PluginAudioPortsConfig must be declared");
+    let result = config_ext.select(&handle, ClapId::new(CONFIG_ID_STEREO));
+    assert_eq!(result.is_ok(), accepted, "{label}");
+}
 
-    {
-        // Selecting configuration while active must fail.
-        assert!(
-            config_ext
-                .select(&handle, ClapId::new(CONFIG_ID_STEREO))
-                .is_err(),
-            "Audio ports configuration change must be rejected while processing is active"
-        );
+#[test]
+fn test_audio_ports_config_rejected_while_active() {
+    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+    let config = PluginAudioConfiguration {
+        sample_rate: 48_000.0,
+        min_frames_count: 1,
+        max_frames_count: 256,
+    };
 
-        // Reset processing state and verify selection succeeds
-        shared.cold.is_processing.store(false, Ordering::Release);
-        assert!(
-            config_ext
-                .select(&handle, ClapId::new(CONFIG_ID_STEREO))
-                .is_ok(),
-            "Audio ports configuration change must succeed when deactivated"
-        );
-    }
+    assert_config_select_outcome(&mut instance, true, "accepted while deactivated");
+
+    let stopped = instance
+        .activate(|_, _| (), config)
+        .expect("activate must succeed");
+    assert_config_select_outcome(
+        &mut instance,
+        false,
+        "rejected between activate() and start_processing()",
+    );
+
+    let started = stopped
+        .start_processing()
+        .expect("start_processing must succeed");
+    assert_config_select_outcome(&mut instance, false, "rejected while processing");
+
+    let stopped = started.stop_processing();
+    assert_config_select_outcome(
+        &mut instance,
+        false,
+        "rejected between stop_processing() and deactivate()",
+    );
+
+    instance.deactivate(stopped);
+    assert_config_select_outcome(&mut instance, true, "accepted again after deactivate()");
+}
+
+#[test]
+fn test_audio_ports_config_info_unknown_config_id_writes_nothing() {
+    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+    let handle = instance.plugin_handle();
+    let info_ext = handle
+        .get_extension::<PluginAudioPortsConfigInfo>()
+        .expect("PluginAudioPortsConfigInfo must be declared");
+
+    let mut unknown_buf = AudioPortInfoBuffer::new();
+    assert!(
+        info_ext
+            .get(&handle, ClapId::new(999), 0, true, &mut unknown_buf)
+            .is_none(),
+        "Unknown config ID must not fill port info"
+    );
+
+    let mut stereo_buf = AudioPortInfoBuffer::new();
+    let stereo = info_ext
+        .get(
+            &handle,
+            ClapId::new(CONFIG_ID_STEREO),
+            0,
+            false,
+            &mut stereo_buf,
+        )
+        .expect("Stereo config must report port 0");
+    assert_eq!(stereo.channel_count, 2);
+    assert_eq!(stereo.port_type, Some(AudioPortType::STEREO));
 }
 
 #[test]
@@ -248,4 +295,147 @@ fn test_audio_ports_config_vs_two_mono_ports_protocol_comparison() {
 
     // The configuration count is 2 with dual-mono, or 1 without.
     assert_eq!(config_ext.count(&handle), 2);
+}
+
+#[test]
+fn test_configurable_audio_ports_negotiation_and_validation() {
+    use clack_extensions::configurable_audio_ports::{
+        AudioPortRequest, AudioPortRequestDetails, PluginConfigurableAudioPorts,
+    };
+
+    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+    let mut handle = instance
+        .inactive_plugin_handle()
+        .expect("newly created test instance must be inactive");
+    let ports_ext = handle
+        .get_extension::<PluginAudioPorts>()
+        .expect("PluginAudioPorts must be declared");
+    let info_ext = handle
+        .get_extension::<PluginAudioPortsConfigInfo>()
+        .expect("PluginAudioPortsConfigInfo must be declared");
+    let cfg_ports_ext = handle
+        .get_extension::<PluginConfigurableAudioPorts>()
+        .expect("PluginConfigurableAudioPorts must be declared");
+
+    // 1. Symmetric Stereo request switches both input and output cleanly.
+    let stereo_req = [
+        AudioPortRequest::new(true, 0, AudioPortRequestDetails::stereo()),
+        AudioPortRequest::new(false, 0, AudioPortRequestDetails::stereo()),
+    ];
+    assert!(cfg_ports_ext.can_apply_configuration(&mut handle, &stereo_req));
+    assert!(cfg_ports_ext.apply_configuration(&mut handle, &stereo_req));
+    assert_eq!(
+        info_ext.current_config(&handle),
+        Some(ClapId::new(CONFIG_ID_STEREO))
+    );
+    let mut buf = AudioPortInfoBuffer::new();
+    let in_port = ports_ext.get(&handle, 0, true, &mut buf).unwrap();
+    assert_eq!(in_port.channel_count, 2);
+    assert_eq!(in_port.port_type, Some(AudioPortType::STEREO));
+    let out_port = ports_ext.get(&handle, 0, false, &mut buf).unwrap();
+    assert_eq!(out_port.channel_count, 2);
+    assert_eq!(out_port.port_type, Some(AudioPortType::STEREO));
+
+    // 2. Single-direction request matching the current layout is accepted.
+    let single_stereo_in = [AudioPortRequest::new(
+        true,
+        0,
+        AudioPortRequestDetails::stereo(),
+    )];
+    assert!(cfg_ports_ext.can_apply_configuration(&mut handle, &single_stereo_in));
+
+    // 3. Single-direction request that would make the pair asymmetric is rejected.
+    let single_mono_in = [AudioPortRequest::new(
+        true,
+        0,
+        AudioPortRequestDetails::mono(),
+    )];
+    assert!(!cfg_ports_ext.can_apply_configuration(&mut handle, &single_mono_in));
+    assert!(!cfg_ports_ext.apply_configuration(&mut handle, &single_mono_in));
+
+    // 4. Untyped 1-ch symmetric request switches back to Mono.
+    let mono_untyped_req = [
+        AudioPortRequest::new(true, 0, AudioPortRequestDetails::untyped(1)),
+        AudioPortRequest::new(false, 0, AudioPortRequestDetails::untyped(1)),
+    ];
+    assert!(cfg_ports_ext.can_apply_configuration(&mut handle, &mono_untyped_req));
+    assert!(cfg_ports_ext.apply_configuration(&mut handle, &mono_untyped_req));
+    assert_eq!(
+        info_ext.current_config(&handle),
+        Some(ClapId::new(CONFIG_ID_MONO))
+    );
+    let in_mono = ports_ext.get(&handle, 0, true, &mut buf).unwrap();
+    assert_eq!(in_mono.channel_count, 1);
+    assert_eq!(in_mono.port_type, Some(AudioPortType::MONO));
+
+    // 5. Invalid configurations (empty, asymmetric, >2 ch, out-of-range port index,
+    //    duplicate entry, mismatched type/count) are all rejected without changing state.
+    let empty: [AudioPortRequest<'_>; 0] = [];
+    assert!(!cfg_ports_ext.can_apply_configuration(&mut handle, &empty));
+
+    let asymmetric = [
+        AudioPortRequest::new(true, 0, AudioPortRequestDetails::mono()),
+        AudioPortRequest::new(false, 0, AudioPortRequestDetails::stereo()),
+    ];
+    assert!(!cfg_ports_ext.can_apply_configuration(&mut handle, &asymmetric));
+
+    let quad = [
+        AudioPortRequest::new(true, 0, AudioPortRequestDetails::untyped(4)),
+        AudioPortRequest::new(false, 0, AudioPortRequestDetails::untyped(4)),
+    ];
+    assert!(!cfg_ports_ext.can_apply_configuration(&mut handle, &quad));
+
+    let wrong_index = [AudioPortRequest::new(
+        true,
+        1,
+        AudioPortRequestDetails::mono(),
+    )];
+    assert!(!cfg_ports_ext.can_apply_configuration(&mut handle, &wrong_index));
+
+    let duplicate = [
+        AudioPortRequest::new(true, 0, AudioPortRequestDetails::mono()),
+        AudioPortRequest::new(true, 0, AudioPortRequestDetails::mono()),
+    ];
+    assert!(!cfg_ports_ext.can_apply_configuration(&mut handle, &duplicate));
+
+    // SAFETY: test exercises rejection of a mismatched (STEREO, 1-ch) request with null details.
+    let mismatched = [AudioPortRequest::new(true, 0, unsafe {
+        AudioPortRequestDetails::from_raw(Some(AudioPortType::STEREO), 1, std::ptr::null())
+    })];
+    assert!(!cfg_ports_ext.can_apply_configuration(&mut handle, &mismatched));
+    assert_eq!(
+        info_ext.current_config(&handle),
+        Some(ClapId::new(CONFIG_ID_MONO))
+    );
+}
+
+#[test]
+fn test_configurable_audio_ports_rejected_while_active() {
+    use clack_extensions::configurable_audio_ports::{
+        AudioPortRequest, AudioPortRequestDetails, PluginConfigurableAudioPorts,
+    };
+
+    let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+    // SAFETY: `main_ptr` points into the live instance owned by this test; the cell is touched only through `&self`.
+    let main_ptr = test_util::extract_main_thread(&mut instance);
+    let mut handle = instance
+        .inactive_plugin_handle()
+        .expect("newly created test instance must be inactive");
+    let cfg_ports_ext = handle
+        .get_extension::<PluginConfigurableAudioPorts>()
+        .expect("PluginConfigurableAudioPorts must be declared");
+    let stereo_req = [
+        AudioPortRequest::new(true, 0, AudioPortRequestDetails::stereo()),
+        AudioPortRequest::new(false, 0, AudioPortRequestDetails::stereo()),
+    ];
+
+    // SAFETY: `shared_ptr` points into the live instance; mutation is through atomics only.
+    unsafe { &*main_ptr }.is_active.set(true);
+    assert!(!cfg_ports_ext.can_apply_configuration(&mut handle, &stereo_req));
+    assert!(!cfg_ports_ext.apply_configuration(&mut handle, &stereo_req));
+
+    // SAFETY: `shared_ptr` points into the live instance; mutation is through atomics only.
+    unsafe { &*main_ptr }.is_active.set(false);
+    assert!(cfg_ports_ext.can_apply_configuration(&mut handle, &stereo_req));
+    assert!(cfg_ports_ext.apply_configuration(&mut handle, &stereo_req));
 }

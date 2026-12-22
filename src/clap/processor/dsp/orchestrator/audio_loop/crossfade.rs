@@ -4,6 +4,81 @@
 use super::chunked::drain_tail_into;
 use super::*;
 
+/// Blends the wet and dry legs over the remaining bypass crossfade window and advances
+/// the crossfader. Samples past the window take the dry leg (bypass target) or silence
+/// (engaged target), so the steady-state wet path never carries these locals.
+#[cold]
+#[inline(never)]
+fn mix_bypass_crossfade(
+    scratch: &mut SubBlockScratch<'_>,
+    crossfader: &mut BypassCrossfader,
+    n_out: usize,
+    dry_n: usize,
+    process_mono: bool,
+    out_mono: bool,
+) {
+    let n_xfade_raw = n_out.min(crossfader.remaining);
+    let n_xfade = n_xfade_raw.min(dry_n);
+    debug_assert!(
+        n_xfade <= dry_n,
+        "n_xfade ({n_xfade}) exceeded dry_n ({dry_n}) in bypass crossfade"
+    );
+    let step = crossfader.step;
+    let mut mix = crossfader.mix;
+
+    let (dry_l, dry_r, wet_l, wet_r) = {
+        let s = &mut *scratch;
+        (
+            &s.buf_xfade_dry_l[..n_xfade],
+            &s.buf_xfade_dry_r[..n_xfade],
+            &mut s.buf_out_l[..n_xfade],
+            &mut s.buf_out_r[..n_xfade],
+        )
+    };
+    for i in 0..n_xfade {
+        let d_l = dry_l[i];
+        let d_r = if process_mono { d_l } else { dry_r[i] };
+        let w_r_in = if out_mono { wet_l[i] } else { wet_r[i] };
+        wet_l[i] = d_l + (wet_l[i] - d_l) * mix;
+        wet_r[i] = d_r + (w_r_in - d_r) * mix;
+        mix += step;
+    }
+
+    for i in n_xfade..n_xfade_raw {
+        scratch.buf_out_l[i] *= mix;
+        if out_mono {
+            scratch.buf_out_r[i] = scratch.buf_out_l[i];
+        } else {
+            scratch.buf_out_r[i] *= mix;
+        }
+        mix += step;
+    }
+
+    let final_mix = if crossfader.target { 0.0 } else { 1.0 };
+    if (final_mix - 1.0f32).abs() > f32::EPSILON {
+        for i in n_xfade_raw..n_out {
+            if i < dry_n {
+                scratch.buf_out_l[i] = scratch.buf_xfade_dry_l[i];
+                scratch.buf_out_r[i] = if process_mono {
+                    scratch.buf_xfade_dry_l[i]
+                } else {
+                    scratch.buf_xfade_dry_r[i]
+                };
+            } else {
+                scratch.buf_out_l[i] = 0.0;
+                scratch.buf_out_r[i] = 0.0;
+            }
+        }
+    }
+
+    crossfader.mix = mix.clamp(0.0, 1.0);
+    crossfader.remaining = crossfader.remaining.saturating_sub(n_xfade_raw);
+    if crossfader.remaining == 0 {
+        crossfader.active = false;
+        crossfader.mix = final_mix;
+    }
+}
+
 #[cold]
 #[inline(never)]
 #[expect(
@@ -161,66 +236,7 @@ pub(super) fn process_crossfade_sub_block(
     };
 
     let final_out_mono = out_mono && process_mono;
-    let n_xfade_raw = n_out.min(crossfader.remaining);
-    let n_xfade = n_xfade_raw.min(dry_n);
-    debug_assert!(
-        n_xfade <= dry_n,
-        "n_xfade ({n_xfade}) exceeded dry_n ({dry_n}) in bypass crossfade"
-    );
-    let step = crossfader.step;
-    let mut mix = crossfader.mix;
-
-    let (dry_l, dry_r, wet_l, wet_r) = {
-        let s = &mut *scratch;
-        (
-            &s.buf_xfade_dry_l[..n_xfade],
-            &s.buf_xfade_dry_r[..n_xfade],
-            &mut s.buf_out_l[..n_xfade],
-            &mut s.buf_out_r[..n_xfade],
-        )
-    };
-    for i in 0..n_xfade {
-        let d_l = dry_l[i];
-        let d_r = if process_mono { d_l } else { dry_r[i] };
-        let w_r_in = if out_mono { wet_l[i] } else { wet_r[i] };
-        wet_l[i] = d_l + (wet_l[i] - d_l) * mix;
-        wet_r[i] = d_r + (w_r_in - d_r) * mix;
-        mix += step;
-    }
-
-    for i in n_xfade..n_xfade_raw {
-        scratch.buf_out_l[i] *= mix;
-        if out_mono {
-            scratch.buf_out_r[i] = scratch.buf_out_l[i];
-        } else {
-            scratch.buf_out_r[i] *= mix;
-        }
-        mix += step;
-    }
-
-    let final_mix = if crossfader.target { 0.0 } else { 1.0 };
-    if (final_mix - 1.0f32).abs() > f32::EPSILON {
-        for i in n_xfade_raw..n_out {
-            if i < dry_n {
-                scratch.buf_out_l[i] = scratch.buf_xfade_dry_l[i];
-                scratch.buf_out_r[i] = if process_mono {
-                    scratch.buf_xfade_dry_l[i]
-                } else {
-                    scratch.buf_xfade_dry_r[i]
-                };
-            } else {
-                scratch.buf_out_l[i] = 0.0;
-                scratch.buf_out_r[i] = 0.0;
-            }
-        }
-    }
-
-    crossfader.mix = mix.clamp(0.0, 1.0);
-    crossfader.remaining = crossfader.remaining.saturating_sub(n_xfade_raw);
-    if crossfader.remaining == 0 {
-        crossfader.active = false;
-        crossfader.mix = final_mix;
-    }
+    mix_bypass_crossfade(scratch, crossfader, n_out, dry_n, process_mono, out_mono);
 
     cab.output_limiter.process_block_stereo(
         &mut scratch.buf_out_l[..n_out],

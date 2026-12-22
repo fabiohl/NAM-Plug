@@ -109,14 +109,16 @@ pub(crate) static TEST_TELEMETRY_MUTEX: std::sync::Mutex<()> = std::sync::Mutex:
 
 /// Converts a panic payload into `PluginError` for `catch_unwind` guards.
 ///
-/// In accordance with the zero memory leak contract in plugin binaries, the panic payload
-/// is dropped without leaking heap memory. The hook installed by the engine only defers
-/// the report on the RT thread; persistence happens in the main-thread housekeeping via
+/// Runs on the audio thread after a terminal panic. The payload is intentionally
+/// forgotten rather than dropped: its `drop` would call `free()` on a `SCHED_FIFO`
+/// thread, while the processor is poisoned and never produces another payload.
+/// The hook installed by the engine only defers the report on the RT thread;
+/// persistence happens in the main-thread housekeeping via
 /// `flush_deferred_panic_reports`.
 #[cold]
 #[inline(never)]
 pub(crate) fn panic_to_error(panic_info: Box<dyn std::any::Any + Send>) -> PluginError {
-    drop(panic_info);
+    core::mem::forget(panic_info);
     PluginError::Message(errors::processor::AUDIO_CALLBACK_PANICKED)
 }
 

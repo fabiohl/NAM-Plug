@@ -49,7 +49,7 @@ emit "PHASE: preflight PASS log=$CUR_LOG"
 # -Zmiri-disable-isolation: allow host clock / pseudo-sleeps.
 # -Zmiri-ignore-leaks: `RetiredBoxOverflow::push` intentionally leaks rejected
 # shells when full (zero-heap-drop RT policy), so leak reports are expected.
-export MIRIFLAGS="${MIRIFLAGS:--Zmiri-disable-isolation -Zmiri-ignore-leaks}"
+export MIRIFLAGS="${MIRIFLAGS:--Zmiri-disable-isolation -Zmiri-ignore-leaks -Zmiri-strict-provenance}"
 
 PHASE_NAME=retired_box; CUR_LOG="$LOG_DIR/miri-audit-retired-box.log"; phase retired_box
 cargo +nightly miri test --lib clap::plugin::retired_box::tests 2>&1 | tee "$CUR_LOG"

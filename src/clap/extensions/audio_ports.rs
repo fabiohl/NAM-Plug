@@ -12,6 +12,9 @@ use clack_extensions::audio_ports_config::{
     AudioPortConfigWriter, AudioPortsConfiguration, MainPortInfo, PluginAudioPortsConfigImpl,
     PluginAudioPortsConfigInfoImpl,
 };
+use clack_extensions::configurable_audio_ports::{
+    AudioPortRequest, PluginConfigurableAudioPortsImpl,
+};
 use clack_plugin::prelude::{ClapId, PluginError};
 use std::sync::atomic::Ordering;
 
@@ -107,7 +110,7 @@ impl PluginAudioPortsConfigImpl for NamClapMainThread<'_> {
     }
 
     fn select(&self, config_id: ClapId) -> Result<(), PluginError> {
-        if self.shared.cold.is_processing.load(Ordering::Acquire) {
+        if self.is_active.get() {
             return Err(PluginError::Message(
                 "Audio ports configuration can only be changed while plugin is deactivated",
             ));
@@ -148,25 +151,120 @@ impl PluginAudioPortsConfigInfoImpl for NamClapMainThread<'_> {
     }
 
     fn get(&self, config_id: ClapId, index: u32, is_input: bool, writer: &mut AudioPortInfoWriter) {
-        if index == 0 {
-            let is_stereo = config_id.get() == CONFIG_ID_STEREO;
-            writer.set(&AudioPortInfo {
-                id: ClapId::new(0),
-                name: if is_input {
-                    b"Main Input"
-                } else {
-                    b"Main Output"
-                },
-                channel_count: if is_stereo { 2 } else { 1 },
-                flags: AudioPortFlags::IS_MAIN,
-                port_type: Some(if is_stereo {
-                    AudioPortType::STEREO
-                } else {
-                    AudioPortType::MONO
-                }),
-                in_place_pair: Some(ClapId::new(0)),
-            });
+        if index != 0 {
+            return;
         }
+        let is_stereo = match config_id.get() {
+            CONFIG_ID_MONO => false,
+            CONFIG_ID_STEREO => true,
+            _ => return,
+        };
+        writer.set(&AudioPortInfo {
+            id: ClapId::new(0),
+            name: if is_input {
+                b"Main Input"
+            } else {
+                b"Main Output"
+            },
+            channel_count: if is_stereo { 2 } else { 1 },
+            flags: AudioPortFlags::IS_MAIN,
+            port_type: Some(if is_stereo {
+                AudioPortType::STEREO
+            } else {
+                AudioPortType::MONO
+            }),
+            in_place_pair: Some(ClapId::new(0)),
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Configurable Audio Ports extension (host-driven push negotiation)
+// ---------------------------------------------------------------------------
+
+/// Resolves a batch of `clap.configurable-audio-ports` requests atomically into
+/// `CONFIG_ID_MONO` or `CONFIG_ID_STEREO`, or `None` if unsupported/inconsistent.
+///
+/// NAM-Plug exposes exactly one symmetric main port pair (port index `0` for
+/// input and output), either both Mono (`1 ch`) or both Stereo (`2 ch`).
+fn resolve_configurable_audio_ports_request(
+    list: &[AudioPortRequest<'_>],
+    current_config: u32,
+) -> Option<u32> {
+    if list.is_empty() {
+        return None;
+    }
+
+    let mut in_target: Option<u32> = None;
+    let mut out_target: Option<u32> = None;
+
+    for req in list {
+        if req.port_index() != 0 {
+            return None;
+        }
+        let details = req.details();
+        if !details.raw_details().is_null() {
+            return None;
+        }
+        let target = match (details.channel_count(), details.port_type()) {
+            (1, None) => CONFIG_ID_MONO,
+            (1, Some(t)) if t == AudioPortType::MONO => CONFIG_ID_MONO,
+            (2, None) => CONFIG_ID_STEREO,
+            (2, Some(t)) if t == AudioPortType::STEREO => CONFIG_ID_STEREO,
+            _ => return None,
+        };
+
+        let slot = if req.is_input() {
+            &mut in_target
+        } else {
+            &mut out_target
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(target);
+    }
+
+    match (in_target, out_target) {
+        (Some(i), Some(o)) if i == o => Some(i),
+        // Single-direction requests are only valid when they match the active
+        // layout on the opposite side, keeping the symmetric main pair honest.
+        (Some(i), None) if i == current_config => Some(i),
+        (None, Some(o)) if o == current_config => Some(o),
+        _ => None,
+    }
+}
+
+impl PluginConfigurableAudioPortsImpl for NamClapMainThread<'_> {
+    fn can_apply_configuration(&self, list: &[AudioPortRequest<'_>]) -> bool {
+        if self.is_active.get() {
+            return false;
+        }
+        let current = self
+            .shared
+            .cold
+            .selected_port_config
+            .load(Ordering::Acquire);
+        resolve_configurable_audio_ports_request(list, current).is_some()
+    }
+
+    fn apply_configuration(&self, list: &[AudioPortRequest<'_>]) -> bool {
+        if self.is_active.get() {
+            return false;
+        }
+        let current = self
+            .shared
+            .cold
+            .selected_port_config
+            .load(Ordering::Acquire);
+        let Some(target) = resolve_configurable_audio_ports_request(list, current) else {
+            return false;
+        };
+        self.shared
+            .cold
+            .selected_port_config
+            .store(target, Ordering::Release);
+        true
     }
 }
 
