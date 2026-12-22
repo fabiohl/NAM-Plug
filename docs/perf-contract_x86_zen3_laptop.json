@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "schema_notes": "CLAP_Overhead/* targets batch 64 iterations per Criterion sample (batch_factor=64); CLAP_Events, CLAP_PluginPaths and CLAP_Anchor report per-invocation latency (batch_factor=1). Envelope: curr_us <= max(base_us * 1.1, base_us + 0.05).",
-  "generated_at": "2026-12-09T02:58:38Z",
+  "generated_at": "2026-12-22T20:30:58Z",
   "bench_suite": "clap_bench",
   "provenance": {
-    "git_commit": "ad4bfe271a748fb3c6142e3684b706de0f615ddf",
+    "git_commit": "ce1fa284efb2d12d56def9550067f3370f989e98",
     "git_dirty": false,
     "effective_isa": "x86-64-v3 (AVX2/FMA/F16C/BMI)",
     "cpu_model": "AMD Ryzen 7 5700U with Radeon Graphics",
@@ -12,7 +12,9 @@
     "host_triple": "x86_64-unknown-linux-gnu",
     "cargo_profile": "bench",
     "hardware_class": "x86_zen3_laptop",
-    "frequency_governor": "performance"
+    "frequency_governor": "performance",
+    "engine_backend": "AVX2",
+    "avx512_feature_active": false
   },
   "envelopes": {
     "latency_mult": 1.1,
@@ -22,122 +24,122 @@
     {
       "id": "CLAP_Overhead/Passthrough/16_samp",
       "batch_factor": 64,
-      "median_latency_us": 0.45387117628642987
+      "median_latency_us": 0.4206649727288739
     },
     {
       "id": "CLAP_Overhead/Passthrough/64_samp",
       "batch_factor": 64,
-      "median_latency_us": 0.5691834233757063
+      "median_latency_us": 0.4787948054408971
     },
     {
       "id": "CLAP_Overhead/Passthrough/256_samp",
       "batch_factor": 64,
-      "median_latency_us": 1.0926385727198935
+      "median_latency_us": 0.7466478681682236
     },
     {
       "id": "CLAP_Overhead/Bypass/64_samp",
       "batch_factor": 64,
-      "median_latency_us": 0.4112665824142157
+      "median_latency_us": 0.32417667031814984
     },
     {
       "id": "CLAP_Overhead/CopyAndMeter_Current/mono_64_samp",
       "batch_factor": 64,
-      "median_latency_us": 0.0199577610629618
+      "median_latency_us": 0.01904896289709665
     },
     {
       "id": "CLAP_Overhead/CopyAndMeter_Current/stereo_64_samp",
       "batch_factor": 64,
-      "median_latency_us": 0.026257147058823524
+      "median_latency_us": 0.023632336938392475
     },
     {
       "id": "CLAP_Events/Passthrough/64_samp_16ev",
       "batch_factor": 1,
-      "median_latency_us": 1.2609870899804145
+      "median_latency_us": 1.2004136536825365
     },
     {
       "id": "CLAP_Events/Passthrough/64_samp_1per1ev",
       "batch_factor": 1,
-      "median_latency_us": 2.65127163813844
+      "median_latency_us": 2.5742021669521526
     },
     {
       "id": "CLAP_Events/Passthrough/64_samp_1024ev",
       "batch_factor": 1,
-      "median_latency_us": 26.052347214003944
+      "median_latency_us": 25.82037267963407
     },
     {
       "id": "CLAP_Events/Passthrough/256_samp_16ev",
       "batch_factor": 1,
-      "median_latency_us": 2.3243264306749647
+      "median_latency_us": 2.023410248375843
     },
     {
       "id": "CLAP_Events/Passthrough/256_samp_1per1ev",
       "batch_factor": 1,
-      "median_latency_us": 10.006140950102944
+      "median_latency_us": 10.055860953253896
     },
     {
       "id": "CLAP_Events/Passthrough/256_samp_1024ev",
       "batch_factor": 1,
-      "median_latency_us": 28.634173673034596
+      "median_latency_us": 28.90350099906246
     },
     {
       "id": "CLAP_Events/LSTM_64_samp_16ev",
       "batch_factor": 1,
-      "median_latency_us": 9.514126586950104
+      "median_latency_us": 9.48996057452291
     },
     {
       "id": "CLAP_Events/LSTM_64_samp_1per1ev",
       "batch_factor": 1,
-      "median_latency_us": 10.9009500113894
+      "median_latency_us": 10.823108018305103
     },
     {
       "id": "CLAP_PluginPaths/Mono_vs_TrueDualMono/Mono_L_eq_R_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 0.5512765466055866
+      "median_latency_us": 0.45358239089360297
     },
     {
       "id": "CLAP_PluginPaths/Mono_vs_TrueDualMono/DualMono_L_neq_R_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 0.5575627540550736
+      "median_latency_us": 0.47087076866332633
     },
     {
       "id": "CLAP_PluginPaths/Bypass_Crossfade_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 8.933254123160893
+      "median_latency_us": 8.849422158154859
     },
     {
       "id": "CLAP_PluginPaths/CabBypass_Crossfade_WAV_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 11.161871243523315
+      "median_latency_us": 10.995117472882919
     },
     {
       "id": "CLAP_PluginPaths/CabBypass_Crossfade_NAM_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 13.065343776223775
+      "median_latency_us": 12.973138237516405
     },
     {
       "id": "CLAP_PluginPaths/RingOut_GateClosed_IR_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 98.44229802247487
+      "median_latency_us": 96.82247662337664
     },
     {
       "id": "CLAP_PluginPaths/SpscCommandDrain_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 6.360792260786076
+      "median_latency_us": 2.5039139111920354
     },
     {
       "id": "CLAP_PluginPaths/PrewarmOrNanContainment_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 84.98643558029272
+      "median_latency_us": 82.12273352849337
     },
     {
       "id": "CLAP_Anchor/LSTM_TrueDualMono_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 8.96352738148551
+      "median_latency_us": 8.72930578049273
     },
     {
       "id": "CLAP_Anchor/WaveNet_A1_TrueDualMono_64_samp",
       "batch_factor": 1,
-      "median_latency_us": 87.70324512099923
+      "median_latency_us": 87.04952148664344
     }
   ]
 }
