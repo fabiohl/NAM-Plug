@@ -218,7 +218,7 @@ Besides the plugin factory, `NamEntry` (`src/clap/entry.rs`) registers a **prese
 **Guarantees:**
 
 - An embedded request is honored **only** when true embedding succeeds (create-time viability gate + strict `set_parent` error path). The plugin never silently delivers a floating window for an embedded request and never creates two windows.
-- Repeated `create`/`destroy` cycles reuse the persistent per-instance GUI worker.
+- Repeated `create`/`destroy` cycles and multiple in-process instances share the process-wide GUI worker (`SharedGuiWorker`).
 
 #### 4.1.1 Host Integration Compatibility Matrix
 
@@ -232,13 +232,13 @@ Besides the plugin factory, `NamEntry` (`src/clap/entry.rs`) registers a **prese
 
 ### 4.2 Audio Port Layout Negotiation Protocol
 
-NAM-Plug negotiates channel configurations using standard CLAP `audio-ports-config`:
+NAM-Plug negotiates channel configurations using standard CLAP `audio-ports-config` and `configurable-audio-ports`:
 
-- **Design Comparison:** Declaring two independent mono ports (`Port 0` and `Port 1`) violates standard DAW track semantics; DAWs (such as Bitwig, Reaper) treat `Port 1` as an auxiliary sidechain or secondary bus rather than the Right channel of a stereo track. In contrast, `audio-ports-config` allows declaring full layout sets over a single main port:
+- **Design Comparison:** Declaring two independent mono ports (`Port 0` and `Port 1`) violates standard DAW track semantics; DAWs (such as Bitwig, Reaper) treat `Port 1` as an auxiliary sidechain or secondary bus rather than the Right channel of a stereo track. In contrast, `audio-ports-config` allows declaring full layout sets over a single main port, while `configurable-audio-ports` supports host-driven push negotiation (`can_apply_configuration()` / `apply_configuration()`) for symmetric Mono (`1 ch`) or Stereo (`2 ch`) on port 0:
   - **Config 0 (`Mono`, default):** 1 main port with 1 channel. Maintains backward compatibility with mono-only sessions and provides zero-overhead mono processing. In mono mode, only the active channel (L) is processed; the inactive side remains in full bypass with zero DSP CPU consumption.
   - **Config 1 (`Stereo` / Dual-Mono):** 1 main port with 2 channels (always announced; the former `dual-mono` Cargo feature no longer exists). Enables two independent, identical L/R dual-mono inference chains and independent CabSim IR convolution pairs (`CabSimPair`) with zero channel crosstalk.
-- **Strict Host Negotiation (No Automatic Track Adaptation):** If the host does not invoke `PluginAudioPortsConfig::select()`, Config 0 (`Mono`) remains active. The plugin does NOT attempt automatic, heuristic content-based or track-type sniffing; audio routing and port width are negotiated strictly through the CLAP extension contract.
-- **Deactivation Invariant:** Reconfiguration via `PluginAudioPortsConfig::select()` is permitted only while the plugin is deactivated (`is_processing == false`).
+- **Strict Host Negotiation (No Automatic Track Adaptation):** If the host does not invoke `PluginAudioPortsConfig::select()` or `PluginConfigurableAudioPorts::apply_configuration()`, Config 0 (`Mono`) remains active. The plugin does NOT attempt automatic, heuristic content-based or track-type sniffing; audio routing and port width are negotiated strictly through the CLAP extension contract.
+- **Deactivation Invariant:** Reconfiguration via `PluginAudioPortsConfig::select()` or `PluginConfigurableAudioPorts::apply_configuration()` is permitted only while the plugin is deactivated (rejected from `activate()` until `deactivate()` per CLAP contract).
 - **Activation & Precision Safety:** `PluginAudioPortsActivation` governs port 0 activation. Requests with `SampleSize::Float64` are strictly rejected (`return false`) because NAM-Plug's DSP kernels run exclusively in IEEE-754 32-bit float (`f32`).
 - **Validation Status & GAP-HOST-MONO-STEREO:** DSP parity, zero crosstalk, anti-collapse hysteresis, and port gating are fully validated in unit/integration harnesses (`src/clap/processor_dual_mono_test.rs`). However, live validation inside real DAW hosts (Bitwig, REAPER) for dynamic configuration selection, session save/reload migration, and exact CPU/RSS scaling is formally classified as an explicit GAP (GAP-HOST-MONO-STEREO) pending physical host testing.
 

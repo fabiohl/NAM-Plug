@@ -21,6 +21,7 @@ Control begins formally with version 1.0.0.
 - **Host track-info and parameter-indication visuals in Slint GUI:** `track_accent_color` renders a subtle 2 px header accent strip, and `param_indication` displays mapping/automation/override rings and corner dots on the `INPUT`, `OUTPUT`, and `GATE` knobs.
 - **Fused NEON/FMA output kernel (`aarch64`):** Added `sanitize_copy_peak_sum_sq_neon` in `audio_loop/output.rs` with branchless finiteness masking and parity coverage against the scalar reference.
 - **Long QA on Linux aarch64:** `long.yml` runs the hosted long suite on `ubuntu-26.04-arm` in parallel with x86-64-v3, using the identical phase list. The aarch64 leg compiles the pinned `clap-validator` revision from source because upstream publishes no Linux aarch64 asset.
+- **`CLAP_EXT_CONFIGURABLE_AUDIO_PORTS` (`clap.configurable-audio-ports/1`):** Implemented `PluginConfigurableAudioPortsImpl` (`can_apply_configuration` / `apply_configuration`) alongside `audio-ports-config` for atomic, symmetric Mono (`1 ch`) or Stereo (`2 ch`) negotiation on port 0 while deactivated. Removed `layout-configurable-audio-ports` from `CLAP_VALIDATOR_SKIP_ALLOWLIST` (reducing `clap-validator 0.4.1` expected skips from 6 to 5).
 
 ### Changed [Unreleased]
 
@@ -37,6 +38,7 @@ Control begins formally with version 1.0.0.
 ### Fixed [Unreleased]
 
 - **Audio-port config info for unknown IDs:** `clap_plugin_audio_ports_config_info` reports nothing for unknown configuration IDs instead of describing a mono port.
+- **Removed improper `HostGui::closed(..., true)` calls in `set_parent()` and `destroy()`:** Per the CLAP spec, `HostGui::closed()` is now called only with `was_destroyed = false` on asynchronous user-initiated window close events (`worker.rs`), avoiding redundant destruction callbacks during host-driven `destroy()` or failing `set_parent()` paths.
 - **RT panic payload no longer frees on the audio thread:** the terminal panic payload is forgotten rather than dropped in `panic_to_error`, avoiding `free()` on a `SCHED_FIFO` thread (one-shot, once per poisoned processor).
 - **GUI X11 suite fails closed:** `tests-long.sh` runs every `gui_x11_*` test with `--nocapture`, includes `gui_x11_two_instances_open_and_close_independently`, and reports `TEST_RESULT[...]=GAP:` lines as gaps and failures instead of silent passes. The rt-heap case count uses the executed subcase count.
 - **Miri runs with strict provenance:** `utils/miri-audit.sh` adds `-Zmiri-strict-provenance` to `MIRIFLAGS`.
