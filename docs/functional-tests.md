@@ -56,7 +56,7 @@ To ensure comprehensive testing without unnecessary friction, this guide is orga
 - [ ] **2A.3 Cabinet Slot Management:** With a cabinet loaded, click the `[✕]` clear button on the **CABINET** card.
   *Expected:* Cabinet display reverts to `"No cabinet loaded"`, audio transitions cleanly back to post-model output without cabinet simulation, and the `[✕]` clear button disappears.
 - [ ] **2A.4 Oversampling & Activation Engine Modes:** Switch Oversampling from `"Off"` to `"2×"` to `"4×"`, and Activation Precision from `"Standard"` to `"Fast"`.
-  *Expected:* Resampler adjusts seamlessly; reported latency in status bar updates dynamically to reflect filter delay (`0 spl` @ Off, `32 spl` @ 2×, `96 spl` @ 4×); zero audio dropouts.
+  *Expected:* Requested settings update immediately. Activation Precision applies immediately without a host restart and does not change latency. Oversampling takes effect in the applied engine and reported latency after the host restart lifecycle (`stop_processing` → `deactivate` → `activate` → `start_processing`). `LAT` is the total plugin delay, not the isolated oversampling filter delay: it sums the model-rate→host-rate resampler contribution (zero when the model rate equals the host rate), the oversampling group delay converted to host samples (Off: 0; 2×: 12 native model-rate samples; 4×: 18 native samples; with a 48 kHz model at 48 kHz host: +12/+18 host samples; at 96 kHz host: +24/+36 host samples), and the loaded cabinet's partition/resampler latency (zero without a cabinet). Report the loaded model, host/model rates, cabinet, applied latency contributions and restart; zero audio dropouts.
 - [ ] **2A.5 Slimmable A2 Container & Adaptive Compute:** Load a slimmable container model → change host parameter `"Slim Override"` from `"Auto"` to `"Force Lite"` to `"Force Full"` (or adjust `"Adaptive Compute"` mode).
   *Expected:* Submodel swaps cleanly without audible clicks. Under high CPU load in `"Auto"`, telemetry flags reflect adaptive degradation safely.
 - [ ] **2A.6 Multi-Instance Isolation:** Insert 3 NAM-Plug instances across different tracks → load different models & IRs on each.
@@ -100,11 +100,11 @@ To ensure comprehensive testing without unnecessary friction, this guide is orga
 - [ ] **2C.2 Automation Tracking & Playback:** Play back active automation on `output_gain_db` or `input_gain_db` in DAW while monitoring audio.
   *Expected:* Audio gain ramps smoothly without zipper noise or audio dropouts, and UI display synchronizes with current parameter values.
 - [ ] **2C.3 Full Project State Reload:** Set custom gain, gate, oversampling, activation, model, and IR → save DAW project → close DAW → reopen project.
-  *Expected:* All parameters, model path, and IR path restore perfectly with identical audio output. Missing model files degrade cleanly to `"No model loaded"`.
+  *Expected:* All parameters, model path, and IR path restore with identical audio output when the full project state (paths and hashes) loads. On a fresh/empty instance, a missing model fails closed and the instance remains `"No model loaded"`; on an instance with previously active DSP, a failed full restore leaves the previous model/DSP and parameters intact (see `docs/architecture.md`). `ForPreset` follows its separate portable-state contract (2C.5).
 - [ ] **2C.4 Preset Discovery Browser:** Place `.nam`/`.namb` models in `~/.nam/models` → open the host's preset browser / FX browser for NAM-Plug → inspect entries → load one.
   *Expected:* Under standard file-location hosts (e.g., Bitwig Studio, `CLAP_PRESET_DISCOVERY_LOCATION_FILE`) and plugin-location hosts (e.g., Fender Studio Pro 8+, `CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN`), entries display model name, creator, and gear metadata; selecting a preset loads the model cleanly without XRUNs, and reopening the host or rescanning plugins detects newly added files in `~/.nam/models`.
-- [ ] **2C.5 Preset Portability (`clap.state-context`):** Move `.nam` model file to a different directory → load saved DAW device preset.
-  *Expected:* Plugin locates model via fallback search paths or basename and restores full state.
+- [ ] **2C.5 Preset Portability (`clap.state-context`):** Move `.nam` model file to a different directory → load saved DAW device preset (`ForPreset`).
+  *Expected:* `ForPreset` strips absolute `model_path`, `ir_path` and `ir_hash` while preserving parameters, `model_basename`, `model_hash` and search-directory hints; the plugin resolves the moved model by basename plus expected hash from the saved search paths and restores the preset parameters. This is not a full project state: the cabinet IR and absolute paths are not stored in a `ForPreset` payload, so a fresh instance has no restored IR; full project save/restore (2C.3) retains the paths and hashes.
 - [ ] **2C.6 GUI Window Negotiation (Embedded & Floating):**
   - **Embedded mode (default):** GUI renders inside the host plugin window as an X11 child (via XEmbed; Wayland embedded is rejected per CLAP specification) without orphan windows or memory growth.
   - **Floating mode:** GUI opens as a clean standalone window when requested by the host (`is_floating = true`; verified on X11; experimental on Wayland due to lack of a test host negotiating floating).
@@ -126,9 +126,9 @@ To ensure comprehensive testing without unnecessary friction, this guide is orga
 - [ ] **2D.3 Contextual Alert Banner:** Induce a runtime condition (e.g. non-finite audio or file load issue).
   *Expected:* An alert pill appears in Zone 5 displaying the diagnostic alert text and status indicator for ~3 seconds before fading cleanly.
 - [ ] **2D.4 Dynamic Sample Rate & PDC Recalculation:** With NAM-Plug active and audio playing, change the project sample rate (e.g., 44.1 kHz → 96 kHz).
-  *Expected:* Status bar updates to the new sample rate. Reported latency updates immediately. Host recalculates Plugin Delay Compensation (PDC) without audio desync or XRUNs.
+  *Expected:* Host restarts the plugin; after re-activation the status bar shows the new sample rate and the recalculated total latency (resampler, oversampling and cabinet contributions at the new rate), and host PDC updates without audio desync or XRUNs.
 - [ ] **2D.5 Bypass & Resampling PDC Update:** Toggle bypass or switch oversampling (e.g. Off → 4×) while audio is playing.
-  *Expected:* Reported latency in status bar updates to reflect the new resampling state. Host PDC updates immediately with zero audio dropouts.
+  *Expected:* Bypass is click-free and preserves constant reported PDC; an oversampling change updates the requested value immediately and, after the required host restart, updates the applied engine, reported total latency and host PDC with zero audio dropouts (see 2A.4 for the contribution breakdown).
 
 ---
 

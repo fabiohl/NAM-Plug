@@ -452,6 +452,42 @@ fn test_validate_ir_valid_hash_accepts_real_wav() {
 }
 
 #[test]
+fn test_validate_ir_same_path_replaced_content_rejected_then_original_accepted() {
+    let ir_file = std::env::temp_dir().join("nam_test_ir_replaced_then_restored.wav");
+    let original: Vec<f32> = (0..64).map(|i| (i as f32 * 0.1).sin()).collect();
+    neural_amp_modeler_rs::testing::wav::write_wav_f32(&ir_file, &original, 48000)
+        .expect("failed to write original IR WAV");
+    let original_hash = compute_file_hash(&ir_file).expect("hash original IR");
+
+    let replaced: Vec<f32> = (0..64).map(|i| (i as f32 * 0.2).cos()).collect();
+    neural_amp_modeler_rs::testing::wav::write_wav_f32(&ir_file, &replaced, 48000)
+        .expect("failed to write replacement IR WAV");
+
+    let mut params = ProcessingParams::default();
+    params.ir_path = Some(ir_file.clone());
+    params.ir_hash = Some(original_hash.clone());
+    let sys = sys_snapshot();
+
+    let rejected = validate_ir(&params, Default::default(), 48000, 256, &sys);
+    assert!(
+        rejected.is_err(),
+        "same path with different content must be rejected by the original hash"
+    );
+
+    neural_amp_modeler_rs::testing::wav::write_wav_f32(&ir_file, &original, 48000)
+        .expect("failed to restore original IR WAV");
+    let restored = validate_ir(&params, Default::default(), 48000, 256, &sys);
+    assert!(
+        restored.is_ok(),
+        "after the original content returns, the same restore request must succeed"
+    );
+    let (_, _, hash) = restored.unwrap();
+    assert_eq!(hash.as_deref(), Some(original_hash.as_str()));
+
+    let _ = std::fs::remove_file(&ir_file);
+}
+
+#[test]
 fn test_validate_ir_uses_exact_in_memory_bytes_immune_to_file_replacement() {
     let ir_file = std::env::temp_dir().join("nam_test_ir_toctou_immune.wav");
     let samples: Vec<f32> = (0..64).map(|i| (i as f32 * 0.1).sin()).collect();

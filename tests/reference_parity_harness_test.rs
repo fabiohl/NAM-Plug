@@ -12,7 +12,7 @@
 //!   instance to an ESR below `1e-12` at lag zero, and the negative control must differ.
 //!   It validates the harness, not the product.
 //! - `external_reference_parity` compares every cell with operator-provided renders in
-//!   `NAM_REFERENCE_RENDER_DIR`. Missing renders, P05 and any failed measurement keep it red.
+//!   `NAM_REFERENCE_RENDER_DIR`. Missing renders (including P05) and any failed measurement keep it red.
 //! - `external_cell_p01` .. `external_cell_p05` run one cell. Their scope is `partial`: they
 //!   never report the matrix as complete, and the omitted cells are listed as GAP.
 

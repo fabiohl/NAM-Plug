@@ -223,7 +223,7 @@ Open items, recorded as `REVIEW_REQUIRED` and not changed:
 - R1. Aligned: engine `CabSimLoadedIr::load_from_memory` (`NeuralAmpModeler-rs/src/dsp/cabsim/loader.rs`, lines 218-230) resamples with `resample_ir_aligned`, which preserves the `irRate / target` scaling when resampling, and applies the policy at `effective_rate`. Both paths therefore follow the `10^(-18/20) · 48000 / effective_rate` contract. NAM-Plug uses `resolve_leveled_kernel` (unit-DC polyphase resample + policy at `hostRate`, identical net gain). NAM-Audio-Pipe calls `load_from_memory` with target `0` (no resample) on initial load.
 - R2. Resolved: NAM-Audio-Pipe initial cabinet load (`NAM-Audio-Pipe/src/standalone/setup.rs`, lines 399-416) sets `sample_rate: source_rate`, and the RT callback (`src/standalone/pw_host/rt_callback/process.rs`, line 109) gates `active_cabsim` with `.filter(|pair| pair.sample_rate == current_host_rate)`, so a stale-rate initial kernel never processes audio. The rebuild path (`src/standalone/pw_host/handlers/cabsim.rs`, lines 228-247) resamples to unit DC gain and applies `LegacyNamPlugin` at `target_host_rate`, matching NAM-Plug. Verified by `cabsim_initial_rate_mismatch_is_gated_and_rebuilds_to_host_rate_gain` in `NAM-Audio-Pipe/src/standalone/pw_host/handlers_test.rs` for 44.1 kHz and 96 kHz IRs on a 48 kHz host.
 
-The current cabinet fixture `cabsim_ir_pgo.wav` is 16-bit PCM at 48 kHz, so P01 to P03 (48 kHz host) do not exercise the rate term. P04 (44.1 kHz host) does.
+The current cabinet fixture `cabsim_ir_pgo.wav` is 16-bit PCM at 48 kHz, so P01 to P03 (48 kHz host) do not exercise the rate term. P04 (44.1 kHz host) and P05 (96 kHz host) do.
 
 ## 9. Operator Runbook
 
@@ -233,7 +233,7 @@ Prerequisites: Linux with this workspace; Windows x64 with Visual Studio (C++ de
 
 ### 9.0 Scope and frozen inputs
 
-The minimum scope is P01 and P02: mono, 48 kHz, block 64, the same WaveNet model and cabinet IR, `Raw` output, calibration off, oversampling off and DC blocker on. P03 and P04 are optional for this scope. P05 remains GAP without a ConvNet fixture; P06 is not comparable.
+The minimum scope is P01 and P02: mono, 48 kHz, block 64, the same WaveNet model and cabinet IR, `Raw` output, calibration off, oversampling off and DC blocker on. P03, P04 and P05 are optional for this scope. P05 is runnable with `convnet_test.nam`, but it still requires operator-provided external renders like every other cell and has no parity claim until those renders are compared; P06 is not comparable.
 
 Generate stimuli with the harness on Linux as described in section 4. Running the external test without `NAM_REFERENCE_RENDER_DIR` generates or verifies the stimuli but reports GAP; this is not an external comparison. Freeze copies of the mono files and create stereo IEEE float 32-bit host inputs with both channels sample-identical to each mono stimulus, at the same rate and length. Record SHA-256 hashes for both versions. Do not let the host convert mono to stereo: pan law can change the level. Never overwrite frozen inputs; a changed input requires a new contract and new renders. Do not reuse renders of the retired `burst` signal.
 
@@ -242,8 +242,9 @@ Copy fixtures from `tests/fixtures/models/` and verify these hashes on both mach
 | File | SHA-256 | Used by |
 | --- | --- | --- |
 | `wavenet_a1_standard.nam` | `ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1` | P01, P02 |
-| `cabsim_ir_pgo.wav` | `422bf2dae9d72a1dd0ae6bbbfe8739fc12086193c09ef5a0936b8db4d531b90c` | P01 to P04 |
+| `cabsim_ir_pgo.wav` | `422bf2dae9d72a1dd0ae6bbbfe8739fc12086193c09ef5a0936b8db4d531b90c` | P01 to P05 |
 | `lstm.nam` | `df9f78c49f49c2bb32411df47e3f53746075adb206b92d017e06379d1e56234a` | P03, P04 |
+| `convnet_test.nam` | `af46f05270ffac608b47707d89e059bb380aff675ecef8ad2093a909ae6b1221` | P05 |
 
 ### 9.1 Provision the reference
 
@@ -263,8 +264,9 @@ Use a VST3 host that can set the paired parameters and render offline. Render bo
 | P02 | `wavenet_a1_standard.nam` | 48000 | 64 | on | -70 | off | — | Raw | same | off | `P02__sweep.wav`, `P02__burst_v2.wav` |
 | P03 | `lstm.nam` | 48000 | 64 | on | -70 | on | 12 | Raw | same | off | `P03__sweep.wav`, `P03__burst_v2.wav` |
 | P04 | `lstm.nam` | 44100 | 128 | off | — | off | — | Raw | same | off | `P04__sweep.wav`, `P04__burst_v2.wav` |
+| P05 | `convnet_test.nam` | 96000 | 64 | off | — | off | — | Raw | same | off | `P05__sweep.wav`, `P05__burst_v2.wav` |
 
-Use the frozen stereo input with identical channels, so the reference's input average is a no-op. Record the host-reported block size and sample rate during each render; if either cannot be confirmed, the cell is awaiting the operator. Export only the left channel as mono IEEE float 32-bit at the cell rate and exact stimulus length. Disable dither, normalisation, master limiting, tails, trimming and latency compensation. The reader enforces section 5; alignment is checked as in section 6. P04 alone exercises the cabinet rate term.
+Use the frozen stereo input with identical channels, so the reference's input average is a no-op. Record the host-reported block size and sample rate during each render; if either cannot be confirmed, the cell is awaiting the operator. Export only the left channel as mono IEEE float 32-bit at the cell rate and exact stimulus length. Disable dither, normalisation, master limiting, tails, trimming and latency compensation. The reader enforces section 5; alignment is checked as in section 6. P04 and P05 exercise the cabinet rate term.
 
 Hash each render on Windows and retain a manifest along with the input, fixture and reference binary hashes. Transfer the renders and manifest to the new Linux round directory and verify every hash there before comparison. Preserve the Windows originals and manifests as well as the Linux copies.
 
@@ -272,7 +274,7 @@ Hash each render on Windows and retain a manifest along with the input, fixture 
 
 From the NAM-Plug directory, run the `self_reference_control` ignored test before interpreting external results. It must meet section 7. Set `NAM_REFERENCE_RENDER_DIR` to the new Linux render directory and `NAM_METRICS_JSONL` to the new, previously nonexistent JSONL path for this round. Run the relevant ignored `external_cell_p01` and `external_cell_p02` tests as in section 5.2; run `external_reference_parity` only when attempting the full matrix. The harness appends records to JSONL: keep the same file for that round's tests, never truncate it, and use a new path for the next round. Retain logs and all records, including failures.
 
-Partial tests cover only their selected cells. A full run requires every cell and currently reports P05 as GAP without a ConvNet fixture; missing renders or structural errors are also reported, not assumed successful. Metrics are report-only; no numeric external parity thresholds are defined.
+Partial tests cover only their selected cells. A full run requires every cell (P01 to P05); each cell fails closed as GAP while its operator-provided renders are missing, including P05, and structural errors are also reported, not assumed successful. Exercising P05 on the fixture does not establish external parity. Metrics are report-only; no numeric external parity thresholds are defined.
 
 Record the reference commit and submodule pins, binary and bundle file hashes, build tools and host versions, reported block sizes and rates, both transfer manifests, input and fixture hashes, actual pairing settings, render hashes, JSONL path, logs, GAPs and section 10 limitations. Do not claim an external parity pass.
 
@@ -280,6 +282,6 @@ Record the reference commit and submodule pins, binary and bundle file hashes, b
 
 Every report must state:
 
-- State which of P01 to P04 were actually compared with the synthetic `sweep` and `burst_v2` signals. P05 is GAP without a ConvNet fixture and P06 is not a DSP parity cell.
+- State which of P01 to P05 were actually compared with the synthetic `sweep` and `burst_v2` signals. P05 is a runnable ConvNet cell whose missing operator renders are a GAP, and P06 is not a DSP parity cell.
 - The signals are not DI recordings. Neither the tone stack, the graphical interface, nor session state is covered.
 - The reference used is the one whose commit and binary hash are reported. Reports must use the official v0.8.2 reference (`698c4e2f`), not another release.

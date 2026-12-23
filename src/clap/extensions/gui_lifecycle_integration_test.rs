@@ -344,6 +344,42 @@ fn gui_lifecycle_hide_after_show_returns_ok() {
     );
 }
 
+/// Headless regression: `set_scale` rejects non-positive and non-finite factors
+/// without replacing the last accepted value stored for diagnostics.
+#[test]
+fn gui_set_scale_rejects_invalid_and_keeps_last_valid() {
+    let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+    let gui_ext = plugin_instance
+        .plugin_handle()
+        .get_extension::<PluginGui>()
+        .expect("PluginGui extension not found");
+
+    {
+        let handle = plugin_instance.plugin_handle();
+        gui_ext
+            .set_scale(&handle, 1.5)
+            .expect("set_scale(1.5) must be accepted");
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                gui_ext.set_scale(&handle, invalid).is_err(),
+                "set_scale({invalid}) must be rejected"
+            );
+        }
+    }
+
+    let mt = main_thread_mut(&mut plugin_instance);
+    let stored = f32::from_bits(
+        mt.shared
+            .cold
+            .gui_scale_factor
+            .load(std::sync::atomic::Ordering::Relaxed),
+    );
+    assert_eq!(
+        stored, 1.5,
+        "rejected scale values must not overwrite the last accepted factor"
+    );
+}
+
 /// Headless wiring regression: the backend "user closed" signal must reach the
 /// FSM through the shared flag drained by `housekeeping()`.
 #[test]
