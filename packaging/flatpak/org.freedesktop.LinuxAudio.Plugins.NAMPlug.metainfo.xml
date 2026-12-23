@@ -24,7 +24,7 @@ Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights 
     <p>
       It embeds the NeuralAmpModeler-rs DSP engine, combining neural guitar amplifier
       and pedal modeling with strict zero-allocation real-time safety, SIMD AVX2/FMA vectorization, and
-      dual-oracle numerical parity (&gt;136 dB SNR).
+      dual-oracle numerical parity (110-150 dB SNR across covered fixtures).
     </p>
     <p>Key highlights:</p>
     <ul>

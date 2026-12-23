@@ -22,6 +22,11 @@ Control begins formally with version 1.0.0.
 - **Fused NEON/FMA output kernel (`aarch64`):** Added `sanitize_copy_peak_sum_sq_neon` in `audio_loop/output.rs` with branchless finiteness masking and parity coverage against the scalar reference.
 - **Long QA on Linux aarch64:** `long.yml` runs the hosted long suite on `ubuntu-26.04-arm` in parallel with x86-64-v3, using the identical phase list. The aarch64 leg compiles the pinned `clap-validator` revision from source because upstream publishes no Linux aarch64 asset.
 - **`CLAP_EXT_CONFIGURABLE_AUDIO_PORTS` (`clap.configurable-audio-ports/1`):** Implemented `PluginConfigurableAudioPortsImpl` (`can_apply_configuration` / `apply_configuration`) alongside `audio-ports-config` for atomic, symmetric Mono (`1 ch`) or Stereo (`2 ch`) negotiation on port 0 while deactivated. Removed `layout-configurable-audio-ports` from `CLAP_VALIDATOR_SKIP_ALLOWLIST` (reducing `clap-validator 0.4.1` expected skips from 6 to 5).
+- **Signal conditioning parameters & state v3:** Exposed `IR Level Policy`, `DC Blocker`, `Gate Active` and `Output Limit` and upgraded `StateEnvelope` to v3 with explicit `dc_blocker`, `gate_active` and `output_limit`. New instances default to `LoudnessNormalized`, DC blocker on (5 Hz), musical gate, `-70 dB` threshold, gate inactive and output limit `Off`; v0–v2 sessions keep their historical sound (peak normalization, silence gate, no DC blocker, no limiting), with out-of-range legacy trims soft-clamped.
+- **Three thematic remote-control pages:** *Gain & Gate*, *Calibration & Cabinet* and *Quality & Protection*, eight controls per page for hosts without the GUI.
+- **Transparent calibration readout and 0.1 dBu workflow:** GUI shows `Model: … dBu | ADC: … dBu → Δ … dB` (amber when metadata is absent) and offers `12.0/12.2/13.5/18.0` quick presets with 0.1 dB steppers.
+- **Post-IR DC blocker and zero-latency output limiter:** Engine `DcBlocker` (5 Hz, `f64`) and `OutputLimiter` (`Off`/`Clamp`/`SoftClip`) wired into the audio loop. IR level policy now uses the engine implementation, including loudness and RMS modes.
+- **Unified gain ranges:** Input `[-24, +24] dB`, Output `[-48, +24] dB`, with matching CLAP, GUI and state sanitizers.
 
 ### Changed [Unreleased]
 
@@ -35,6 +40,9 @@ Control begins formally with version 1.0.0.
 - **`dual-mono` Cargo feature removed:** stereo processing is always compiled and selected at runtime through the Stereo port configuration; default behaviour is unchanged. Unused `anyhow` dependency removed.
 - **Polyphase (SRI) oversampling bank adoption documented:** `docs/architecture.md` §6.7.1 describes the off-RT bank construction, the Zero-Touch `Off` path, coupled `(1,2)` support alongside `(1,1)` and True Dual-Mono (with `(2,1)`/`(2,2)` fallback to `Off`), the intelligent linear bypass, the host-rate latency conversion (`convert_os_latency_to_host`) folded into `initial_latency` and published through `clap_plugin_latency`, and the RT ownership model where an attached bank owns its channel's model.
 - **`x4` phase-plane transposition is now a full 4x4 SIMD transpose:** the engine's `deinterleave_x4` / `reinterleave_x4` kernels consume 16 interleaved samples per iteration and write each phase plane with contiguous 128-bit stores instead of the previous broadcast-plus-scalar-store scheme. The transposition is a pure permutation, so the audio output is bit-identical to the scalar reference for every block length. Measured on an isolated core of the reference host: deinterleave −34.0%, reinterleave −20.6%. The `Off` path and the legacy rate-shifting path are untouched, so the shipped `perf-contract_x86_zen3_laptop.json` baselines are unaffected.
+- **DSP-first GUI ordering:** Input/Calibration → Gate → Amp → Cab/IR → Output/VU, card-based layout.
+- **Version badge derives from `CARGO_PKG_VERSION`** instead of a hard-coded string.
+- **Removed deprecated `GainLUT` usage** in favor of `db_to_linear_fast`.
 
 ### Fixed [Unreleased]
 
@@ -47,28 +55,8 @@ Control begins formally with version 1.0.0.
 - **PGO on aarch64:** `utils/build-release.sh` resolves `llvm-profdata` from the host triple instead of the hardcoded `x86_64-unknown-linux-gnu` sysroot.
 - **Audio-thread panics defer crash-report I/O to the main thread:** the processor marks its audio thread for the engine panic hook and the watchdog housekeeping persists the deferred report, so a contained panic no longer writes files inside the audio callback.
 - **Cabinet post-stack `head` coverage corrected:** integration tests now use a well-formed `1→1` WaveNet head fixture (accepted, finite audio) and separately assert fail-closed rejection of an unbuildable head weight stream, replacing a malformed fixture that made the old rejection assertion pass for the wrong reason. Documentation no longer claims that all post-stack head models are rejected.
-
-## [1.3.0] - Unreleased
-
-### Added [1.3.0]
-
-- **Signal conditioning parameters & state v3:** Exposed `IR Level Policy`, `DC Blocker`, `Gate Active` and `Output Limit` (18 CLAP parameters total) and upgraded `StateEnvelope` to v3 with explicit `dc_blocker`, `gate_active` and `output_limit`. New instances default to `LoudnessNormalized`, DC blocker on (5 Hz), musical gate, `-70 dB` threshold, gate inactive and output limit `Off`; v0–v2 sessions keep their historical sound (peak normalization, silence gate, no DC blocker, no limiting), with out-of-range legacy trims soft-clamped.
-- **Three thematic remote-control pages:** *Gain & Gate*, *Calibration & Cabinet* and *Quality & Protection*, eight controls per page for hosts without the GUI.
-- **Transparent calibration readout and 0.1 dBu workflow:** GUI shows `Model: … dBu | ADC: … dBu → Δ … dB` (amber when metadata is absent) and offers `12.0/12.2/13.5/18.0` quick presets with 0.1 dB steppers.
-- **Post-IR DC blocker and zero-latency output limiter:** Engine `DcBlocker` (5 Hz, `f64`) and `OutputLimiter` (`Off`/`Clamp`/`SoftClip`) wired into the audio loop. IR level policy now uses the engine implementation, including loudness and RMS modes.
-- **Unified gain ranges:** Input `[-24, +24] dB`, Output `[-48, +24] dB`, with matching CLAP, GUI and state sanitizers.
-
-### Changed [1.3.0]
-
-- **DSP-first GUI ordering:** Input/Calibration → Gate → Amp → Cab/IR → Output/VU, card-based layout.
-- **Version badge derives from `CARGO_PKG_VERSION`** instead of a hard-coded string.
-- **Removed deprecated `GainLUT` usage** in favor of `db_to_linear_fast`.
-
-### Fixed [1.3.0]
-
 - **Portuguese tooltip translated:** `Reduza oversampling ou habilite computação adaptativa` → `Reduce oversampling or enable adaptive compute`.
 - **GC & retired-box saturation backpressure:** Updated `RetiredBoxOverflow::store_ptr` to claim free slots via `compare_exchange` without overwriting undrained pointers (`try_push` + `discarded_total` telemetry), and added off-RT GC/retired-box headroom checks in `CommandProducer` (`PushError::GcSaturated`) and slimmable rebuild dispatch so swaps are rejected and retained off-RT before saturating RT retirement queues.
-
 
 ## [1.2.0] - 2026-11-24
 

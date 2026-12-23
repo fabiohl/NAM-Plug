@@ -4,11 +4,11 @@ This document specifies how NAM-Plug is compared against the C++ `NeuralAmpModel
 
 ## 1. Reference Provenance
 
-| Item | Value |
-| --- | --- |
-| Reference plugin version | `NeuralAmpModelerPlugin` v0.8.2 (official), commit `698c4e2f8ebb20da65229d3ebdcbd54efb4e6561` |
-| NAMCore gitlink declared by v0.8.2 | `c52bc01c510fefeb466b674a6f4441719f690177` (NAMCore v0.6.2) |
-| Local source | Vendored copy in the engine repository, pinned at the same commit |
+| Item                               | Value                                                                                         |
+| ---------------------------------- | --------------------------------------------------------------------------------------------- |
+| Reference plugin version           | `NeuralAmpModelerPlugin` v0.8.2 (official), commit `698c4e2f8ebb20da65229d3ebdcbd54efb4e6561` |
+| NAMCore gitlink declared by v0.8.2 | `c52bc01c510fefeb466b674a6f4441719f690177` (NAMCore v0.6.2)                                   |
+| Local source                       | Vendored copy in the engine repository, pinned at the same commit                             |
 
 The transcriptions in `tests/reference_stages_f64_test.rs` were taken from this v0.8.2 source. Every reported comparison must state the reference plugin commit and the SHA-256 of the binary that produced the reference renders.
 
@@ -18,18 +18,18 @@ The reference is a separate binary built from source. Section 5.1 explains how i
 
 A cell is only comparable when both sides use the settings below. Any unpaired setting is reported as a divergence, never as a silent failure.
 
-| Setting | NAM-Plug side | Reference side |
-| --- | --- | --- |
-| Noise gate off | `GateMode::Musical`, `PARAM_GATE_ACTIVE = 0` | Noise gate inactive (`NoiseGateActive = false`) |
-| Noise gate on, -70 dB | `GateMode::Musical`, `PARAM_GATE_ACTIVE = 1`, `gate_threshold_db = -70.0` | Noise gate active, threshold `-70.0` |
-| Calibration off | `CalibrateInput = false`, `OutputMode::Raw` | `CalibrateInput = false`, output mode `Raw` (reference default is `Normalized`) |
-| Calibration +12 dBu | `CalibrateInput = true`, `InputCalibrationLevel = 12.0`, `OutputMode::Raw` | Same values |
-| Cabinet IR | `cabsim_ir_pgo.wav`, `IrLevelPolicy::LegacyNamPlugin` | Same WAV loaded as the cabinet, cabinet enabled |
-| Oversampling | `Off` | Not applicable (no oversampling stage in the reference) |
-| Tone stack | Not applicable (no tone stack in NAM-Plug) | Disabled (`ToneStack` parameter off) |
-| Routing | Mono cell | Mono input |
-| DC blocker | On (`PARAM_DC_BLOCKER = 1`). Test builds default it to off, so the harness sets it explicitly | Always applied (high-pass at `kDCBlockerFrequency`, no switch) |
-| Output clamp | Not applicable | Reference must be the VST3 build (`VST3_API`). The standalone defines `APP_API` and clamps output to `[-1, 1]` |
+| Setting               | NAM-Plug side                                                                                 | Reference side                                                                                                 |
+| --------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Noise gate off        | `GateMode::Musical`, `PARAM_GATE_ACTIVE = 0`                                                  | Noise gate inactive (`NoiseGateActive = false`)                                                                |
+| Noise gate on, -70 dB | `GateMode::Musical`, `PARAM_GATE_ACTIVE = 1`, `gate_threshold_db = -70.0`                     | Noise gate active, threshold `-70.0`                                                                           |
+| Calibration off       | `CalibrateInput = false`, `OutputMode::Raw`                                                   | `CalibrateInput = false`, output mode `Raw` (reference default is `Normalized`)                                |
+| Calibration +12 dBu   | `CalibrateInput = true`, `InputCalibrationLevel = 12.0`, `OutputMode::Raw`                    | Same values                                                                                                    |
+| Cabinet IR            | `cabsim_ir_pgo.wav`, `IrLevelPolicy::LegacyNamPlugin`                                         | Same WAV loaded as the cabinet, cabinet enabled                                                                |
+| Oversampling          | `Off`                                                                                         | Not applicable (no oversampling stage in the reference)                                                        |
+| Tone stack            | Not applicable (no tone stack in NAM-Plug)                                                    | Disabled (`ToneStack` parameter off)                                                                           |
+| Routing               | Mono cell                                                                                     | Mono input                                                                                                     |
+| DC blocker            | On (`PARAM_DC_BLOCKER = 1`). Test builds default it to off, so the harness sets it explicitly | Always applied (high-pass at `kDCBlockerFrequency`, no switch)                                                 |
+| Output clamp          | Not applicable                                                                                | Reference must be the VST3 build (`VST3_API`). The standalone defines `APP_API` and clamps output to `[-1, 1]` |
 
 Notes:
 
@@ -40,19 +40,19 @@ Notes:
 
 Pairing overrides the values below explicitly, so the harness never relies on them. They are listed because a new instance in a DAW starts with them, and because test builds use different values.
 
-| Control | New instance | Where it is defined |
-| --- | --- | --- |
-| Noise gate topology | `Musical` (engine quadratic expander, `MusicalNoiseGate`) | `src/clap/plugin/shared/state_blocks/telemetry.rs`, `UiToRt::default` |
-| Gate Active | Off | `UiToRt::default` (`param_gate_active`) |
-| Gate threshold | −70 dB | `UiToRt::default` (`param_gate_thresh`) |
-| Input calibration (`CalibrateInput`) | Off; level 12.0 dBu when enabled | `UiToRt::default`; `DEFAULT_CALIBRATION_DBU` in the engine |
-| Output mode | `Normalized` | `UiToRt::default` |
-| IR level policy | `LoudnessNormalized` | `UiToRt::default`; `IrLevelPolicy::default()` in the engine |
-| DC blocker | On | `UiToRt::default` (`param_dc_blocker`) |
-| Oversampling | Off | `UiToRt::default` |
-| Activation precision | Standard | `UiToRt::default` |
-| Output limiter | Off (pass-through) | `UiToRt::default` (`param_output_limit`) |
-| Tone stack | None, by design | Section 8.1 |
+| Control                              | New instance                                              | Where it is defined                                                   |
+| ------------------------------------ | --------------------------------------------------------- | --------------------------------------------------------------------- |
+| Noise gate topology                  | `Musical` (engine quadratic expander, `MusicalNoiseGate`) | `src/clap/plugin/shared/state_blocks/telemetry.rs`, `UiToRt::default` |
+| Gate Active                          | Off                                                       | `UiToRt::default` (`param_gate_active`)                               |
+| Gate threshold                       | −70 dB                                                    | `UiToRt::default` (`param_gate_thresh`)                               |
+| Input calibration (`CalibrateInput`) | Off; level 12.0 dBu when enabled                          | `UiToRt::default`; `DEFAULT_CALIBRATION_DBU` in the engine            |
+| Output mode                          | `Normalized`                                              | `UiToRt::default`                                                     |
+| IR level policy                      | `LoudnessNormalized`                                      | `UiToRt::default`; `IrLevelPolicy::default()` in the engine           |
+| DC blocker                           | On                                                        | `UiToRt::default` (`param_dc_blocker`)                                |
+| Oversampling                         | Off                                                       | `UiToRt::default`                                                     |
+| Activation precision                 | Standard                                                  | `UiToRt::default`                                                     |
+| Output limiter                       | Off (pass-through)                                        | `UiToRt::default` (`param_output_limit`)                              |
+| Tone stack                           | None, by design                                           | Section 8.1                                                           |
 
 Test builds (`cfg(test)`) differ on purpose: gate threshold −90 dB, gate mode `Silence`, gate active on, `PeakNormalized` IR policy and DC blocker off. Unit and golden tests depend on those values. They do not describe production behaviour, and they must not be used to infer it.
 
@@ -67,14 +67,14 @@ How the gate controls relate:
 
 Each cell fixes its model, sample rate and block size. Both signals of section 4 are rendered for every runnable cell, with the pairing rules of section 2.
 
-| ID | Rate | Block | Model | Gate | Calibration | IR | Oversampling | Tone stack | Routing | Harness status |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| P01 | 48 kHz | 64 | WaveNet Standard (`wavenet_a1_standard.nam`) | off | off | legacy | off | off | mono | Runnable |
-| P02 | 48 kHz | 64 | WaveNet Standard (`wavenet_a1_standard.nam`) | on, -70 dB | off | legacy | off | off | mono | Runnable |
-| P03 | 48 kHz | 64 | LSTM (`lstm.nam`) | on, -70 dB | +12 dBu | legacy | off | off | mono | Runnable |
-| P04 | 44.1 kHz | 128 | LSTM (`lstm.nam`) | off | off | legacy | off | off | mono | Runnable |
-| P05 | 96 kHz | 64 | ConvNet (`convnet_test.nam`) | off | off | legacy | off | off | mono | Runnable |
-| P06 | 48 kHz | 64 | WaveNet Standard | off | off | legacy | off | off | stereo | Not a DSP parity cell (see below) |
+| ID  | Rate     | Block | Model                                        | Gate       | Calibration | IR     | Oversampling | Tone stack | Routing | Harness status                    |
+| --- | -------- | ----- | -------------------------------------------- | ---------- | ----------- | ------ | ------------ | ---------- | ------- | --------------------------------- |
+| P01 | 48 kHz   | 64    | WaveNet Standard (`wavenet_a1_standard.nam`) | off        | off         | legacy | off          | off        | mono    | Runnable                          |
+| P02 | 48 kHz   | 64    | WaveNet Standard (`wavenet_a1_standard.nam`) | on, -70 dB | off         | legacy | off          | off        | mono    | Runnable                          |
+| P03 | 48 kHz   | 64    | LSTM (`lstm.nam`)                            | on, -70 dB | +12 dBu     | legacy | off          | off        | mono    | Runnable                          |
+| P04 | 44.1 kHz | 128   | LSTM (`lstm.nam`)                            | off        | off         | legacy | off          | off        | mono    | Runnable                          |
+| P05 | 96 kHz   | 64    | ConvNet (`convnet_test.nam`)                 | off        | off         | legacy | off          | off        | mono    | Runnable                          |
+| P06 | 48 kHz   | 64    | WaveNet Standard                             | off        | off         | legacy | off          | off        | stereo  | Not a DSP parity cell (see below) |
 
 P06 compares dual-mono processing in NAM-Plug against the reference's stereo-to-mono average (divergence D1). It is a product difference. Its output is not a DSP parity result and is excluded from the harness.
 
@@ -178,18 +178,18 @@ Helper contracts are covered by unit tests in `src/testing/reference_parity_test
 
 These are product or reference behaviours. They are listed so that no result is attributed to the wrong cause.
 
-| ID | Reference (v0.8.2 source, `NeuralAmpModeler.cpp`) | NAM-Plug | Effect on comparison |
-| --- | --- | --- | --- |
-| D1 | `_ProcessInput` (line 877) divides the input gain by the input channel count (line 891), so stereo input is averaged | Dual-mono processing of stereo input | Affects P06 only, by construction; P06 is not compared |
-| D2 | Gains are recomputed on parameter change (lines 677-678) and applied as a constant over each block (`_ProcessInput` line 877, `_ProcessOutput` line 900), with no per-sample ramp | Gain changes are ramped per sample | Only during parameter transitions; the cells do not change parameters during a render |
-| D3 | The gate detector consumes `modelInput` after `_ProcessInput` (call site line 369), so after input calibration | `GateMode::Musical` detects before calibration (see `musical_gate_parity_test.rs`, t02) | Under calibration, decisions near the threshold can differ by the calibration gain in dB. P03 exercises this. |
-| D4 | Gate active by default with threshold -80 dB (lines 90-91) | New instances: gate inactive, -70 dB, `Musical` (section 2.1). `Silence` is the fallback for older sessions saved without `gate_mode` and the test-build value, not the new-instance default | Pairing overrides both; default-state comparison is not claimed |
-| D5 | `BasicNamToneStack` applied by default (`kEQActive` true, lines 92 and 875) | No tone stack in `src/` | Disabled on the reference side |
-| D6 | Cabinet WAV scaling `-18 + 20·log10(48000 / irSampleRate)` (lines 751-755), combined with NAMCore's `irRate / hostRate` compensation on resample. Net gain `-18 dB · 48000 / hostRate` | `IrLevelPolicy::LegacyNamPlugin` applied at the host rate after a resample without amplitude compensation. Same net gain (section 8.2) | P04 (44.1 kHz host) and P05 (96 kHz host) exercise the rate term (IR 48 kHz). The net gain is covered by a unit test; the response is measured by P01 to P05 |
-| D7 | Output clamp to `[-1, 1]` only under `APP_API` (line 910) | `OutputLimiter` on the cabinet output path (`audio_loop/cabinet.rs`), default policy `Off` (pass-through) | The harness uses the default policy. The reference must be the VST3 build, not the standalone. |
-| D8 | No `stress_v2` in this repository | `burst_v2` is synthetic | Musical representativeness is not established |
-| D9 | Gate algorithm is the reference expander with its own detector placement (D3) | `Musical` in NAM-Plug is the engine quadratic `MusicalNoiseGate`; the `musical` mode of NAM-Audio-Pipe is the log-domain `ModernMusical`; the Pipe `legacy` mode is the quadratic expander. The names are not interchangeable across products | Not compared by this harness. Pipe defaults its gate to on at -70 dB; NAM-Plug defaults it to off |
-| D10 | Input routing for mono models averages the input channels (D1) | NAM-Plug keeps dual-mono for 1→1 models and averages `0.5·(L+R)` only for 1→2 amplifiers before the input stage. Routing depends on the topology | Not every topology is dual-mono. Only P01 to P05 are mono cells; P06 is excluded |
+| ID  | Reference (v0.8.2 source, `NeuralAmpModeler.cpp`)                                                                                                                                      | NAM-Plug                                                                                                                                                                                                                                      | Effect on comparison                                                                                                                                         |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1  | `_ProcessInput` (line 877) divides the input gain by the input channel count (line 891), so stereo input is averaged                                                                   | Dual-mono processing of stereo input                                                                                                                                                                                                          | Affects P06 only, by construction; P06 is not compared                                                                                                       |
+| D2  | Gains are recomputed on parameter change (lines 677-678) and applied as a constant over each block (`_ProcessInput` line 877, `_ProcessOutput` line 900), with no per-sample ramp      | Gain changes are ramped per sample                                                                                                                                                                                                            | Only during parameter transitions; the cells do not change parameters during a render                                                                        |
+| D3  | The gate detector consumes `modelInput` after `_ProcessInput` (call site line 369), so after input calibration                                                                         | `GateMode::Musical` detects before calibration (see `musical_gate_parity_test.rs`, t02)                                                                                                                                                       | Under calibration, decisions near the threshold can differ by the calibration gain in dB. P03 exercises this.                                                |
+| D4  | Gate active by default with threshold -80 dB (lines 90-91)                                                                                                                             | New instances: gate inactive, -70 dB, `Musical` (section 2.1). `Silence` is the fallback for older sessions saved without `gate_mode` and the test-build value, not the new-instance default                                                  | Pairing overrides both; default-state comparison is not claimed                                                                                              |
+| D5  | `BasicNamToneStack` applied by default (`kEQActive` true, lines 92 and 875)                                                                                                            | No tone stack in `src/`                                                                                                                                                                                                                       | Disabled on the reference side                                                                                                                               |
+| D6  | Cabinet WAV scaling `-18 + 20·log10(48000 / irSampleRate)` (lines 751-755), combined with NAMCore's `irRate / hostRate` compensation on resample. Net gain `-18 dB · 48000 / hostRate` | `IrLevelPolicy::LegacyNamPlugin` applied at the host rate after a resample without amplitude compensation. Same net gain (section 8.2)                                                                                                        | P04 (44.1 kHz host) and P05 (96 kHz host) exercise the rate term (IR 48 kHz). The net gain is covered by a unit test; the response is measured by P01 to P05 |
+| D7  | Output clamp to `[-1, 1]` only under `APP_API` (line 910)                                                                                                                              | `OutputLimiter` on the cabinet output path (`audio_loop/cabinet.rs`), default policy `Off` (pass-through)                                                                                                                                     | The harness uses the default policy. The reference must be the VST3 build, not the standalone.                                                               |
+| D8  | No `stress_v2` in this repository                                                                                                                                                      | `burst_v2` is synthetic                                                                                                                                                                                                                       | Musical representativeness is not established                                                                                                                |
+| D9  | Gate algorithm is the reference expander with its own detector placement (D3)                                                                                                          | `Musical` in NAM-Plug is the engine quadratic `MusicalNoiseGate`; the `musical` mode of NAM-Audio-Pipe is the log-domain `ModernMusical`; the Pipe `legacy` mode is the quadratic expander. The names are not interchangeable across products | Not compared by this harness. Pipe defaults its gate to on at -70 dB; NAM-Plug defaults it to off                                                            |
+| D10 | Input routing for mono models averages the input channels (D1)                                                                                                                         | NAM-Plug keeps dual-mono for 1→1 models and averages `0.5·(L+R)` only for 1→2 amplifiers before the input stage. Routing depends on the topology                                                                                              | Not every topology is dual-mono. Only P01 to P05 are mono cells; P06 is excluded                                                                             |
 
 Both sides default the output mode to `Normalized`. The cells pair it explicitly to `Raw` in all rows. The calibration equations are not a divergence: `tests/reference_stages_f64_test.rs` transcribes them and checks them against NAM-Plug over a grid.
 
@@ -238,12 +238,12 @@ Generate stimuli with the harness on Linux as described in section 4. Running th
 
 Copy fixtures from `tests/fixtures/models/` and verify these hashes on both machines:
 
-| File | SHA-256 | Used by |
-| --- | --- | --- |
-| `wavenet_a1_standard.nam` | `ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1` | P01, P02 |
-| `cabsim_ir_pgo.wav` | `422bf2dae9d72a1dd0ae6bbbfe8739fc12086193c09ef5a0936b8db4d531b90c` | P01 to P05 |
-| `lstm.nam` | `df9f78c49f49c2bb32411df47e3f53746075adb206b92d017e06379d1e56234a` | P03, P04 |
-| `convnet_test.nam` | `af46f05270ffac608b47707d89e059bb380aff675ecef8ad2093a909ae6b1221` | P05 |
+| File                      | SHA-256                                                            | Used by    |
+| ------------------------- | ------------------------------------------------------------------ | ---------- |
+| `wavenet_a1_standard.nam` | `ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1` | P01, P02   |
+| `cabsim_ir_pgo.wav`       | `422bf2dae9d72a1dd0ae6bbbfe8739fc12086193c09ef5a0936b8db4d531b90c` | P01 to P05 |
+| `lstm.nam`                | `df9f78c49f49c2bb32411df47e3f53746075adb206b92d017e06379d1e56234a` | P03, P04   |
+| `convnet_test.nam`        | `af46f05270ffac608b47707d89e059bb380aff675ecef8ad2093a909ae6b1221` | P05        |
 
 ### 9.1 Provision the reference
 
@@ -257,13 +257,13 @@ For each round, choose a new empty directory on each machine and a new JSONL pat
 
 Use a VST3 host that can set the paired parameters and render offline. Render both stimuli for each selected cell:
 
-| Cell | Model | Host rate | Block | Noise gate | Threshold | CalibrateInput | InputCalibrationLevel | OutputMode | Cabinet | ToneStack | Output files |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| P01 | `wavenet_a1_standard.nam` | 48000 | 64 | off | — | off | — | Raw | `cabsim_ir_pgo.wav`, on | off | `P01__sweep.wav`, `P01__burst_v2.wav` |
-| P02 | `wavenet_a1_standard.nam` | 48000 | 64 | on | -70 | off | — | Raw | same | off | `P02__sweep.wav`, `P02__burst_v2.wav` |
-| P03 | `lstm.nam` | 48000 | 64 | on | -70 | on | 12 | Raw | same | off | `P03__sweep.wav`, `P03__burst_v2.wav` |
-| P04 | `lstm.nam` | 44100 | 128 | off | — | off | — | Raw | same | off | `P04__sweep.wav`, `P04__burst_v2.wav` |
-| P05 | `convnet_test.nam` | 96000 | 64 | off | — | off | — | Raw | same | off | `P05__sweep.wav`, `P05__burst_v2.wav` |
+| Cell | Model                     | Host rate | Block | Noise gate | Threshold | CalibrateInput | InputCalibrationLevel | OutputMode | Cabinet                 | ToneStack | Output files                          |
+| ---- | ------------------------- | --------- | ----- | ---------- | --------- | -------------- | --------------------- | ---------- | ----------------------- | --------- | ------------------------------------- |
+| P01  | `wavenet_a1_standard.nam` | 48000     | 64    | off        | —         | off            | —                     | Raw        | `cabsim_ir_pgo.wav`, on | off       | `P01__sweep.wav`, `P01__burst_v2.wav` |
+| P02  | `wavenet_a1_standard.nam` | 48000     | 64    | on         | -70       | off            | —                     | Raw        | same                    | off       | `P02__sweep.wav`, `P02__burst_v2.wav` |
+| P03  | `lstm.nam`                | 48000     | 64    | on         | -70       | on             | 12                    | Raw        | same                    | off       | `P03__sweep.wav`, `P03__burst_v2.wav` |
+| P04  | `lstm.nam`                | 44100     | 128   | off        | —         | off            | —                     | Raw        | same                    | off       | `P04__sweep.wav`, `P04__burst_v2.wav` |
+| P05  | `convnet_test.nam`        | 96000     | 64    | off        | —         | off            | —                     | Raw        | same                    | off       | `P05__sweep.wav`, `P05__burst_v2.wav` |
 
 Use the frozen stereo input with identical channels, so the reference's input average is a no-op. Record the host-reported block size and sample rate during each render; if either cannot be confirmed, the cell is awaiting the operator. Export only the left channel as mono IEEE float 32-bit at the cell rate and exact stimulus length. Disable dither, normalisation, master limiting, tails, trimming and latency compensation. The reader enforces section 5; alignment is checked as in section 6. P04 and P05 exercise the cabinet rate term.
 
