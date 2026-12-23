@@ -327,7 +327,7 @@ fn test_slint_view_model_full_lifecycle() {
     vm.tick_telemetry();
     assert_eq!(window.get_channels_text(), "Stereo");
 
-    // ── Phase 4b: DSP Load & XRun Telemetry (T-R2.2) ─────────────────────
+    // ── Phase 4b: DSP Load & XRun Telemetry ─────────────────────
     assert_eq!(window.get_dsp_load_text(), "0% DSP");
     assert!(!window.get_xrun_active());
 
@@ -533,7 +533,7 @@ impl StatusTextSink for CountingStatusSink {
     }
 }
 
-/// T2.1: with unchanged inputs the cache must publish nothing (zero `format!`,
+/// with unchanged inputs the cache must publish nothing (zero `format!`,
 /// zero `set_*_text`); on change it must publish exactly the legacy formats.
 #[test]
 fn test_status_bar_cache_publishes_only_on_change() {

@@ -34,7 +34,7 @@ A cell is only comparable when both sides use the settings below. Any unpaired s
 Notes:
 
 - The reference's gate and output-level defaults differ from NAM-Plug (see section 8). Pairing overrides them explicitly.
-- `IrLevelPolicy::LegacyNamPlugin` is documented in the engine as the legacy `NeuralAmpModelerPlugin` scaling. Whether it matches the reference's WAV cabinet scaling is measured by cells P01 to P04, not assumed.
+- `IrLevelPolicy::LegacyNamPlugin` is documented in the engine as the legacy `NeuralAmpModelerPlugin` scaling. Whether it matches the reference's WAV cabinet scaling is measured by cells P01 to P05, not assumed.
 
 ### 2.1 NAM-Plug new-instance defaults (production build)
 
@@ -42,7 +42,7 @@ Pairing overrides the values below explicitly, so the harness never relies on th
 
 | Control | New instance | Where it is defined |
 | --- | --- | --- |
-| Noise gate topology | `Musical` (engine quadratic expander, `MusicalNoiseGate`) | `src/clap/plugin/shared/state_blocks.rs`, `UiToRt::default` |
+| Noise gate topology | `Musical` (engine quadratic expander, `MusicalNoiseGate`) | `src/clap/plugin/shared/state_blocks/telemetry.rs`, `UiToRt::default` |
 | Gate Active | Off | `UiToRt::default` (`param_gate_active`) |
 | Gate threshold | −70 dB | `UiToRt::default` (`param_gate_thresh`) |
 | Input calibration (`CalibrateInput`) | Off; level 12.0 dBu when enabled | `UiToRt::default`; `DEFAULT_CALIBRATION_DBU` in the engine |
@@ -185,11 +185,11 @@ These are product or reference behaviours. They are listed so that no result is 
 | D3 | The gate detector consumes `modelInput` after `_ProcessInput` (call site line 369), so after input calibration | `GateMode::Musical` detects before calibration (see `musical_gate_parity_test.rs`, t02) | Under calibration, decisions near the threshold can differ by the calibration gain in dB. P03 exercises this. |
 | D4 | Gate active by default with threshold -80 dB (lines 90-91) | New instances: gate inactive, -70 dB, `Musical` (section 2.1). `Silence` is the fallback for older sessions saved without `gate_mode` and the test-build value, not the new-instance default | Pairing overrides both; default-state comparison is not claimed |
 | D5 | `BasicNamToneStack` applied by default (`kEQActive` true, lines 92 and 875) | No tone stack in `src/` | Disabled on the reference side |
-| D6 | Cabinet WAV scaling `-18 + 20·log10(48000 / irSampleRate)` (lines 751-755), combined with NAMCore's `irRate / hostRate` compensation on resample. Net gain `-18 dB · 48000 / hostRate` | `IrLevelPolicy::LegacyNamPlugin` applied at the host rate after a resample without amplitude compensation. Same net gain (section 8.2) | Only P04 exercises the rate term (host 44.1 kHz, IR 48 kHz). The net gain is covered by a unit test; the response is measured by P01 to P04 |
+| D6 | Cabinet WAV scaling `-18 + 20·log10(48000 / irSampleRate)` (lines 751-755), combined with NAMCore's `irRate / hostRate` compensation on resample. Net gain `-18 dB · 48000 / hostRate` | `IrLevelPolicy::LegacyNamPlugin` applied at the host rate after a resample without amplitude compensation. Same net gain (section 8.2) | P04 (44.1 kHz host) and P05 (96 kHz host) exercise the rate term (IR 48 kHz). The net gain is covered by a unit test; the response is measured by P01 to P05 |
 | D7 | Output clamp to `[-1, 1]` only under `APP_API` (line 910) | `OutputLimiter` on the cabinet output path (`audio_loop/cabinet.rs`), default policy `Off` (pass-through) | The harness uses the default policy. The reference must be the VST3 build, not the standalone. |
 | D8 | No `stress_v2` in this repository | `burst_v2` is synthetic | Musical representativeness is not established |
 | D9 | Gate algorithm is the reference expander with its own detector placement (D3) | `Musical` in NAM-Plug is the engine quadratic `MusicalNoiseGate`; the `musical` mode of NAM-Audio-Pipe is the log-domain `ModernMusical`; the Pipe `legacy` mode is the quadratic expander. The names are not interchangeable across products | Not compared by this harness. Pipe defaults its gate to on at -70 dB; NAM-Plug defaults it to off |
-| D10 | Input routing for mono models averages the input channels (D1) | NAM-Plug keeps dual-mono for 1→1 models and averages `0.5·(L+R)` only for 1→2 amplifiers before the input stage. Routing depends on the topology | Not every topology is dual-mono. Only P01 to P04 are mono cells; P06 is excluded |
+| D10 | Input routing for mono models averages the input channels (D1) | NAM-Plug keeps dual-mono for 1→1 models and averages `0.5·(L+R)` only for 1→2 amplifiers before the input stage. Routing depends on the topology | Not every topology is dual-mono. Only P01 to P05 are mono cells; P06 is excluded |
 
 Both sides default the output mode to `Normalized`. The cells pair it explicitly to `Raw` in all rows. The calibration equations are not a divergence: `tests/reference_stages_f64_test.rs` transcribes them and checks them against NAM-Plug over a grid.
 
@@ -218,10 +218,9 @@ NAM-Plug: `resolve_leveled_kernel` (`src/clap/extensions/ir_level_policy.rs`) re
 
 Evidence: unit test `legacy_gain_resolves_at_host_rate_and_matches_reference_net_gain` checks, for IR/host pairs 44.1/48, 96/48, 48/96 and 48/48, that the policy gain equals the host-rate formula, that the resampler DC factor is 1 within 2e-3, and that the net kernel gain matches an independent transcription of the reference chain. Replacing the policy rate with the IR rate makes it fail. The unit test `legacy_nam_plugin_matches_cpp_formula_across_sample_rates` calls the policy with the IR rate; that is a different convention and is not what production does.
 
-Open items, recorded as `REVIEW_REQUIRED` and not changed:
+Resolution notes (no code change):
 
-- R1. Aligned: engine `CabSimLoadedIr::load_from_memory` (`NeuralAmpModeler-rs/src/dsp/cabsim/loader.rs`, lines 218-230) resamples with `resample_ir_aligned`, which preserves the `irRate / target` scaling when resampling, and applies the policy at `effective_rate`. Both paths therefore follow the `10^(-18/20) · 48000 / effective_rate` contract. NAM-Plug uses `resolve_leveled_kernel` (unit-DC polyphase resample + policy at `hostRate`, identical net gain). NAM-Audio-Pipe calls `load_from_memory` with target `0` (no resample) on initial load.
-- R2. Resolved: NAM-Audio-Pipe initial cabinet load (`NAM-Audio-Pipe/src/standalone/setup.rs`, lines 399-416) sets `sample_rate: source_rate`, and the RT callback (`src/standalone/pw_host/rt_callback/process.rs`, line 109) gates `active_cabsim` with `.filter(|pair| pair.sample_rate == current_host_rate)`, so a stale-rate initial kernel never processes audio. The rebuild path (`src/standalone/pw_host/handlers/cabsim.rs`, lines 228-247) resamples to unit DC gain and applies `LegacyNamPlugin` at `target_host_rate`, matching NAM-Plug. Verified by `cabsim_initial_rate_mismatch_is_gated_and_rebuilds_to_host_rate_gain` in `NAM-Audio-Pipe/src/standalone/pw_host/handlers_test.rs` for 44.1 kHz and 96 kHz IRs on a 48 kHz host.
+- R1. Aligned: engine `CabSimLoadedIr::load_from_memory` (`NeuralAmpModeler-rs/src/dsp/cabsim/loader.rs`) resamples with `resample_ir_aligned`, which preserves the `irRate / target` scaling when resampling, and applies the policy at `effective_rate`. Both paths therefore follow the `10^(-18/20) · 48000 / effective_rate` contract. NAM-Plug uses `resolve_leveled_kernel` (unit-DC polyphase resample + policy at `hostRate`, identical net gain).
 
 The current cabinet fixture `cabsim_ir_pgo.wav` is 16-bit PCM at 48 kHz, so P01 to P03 (48 kHz host) do not exercise the rate term. P04 (44.1 kHz host) and P05 (96 kHz host) do.
 

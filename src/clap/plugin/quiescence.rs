@@ -347,7 +347,7 @@ impl Drop for HostCallGuard<'_> {
     }
 }
 
-/// Convenience function executing `f` within the host call quiescence guard (T-06.2).
+/// Convenience function executing `f` within the host call quiescence guard.
 #[inline]
 pub(crate) fn host_call<R>(q: &HostCallQuiescence, f: impl FnOnce() -> R) -> Option<R> {
     q.host_call(f)

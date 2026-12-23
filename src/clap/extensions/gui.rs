@@ -566,7 +566,7 @@ impl<'a> PluginGuiImpl for NamClapMainThread<'a> {
                         "NAM-Plug: Slint window show failed (gui_lifecycle={lifecycle:?}): {e}"
                     );
                 }
-                // T2.2 (F-UX-08): re-arm the telemetry timer with the window.
+                // re-arm the telemetry timer with the window.
                 w.invoke_set_telemetry_active(true);
             }) {
                 log::warn!(
@@ -613,7 +613,7 @@ impl<'a> PluginGuiImpl for NamClapMainThread<'a> {
                         "NAM-Plug: Slint window hide failed (gui_lifecycle={lifecycle:?}): {e}"
                     );
                 }
-                // T2.2 (F-UX-08): a hidden window needs no telemetry — stop the
+                // a hidden window needs no telemetry — stop the
                 // 60 Hz timer instead of letting it wake a hidden GUI.
                 w.invoke_set_telemetry_active(false);
             }) {

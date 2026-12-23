@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Gate-profile conditioning persistence and transactional restore (sprint C1).
+//! Gate-profile conditioning persistence and transactional restore.
 //!
 //! Covers `state-context` save/load round trips, the migration of v0 and v3 payloads,
 //! audio-thread application of a restore in the block it lands, latest-wins replacement

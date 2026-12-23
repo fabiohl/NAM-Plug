@@ -7,7 +7,7 @@
 //! `fast_log10`/`fast_pow10`, boxed scratch buffers and `#[cold] prepare`) is
 //! the single upstream copy in `neural_amp_modeler_rs::dsp::musical_gate`.
 //! This module re-exports it under the historical processor path and adds
-//! [`GateStage`], which owns the user gate and the S6 gate-profile gate and
+//! [`GateStage`], which owns the user gate and the gate-profile gate and
 //! crossfades their gains (O1) when the profile is switched.
 
 use core::ops::{Deref, DerefMut};

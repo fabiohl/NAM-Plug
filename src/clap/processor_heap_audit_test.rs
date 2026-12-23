@@ -2249,7 +2249,7 @@ mod tests {
             "{label}: dry passthrough must remain intact ({deviating} deviating samples)"
         );
     }
-    /// Architectural gate for the gate-profile lane (sprint C5.1): profile On/Off
+    /// Architectural gate for the gate-profile lane: profile On/Off
     /// automation, including mid-block events, and the Silence round trip with the
     /// profile still selected must keep the real Musical inference path allocation-free.
     ///

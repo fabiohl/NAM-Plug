@@ -182,7 +182,7 @@ impl StatusTextSink for MainWindow {
     }
 }
 
-/// Integer cache behind the status-bar texts (F-UX-08).
+/// Integer cache behind the status-bar texts.
 ///
 /// Formats/publishes only when one of the backing integers changes, so steady
 /// state performs zero allocations and zero `set_*_text` calls.

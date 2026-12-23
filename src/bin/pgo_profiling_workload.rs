@@ -180,7 +180,7 @@ fn main() {
     } else {
         &samples_48k[..]
     };
-    // E-D (A-2): keep the workload out of the clipping regime. The stress
+    // E-D: keep the workload out of the clipping regime. The stress
     // generator is frozen upstream; the attenuation belongs to the profiler.
     let signal_48k: Vec<f32> = raw_signal.iter().map(|s| s * PGO_EXCITATION_GAIN).collect();
     let peak = signal_48k.iter().fold(0.0f32, |acc, s| acc.max(s.abs()));
@@ -655,7 +655,7 @@ fn run_clap_scenario(
             }]);
 
             let mut input_events_buffer = EventBuffer::new();
-            // T7.3 (S7 / F-UX-03): dense automation burst — one smoothed-gain
+            // dense automation burst — one smoothed-gain
             // event per sample. Exercises the fused gain-ramp path
             // (`apply_gain_ramp_with_steps`) so PGO/BOLT profiles the S7 hot
             // code, interleaving a gate boundary every 32 samples. It is the

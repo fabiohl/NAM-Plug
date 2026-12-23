@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! `FtzDazGuard` per-block MXCSR preservation tests (T-P1.2.1).
+//! `FtzDazGuard` per-block MXCSR preservation tests.
 //!
 //! Validates the RAII guard that owns the steady-state FTZ/DAZ invariant on
 //! every `process()` block:

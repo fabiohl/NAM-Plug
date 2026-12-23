@@ -35,7 +35,7 @@ pub(crate) const ADAPTIVE_COST_ENABLED: bool = !cfg!(debug_assertions);
 /// Block length used for the off-RT per-sample cost calibration
 /// ([`NeuralAmpModeler-rs measure_cost_ns_per_sample`](neural_amp_modeler_rs::models::NamModel::measure_cost_ns_per_sample)).
 ///
-/// 256 frames is the engine's reference measurement block (U-02) and sits well
+/// 256 frames is the engine's reference measurement block and sits well
 /// inside every negotiated host block, so the calibration never trips an
 /// engine `max_buffer_size` guard.
 pub(crate) const PREWARM_MEASURE_FRAMES: usize = 256;

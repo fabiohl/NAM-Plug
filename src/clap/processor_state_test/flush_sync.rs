@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Flush parameter synchronization tests (D-10 / E-07 / S03.1).
+//! Flush parameter synchronization tests.
 //!
 //! Verifies that `params.flush()` synchronizes GUI parameter updates even when
 //! not echoed as host events, retargeting smoothers, flagging gate coefficient

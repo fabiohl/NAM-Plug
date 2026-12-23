@@ -72,7 +72,7 @@ fn test_quiescence_waits_for_in_flight() {
 
 #[test]
 fn test_quiescence_stalled_dispatch() {
-    // Reproduce a retained host callback that exceeds the grace period (D-16 / S07.3)
+    // Reproduce a retained host callback that exceeds the grace period
     let coord = Arc::new(HostLogQuiescence::new());
     let coord_clone = Arc::clone(&coord);
 
@@ -132,7 +132,7 @@ fn test_quiescence_concurrency() {
     assert!(coord.enter().is_none());
 }
 
-// ── HostCallQuiescence Tests (SP-06 / F-PLUG-02) ──────────────────────────
+// ── HostCallQuiescence Tests ──────────────────────────
 
 #[test]
 fn test_host_call_clean_when_idle() {

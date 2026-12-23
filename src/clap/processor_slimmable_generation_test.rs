@@ -631,7 +631,7 @@ mod tests {
         TEST_TELEMETRY_STALL_TARGET_INSTANCE.store(0, Ordering::Relaxed);
         TEST_TELEMETRY_STALL_NS.store(0, Ordering::Relaxed);
     }
-    /// T7.2: a same-generation delivery from an older request must not install
+    /// a same-generation delivery from an older request must not install
     /// over a newer request that was already published (and whose result may
     /// still be queued). The older payload is retired to the GC; the newest
     /// request installs and is acknowledged.
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(shared.cold.latest_slimmable_request(), b);
     }
 
-    /// T7.3: reactivation reuses the preserved model without a fresh install.
+    /// reactivation reuses the preserved model without a fresh install.
     /// The adaptive FSM must be re-registered from that model, otherwise the
     /// preserved slimmable WaveNet can never request another rebuild.
     #[test]
@@ -773,7 +773,7 @@ mod tests {
         plugin_instance.deactivate(stopped);
     }
 
-    /// T7.3: a slimmable rebuild in dual-mono must update BOTH channel models.
+    /// a slimmable rebuild in dual-mono must update BOTH channel models.
     /// The R slice travels in the payload and replaces `model_r`, retiring the
     /// previous R model through the GC exactly like the L channel.
     #[test]

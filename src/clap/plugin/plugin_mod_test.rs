@@ -96,7 +96,7 @@ fn test_file_picker_alive_fence_and_timeout() {
 
     // 1. Success Case: alive_fence is true and we receive the path before timeout
     {
-        // F-UX-06: an open dialog raises `ui_dialog_open`, not `ui_loading`.
+        // an open dialog raises `ui_dialog_open`, not `ui_loading`.
         shared.cold.ui_dialog_open.store(true, Ordering::Relaxed);
         let alive_fence = Arc::clone(&shared.cold.alive_fence);
         let shared_addr = Arc::as_ptr(&shared) as usize;

@@ -5,13 +5,13 @@
 //!
 //! The cabinet slot hosts strictly **one** cabinet asset at a time:
 //! - `.wav` impulse response ([`CabSimPair`], partitioned UPOLS convolution)
-//! - `.nam` / `.namb` 1-in/1-out neural cabinet model ([`CabNamSlot`])
+//! - `.nam` / `.namb` 1-in/1-out or 1-in/2-out neural cabinet model ([`CabNamSlot`])
 //!
 //! Architecture metadata (`gear_type`, `gear_make`, `gear_model`) is treated strictly as
-//! display/hint metadata — compatible 1-in/1-out models are never rejected based on tags.
+//! display/hint metadata — compatible 1-in/1-out or 1-in/2-out models are never rejected based on tags.
 //! WaveNet post-stack `config.head` is supported via the engine's canonical
-//! `PostStackHead` builder; multi-channel (`in_channels != 1` or
-//! `num_output_channels != 1`) models are rejected fail-closed in the cabinet slot
+//! `PostStackHead` builder; topologies outside 1-in/1-out and 1-in/2-out (for example MIMO
+//! `in_channels != 1` or `num_output_channels > 2`) are rejected fail-closed in the cabinet slot
 //! without affecting the amp slot.
 //!
 //! Cabinet neural models run at unity gain without applying amp-slot calibration
@@ -376,7 +376,7 @@ impl CabNamSlot {
 pub enum CabSlotDsp {
     /// Partitioned UPOLS convolution engine pair from a `.wav` IR.
     WavIr(Box<CabSimPair>),
-    /// 1-in/1-out neural cabinet model from a `.nam` or `.namb` file.
+    /// 1-in/1-out or 1-in/2-out neural cabinet model from a `.nam` or `.namb` file.
     NamModel(CabNamSlot),
 }
 

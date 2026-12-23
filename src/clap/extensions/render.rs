@@ -61,7 +61,7 @@ impl<'a> PluginRenderImpl for NamClapMainThread<'a> {
             );
         }
 
-        self.shared.cold.render_mode.store(val, Ordering::Release); // pairs with Acquire load em processor/events.rs:136
+        self.shared.cold.render_mode.store(val, Ordering::Release); // pairs with Acquire load in processor/events/mod.rs
         Ok(())
     }
 }

@@ -393,8 +393,6 @@ impl ClapCommandSwapHandler<'_, '_> {
         // rate. A host running at a different rate must be told the delay in
         // its own samples, otherwise it declares only a fraction of the real
         // latency and the dry/wet crossfade loses phase alignment
-        // (F-SRI-02).
-        //
         // A polyphase bank reports its own effective latency (`0` for `Off`,
         // for the `Linear` bypass and for the coupled-topology fallback),
         // which replaces the legacy half-band contribution when present.

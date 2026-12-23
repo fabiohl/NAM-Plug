@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Sample-accurate gate-profile automation and its audio-thread timeline (sprint C2.1).
+//! Sample-accurate gate-profile automation and its audio-thread timeline.
 //!
 //! Each test renders the same deterministic input through two plugin instances that differ
 //! only in the event schedule of the measured block, then compares the outputs. Gate-profile

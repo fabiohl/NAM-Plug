@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Transactional restore across host audio reconfiguration tests (D-14 / E-09 / S03.2).
+//! Transactional restore across host audio reconfiguration tests.
 //!
 //! Verifies that a restore transaction staged under a Strict Restart Policy
 //! (e.g. at 48 kHz / 512 frames) is NOT discarded when the host restarts with a
@@ -134,7 +134,7 @@ fn test_staged_restore_reconstructs_and_applies_on_rate_and_buffer_reconfigurati
     let stopped = started.stop_processing();
     plugin_instance.deactivate(stopped);
 
-    // 4. Host reactivates with a CHANGED audio configuration: 44.1 kHz, 256 frames (D-14)
+    // 4. Host reactivates with a CHANGED audio configuration: 44.1 kHz, 256 frames
     let reconfig = audio_config(44100.0, 256);
     let stopped_new = plugin_instance
         .activate(|_, _| (), reconfig)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! RT robustness, containment and panic-latch regressions (S3).
+//! RT robustness, containment and panic-latch regressions.
 //!
 //! Covers mono engagement inside a host block (`process_mono` freshness),
 //! poisoning from the audio-thread flush, the non-finite containment reset of
@@ -114,7 +114,7 @@ mod tests {
         }
     }
 
-    /// T3.1 / P-DEF-04: the input stage's mono detector writes `process_mono`
+    /// the input stage's mono detector writes `process_mono`
     /// after the orchestrator sampled it at block start. The downstream stages
     /// now consume the effective value, which is only a behavioural change if
     /// the detector can engage inside a stereo-port block. This pins the
@@ -155,7 +155,7 @@ mod tests {
         }
     }
 
-    /// T3.2 / P-DEF-05: a panic inside the audio-thread `flush()` must latch the
+    /// a panic inside the audio-thread `flush()` must latch the
     /// poisoned state exactly like `process()` so the main-thread watchdog
     /// requests the host restart instead of letting the instance keep running.
     #[test]
@@ -205,7 +205,7 @@ mod tests {
         );
     }
 
-    /// T3.3 / P-DEF-07: the containment of a non-finite block must restore the
+    /// the containment of a non-finite block must restore the
     /// musical gate's initial channel state. The gate envelope ingests the faulty
     /// block before the input stage sanitizes it, so without the reset the
     /// attenuation state stays poisoned after reconvergence.
@@ -258,7 +258,7 @@ mod tests {
         );
     }
 
-    /// T3.4 / P-RT-01: `reset()` (seek / loop) must not re-arm the one-shot RT
+    /// `reset()` (seek / loop) must not re-arm the one-shot RT
     /// thread setup, which would run scheduler and CPU queries on the audio
     /// thread. `stop_processing()`/`start_processing()` still re-arm it.
     #[test]
@@ -289,7 +289,7 @@ mod tests {
         assert!(unsafe { &*processor_ptr(&mut instance) }.rt_thread_setup_done);
     }
 
-    /// T3.5 / P-RT-02: the host tail extension is resolved once at activation so
+    /// the host tail extension is resolved once at activation so
     /// the RT tail notification never performs an extension lookup.
     #[test]
     fn host_tail_extension_is_cached_at_activation() {

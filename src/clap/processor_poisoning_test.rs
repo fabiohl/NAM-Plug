@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Processor poisoning containment test suite (F-NP-02, F-NP-09).
+//! Processor poisoning containment test suite.
 //!
 //! Validates:
 //! * Single panic per activation: Injected panics in `process()` or `reset()` are caught
@@ -482,7 +482,7 @@ fn test_f64_audio_ports_silenced_on_poisoning() {
     let mut out_r = vec![0.0f32; BLOCK];
     let _ = process_block(&mut started, &mut in_l, &mut in_r, &mut out_l, &mut out_r);
 
-    // Setup an f64 output audio port filled with non-zero values (F-NP-R4)
+    // Setup an f64 output audio port filled with non-zero values
     let mut out_l_f64 = vec![123.456f64; BLOCK];
     let mut out_r_f64 = vec![789.012f64; BLOCK];
 
@@ -529,7 +529,7 @@ fn test_f64_audio_ports_silenced_on_poisoning() {
     }
 }
 
-/// T-R5.1 / F-RA-05: Validates that on a host without timer-support and with GUI closed,
+/// Validates that on a host without timer-support and with GUI closed,
 /// an audio processing panic triggers a single `request_callback()`, subsequent blocks remain
 /// silenced with zero-alloc containment and do NOT repeat the callback request, and the
 /// host's subsequent `call_on_main_thread_callback()` triggers `request_restart()` within <= 1 callback.

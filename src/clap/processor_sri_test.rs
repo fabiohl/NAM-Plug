@@ -25,7 +25,7 @@ const OS_NATIVE_X4: u32 = 18;
 
 /// A `96 kHz` host with a `48 kHz` model must declare the oversampling group
 /// delay in *host* samples: `ceil(12 * 96000 / 48000) = 24` at `2x` and
-/// `ceil(18 * 96000 / 48000) = 36` at `4x` (F-SRI-02).
+/// `ceil(18 * 96000 / 48000) = 36` at `4x`.
 #[test]
 fn test_cross_rate_os_latency_is_converted_to_host_samples() {
     assert_eq!(convert_os_latency_to_host(OS_NATIVE_X2, 96_000, 48_000), 24);

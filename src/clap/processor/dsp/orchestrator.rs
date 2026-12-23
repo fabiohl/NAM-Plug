@@ -118,7 +118,7 @@ impl<'a> NamClapProcessor<'a> {
             return self.handle_non_finite_containment(audio, input_events, start_nanos);
         }
 
-        // F-PLUG-06 / T-07.3: The orchestrator is the single owner of
+        // The orchestrator is the single owner of
         // `request_restart()` at block boundaries. Every oversampling writer
         // latches `restart_wanted`, consumed once at the end of this callback
         // (coalescing multiple changes within the block, including GUI/SPSC
@@ -183,7 +183,7 @@ impl<'a> NamClapProcessor<'a> {
             self.apply_trailing_events(event_idx, event_count);
         }
 
-        // F-PLUG-06 / T-07.3: Request host restart once at block boundary if
+        // Request host restart once at block boundary if
         // oversampling was latched during this callback.
         self.maybe_request_restart();
 

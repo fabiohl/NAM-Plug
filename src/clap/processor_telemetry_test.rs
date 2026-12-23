@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Per-block telemetry tests (T-P1.3.2 / F-NPPERF-07).
+//! Per-block telemetry tests.
 //!
 //! Validates that every `process()` block feeds the overload counter, the
 //! latency histogram and the adaptive-compute FSM — the former 1-in-16
@@ -239,7 +239,7 @@ mod tests {
         TEST_TELEMETRY_STALL_TARGET_INSTANCE.store(0, Ordering::Relaxed);
     }
 
-    /// Unit test for EWMA DSP load and xrun_epoch publishing (T-R2.1):
+    /// Unit test for EWMA DSP load and xrun_epoch publishing:
     /// - Step response (degrau): 0 -> 500‰ load
     /// - Convergence: after ~1.25s (~5 * tau), asserts load converges to ~500‰
     /// - Saturation at 1000‰: 2000‰ overload clamps/saturates at 1000‰

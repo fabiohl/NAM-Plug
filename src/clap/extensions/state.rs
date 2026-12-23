@@ -12,10 +12,10 @@
 //!   fields (restored with `calibrate_input = true`, `12.0 dBu`, `OutputMode::Normalized`).
 //! - v2: envelope `StateEnvelope { version: 2, params, ir_level_policy, calibration, gate_mode,
 //!   cab_bypass, cab_kind }` with explicit opt-in calibration fields.
-//! - v3 (current): adds the scientific defaults (`LoudnessNormalized`, DC blocker on at
+//! - v3: adds the scientific defaults (`LoudnessNormalized`, DC blocker on at
 //!   `5 Hz`, `Musical` gate with `gate_active = false` and `-70 dB`) plus explicit
 //!   `gate_active` and `output_limit` fields. Loading v0–v2 never mutates their sound.
-//! - v4 (current): adds `gate_profile` (S6 `-80 dB` gate profile, default `false`). v0–v3
+//! - v4 (current): adds `gate_profile` (`-80 dB` gate profile, default `false`). v0–v3
 //!   payloads load with `gate_profile = false`, so their sound is unchanged.
 
 use crate::clap::extensions::cabinet::CabAssetKind;
@@ -85,7 +85,7 @@ pub(crate) struct StateEnvelope {
     /// Output safety policy (`v3` new-instance default: Off).
     #[serde(default)]
     pub(crate) output_limit: OutputLimitPolicy,
-    /// S6 gate profile (`v4` new field, default false): musical gate forced to `-80 dB`.
+    /// Opt-in gate profile (`v4` new field, default false): musical gate forced to `-80 dB`.
     #[serde(default)]
     pub(crate) gate_profile: bool,
 }

@@ -143,7 +143,7 @@ fn test_four_enum_parameters_flags_and_distinct_text_in_domain() {
         assert_eq!(info.min_value, expected_min, "{name} min_value mismatch");
         assert_eq!(info.max_value, expected_max, "{name} max_value mismatch");
 
-        // F-04: Requirement of IS_STEPPED and IS_ENUM
+        // Requirement of IS_STEPPED and IS_ENUM
         assert!(
             info.flags.contains(ParamInfoFlags::IS_STEPPED),
             "F-04: {name} must have IS_STEPPED"
@@ -483,7 +483,7 @@ fn test_parameters_non_regression_snapshot() {
 
 #[test]
 fn test_gate_threshold_contract_alignment() {
-    // S02 / T02.1: Contract alignment for PARAM_GATE_THRESH to [-90.0, 0.0] dB.
+    // Contract alignment for PARAM_GATE_THRESH to [-90.0, 0.0] dB.
     // 1. Min/Max boundaries
     assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, -90.0), -90.0);
     assert_eq!(sanitize_param_value(PARAM_GATE_THRESH, 0.0), 0.0);

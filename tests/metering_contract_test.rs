@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Product integration tests verifying the Input & Output Metering Contracts (T02.2).
+//! Product integration tests verifying the Input & Output Metering Contracts.
 //!
 //! Asserts that:
 //! 1. Impulses: sample peaks are captured instantly via lock-free monotonic atomic `fetch_max`.
@@ -501,7 +501,7 @@ fn test_input_clip_does_not_latch_output_clip_led() {
 }
 
 // ---------------------------------------------------------------------------
-// Clip boundary contract (Sprint S2 / T2.1)
+// Clip boundary contract
 //
 // IN CLIP semantics: `ui_in_clipped` / `ui_in_clip_indicator` latch only for
 // magnitudes *strictly greater* than 1.0 (0 dBFS). An exact +/-1.0 sample does
@@ -705,7 +705,7 @@ fn test_input_clip_ramp_transition_detects_clip() {
 }
 
 // ---------------------------------------------------------------------------
-// Clip latches observed inside the ramp (Sprint P1 / P1.1)
+// Clip latches observed inside the ramp
 //
 // The boundary tests above read latches after 64 blocks, when the smoother has
 // already settled. The helper below runs exactly one 256-sample block of a

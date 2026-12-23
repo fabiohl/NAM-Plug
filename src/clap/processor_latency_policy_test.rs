@@ -1036,7 +1036,7 @@ fn test_restore_for_preset_without_model_preserves_active_model() {
     let _ = std::fs::remove_file(&ir);
 }
 
-/// T-07.3 / F-PLUG-06: Single owner of oversampling restart with target coalescing.
+/// Single owner of oversampling restart with target coalescing.
 /// A single transition from Off to 2x emits exactly one `RestartRequested`.
 /// A repeated event targeting the same 2x factor emits ZERO additional restarts.
 /// A subsequent transition to 4x emits exactly one additional restart.

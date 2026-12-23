@@ -92,15 +92,9 @@ fn test_alive_fence_drops_late_host_callback() {
     );
 }
 
-/// Serializes tests that assert the process-global `OPEN_WINDOW_COUNT == 0`
-/// after opening real windows on the shared GUI worker thread.
-static WORKER_WINDOW_TEST_LOCK: Mutex<()> = Mutex::new(());
-
 #[test]
 fn test_shared_worker_sequential_open_attempt_and_close_never_hang() {
-    let _serial = WORKER_WINDOW_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = lock_worker_window_test();
     let (_mock_host, bridge) = mock_host_bridge();
     let shared_1 = GuiSharedState::new_test();
     let shared_2 = GuiSharedState::new_test();
@@ -148,9 +142,7 @@ fn test_shared_worker_sequential_open_attempt_and_close_never_hang() {
 
 #[test]
 fn test_shared_worker_concurrent_two_generations_open_and_close_independently() {
-    let _serial = WORKER_WINDOW_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = lock_worker_window_test();
     let (_mock_host, bridge) = mock_host_bridge();
     let shared_1 = GuiSharedState::new_test();
     let shared_2 = GuiSharedState::new_test();

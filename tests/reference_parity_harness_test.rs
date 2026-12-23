@@ -39,7 +39,7 @@ const CONVNET: &str = "convnet_test.nam";
 const IR: &str = "cabsim_ir_pgo.wav";
 const GATE_THRESHOLD_DB: f32 = -70.0;
 const CALIBRATION_LEVEL_DBU: f32 = 12.0;
-// Measured: identical instances give ESR 0.0 for all eight control renders (P01 to P04, two signals).
+// Measured: identical instances give ESR 0.0 for all ten control renders (P01 to P05, two signals).
 const CONTROL_ESR_MAX: f64 = 1e-12;
 
 #[derive(Clone, Copy)]

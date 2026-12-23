@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! T1.1 (F-RB-01): `flush_pending_model` must not silently discard a deferred
+//! `flush_pending_model` must not silently discard a deferred
 //! model on resource-build failure. A deferred load flushed with an invalid
 //! host rate (forcing `NamResampler::new` to fail) must return `Err`,
 //! retain the `PendingModel` for retry, set `RT_STATUS_MODEL_LOAD_FAILED` and

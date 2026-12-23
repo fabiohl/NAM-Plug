@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Parameter-integrity and lifecycle regressions (S2).
+//! Parameter-integrity and lifecycle regressions.
 //!
 //! Covers the restart latch (GUI/SPSC/flush paths), full parameter seeding on
 //! reactivation, main-thread flush snapshots, scheduled gate-mode resets,
@@ -94,7 +94,7 @@ mod tests {
         }
     }
 
-    /// T2.1(a)/T2.2: an oversampling change published by the GUI generation
+    /// an oversampling change published by the GUI generation
     /// guard (before the DSP block) must still request exactly one host
     /// restart at the callback boundary.
     #[test]
@@ -132,7 +132,7 @@ mod tests {
         drop(started);
     }
 
-    /// T2.1(a)/T2.2: the SPSC full-parameter drain happens before the DSP
+    /// the SPSC full-parameter drain happens before the DSP
     /// block, so the request must not be masked by a same-callback comparison.
     #[test]
     fn spsc_oversample_change_requests_restart() {
@@ -164,7 +164,7 @@ mod tests {
         drop(started);
     }
 
-    /// T2.1(a)/T2.2: `flush_inner` has no DSP block to reach the orchestrator,
+    /// `flush_inner` has no DSP block to reach the orchestrator,
     /// so it must consume the latch itself.
     #[test]
     fn audio_flush_oversample_change_requests_restart() {
@@ -195,7 +195,7 @@ mod tests {
         );
     }
 
-    /// T2.2: after the host restart is serviced by `activate()`, the stale
+    /// after the host restart is serviced by `activate()`, the stale
     /// latch must not fire again on the next callback.
     #[test]
     fn restart_latch_does_not_resurrect_after_activate() {
@@ -230,7 +230,7 @@ mod tests {
         drop(started);
     }
 
-    /// T2.1(b)/T2.4: reactivating without GUI interaction must preserve every
+    /// reactivating without GUI interaction must preserve every
     /// parameter and seed `AdaptiveCompute` with the user mode.
     #[test]
     fn reactivation_seeds_all_parameters_from_atomics() {
@@ -285,7 +285,7 @@ mod tests {
         drop(stopped);
     }
 
-    /// T2.1(c)/T2.3: a main-thread flush triggered by an unrelated event must
+    /// a main-thread flush triggered by an unrelated event must
     /// publish the GUI's newer gain, not the stale mirror.
     #[test]
     fn main_thread_flush_snapshot_contains_gui_gain() {
@@ -324,7 +324,7 @@ mod tests {
         }
     }
 
-    /// T2.1(d)/T2.6: a scheduled gate-mode event must reset `silence_hyst`
+    /// a scheduled gate-mode event must reset `silence_hyst`
     /// exactly like the direct `set_gate_mode` path.
     #[test]
     fn scheduled_gate_mode_resets_silence_hysteresis() {
@@ -470,7 +470,7 @@ mod tests {
             .expect("process");
     }
 
-    /// T2.1(b)/T2.5: automation during offline rendering updates only the user
+    /// automation during offline rendering updates only the user
     /// choice; the offline DSP stays Standard and the choice returns with RT.
     #[test]
     fn offline_automation_preserves_standard_and_restores_user_choice() {
@@ -533,7 +533,7 @@ mod tests {
         drop(started);
     }
 
-    /// T2.7: a slimmable rebuild delivered while no primary model is installed
+    /// a slimmable rebuild delivered while no primary model is installed
     /// must never populate `model_l`; the payload goes to GC instead.
     #[test]
     fn slimmable_rebuild_without_model_l_is_not_installed() {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Integration tests for CLAP dual-mono architecture and port negotiation (S05).
+//! Integration tests for CLAP dual-mono architecture and port negotiation.
 //!
 //! Validates:
 //! 1. Selectable mono/stereo configurations via `PluginAudioPortsConfig`.
@@ -353,7 +353,7 @@ fn test_mono_mode_single_chain_behavior() {
     let max_abs_l = bufs.out_l.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
     assert!(max_abs_l > 0.01, "Mono mode processes Left channel");
 
-    // In mono mode (S05.1 / S05.3): single active chain on Left channel (model_l).
+    // In mono mode: single active chain on Left channel (model_l).
     // Right channel is bypass defined by contract without DSP cost (no implicit mixdown/mirror of L).
     let max_abs_r = bufs.out_r.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
     assert!(max_abs_r > 0.01, "Channel R carries signal");

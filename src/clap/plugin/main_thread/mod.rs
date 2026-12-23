@@ -154,10 +154,10 @@ pub struct NamClapMainThread<'a> {
     /// Watchdog timer ID registered with the host for periodic housekeeping ticks (if supported).
     pub watchdog_timer: Cell<Option<clack_extensions::timer::TimerId>>,
     /// Currently armed watchdog period in milliseconds. Tracks the cadence so the
-    /// adaptive-rebuild fallback (F-UX-02) only reprograms the host timer
+    /// adaptive-rebuild fallback only reprograms the host timer
     /// on an actual change.
     pub(crate) watchdog_period_ms: Cell<u32>,
-    /// Persistent per-instance asynchronous model loader (F-UX-01).
+    /// Persistent per-instance asynchronous model loader.
     /// Spawned lazily on the first asynchronous load; `None` in the synchronous
     /// fallback mode or before the first load.
     pub(crate) model_loader: RefCell<Option<model_loader::ModelLoader>>,
@@ -175,7 +175,7 @@ pub struct NamClapMainThread<'a> {
     /// request invalidates it (last-wins); presets are always honoured FIFO.
     pub(crate) dispatched_model_is_gui: Cell<bool>,
     /// Adaptive-rebuild delivery slots written by the loader worker and drained
-    /// by the main thread on each `housekeeping()` tick (F-UX-02).
+    /// by the main thread on each `housekeeping()` tick.
     /// Off-RT only.
     pub(crate) rebuild_slots: model_loader::RebuildSlots,
     /// Asynchronous loads accepted but not yet dispatched (worker busy).
@@ -250,7 +250,7 @@ impl<'a> NamClapMainThread<'a> {
         let Some(p) = pending else { return Ok(()) };
 
         // RAII guard: any `Err`/early-return below restores the `PendingModel`
-        // for retry instead of silently dropping it (F-RB-01). Disarmed only
+        // for retry instead of silently dropping it. Disarmed only
         // once the payload is pushed to the SPSC.
         struct RestoreOnDrop<'a> {
             slot: &'a std::sync::Mutex<Option<PendingModel>>,
@@ -313,7 +313,7 @@ impl<'a> NamClapMainThread<'a> {
             }
         };
 
-        // Streaming resample adapter (T1.2/F-PERF-002), sized for the worst-case
+        // Streaming resample adapter, sized for the worst-case
         // host block now that `buffer_size` is known.
         let new_stream =
             match crate::clap::plugin::build_stream_adapter(sample_rate, model_rate, buffer_size) {
@@ -390,7 +390,7 @@ impl<'a> NamClapMainThread<'a> {
             ));
         }
 
-        // Off-RT cost calibration (U-02 / F-PR-10), mirroring the direct load
+        // Off-RT cost calibration, mirroring the direct load
         // path: size the first prewarm window from the real model cost.
         let prewarm_cost_ns = if crate::clap::processor::prewarm_policy::ADAPTIVE_COST_ENABLED {
             // Cap at the negotiated quantum so the calibration block never
@@ -502,7 +502,7 @@ impl<'a> NamClapMainThread<'a> {
     }
     /// Records a deferred-load failure visibly: sets
     /// `RT_STATUS_MODEL_LOAD_FAILED` and fills `ui_load_error` /
-    /// `ui_load_error_msg` with an actionable message (F-RB-01).
+    /// `ui_load_error_msg` with an actionable message.
     ///
     /// Anti-spam: housekeeping retries every 250 ms while the model is
     /// retained, so the `log::error!` fires only on the flag transition; a

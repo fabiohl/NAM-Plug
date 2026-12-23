@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Product integration tests verifying host call quiescence during teardown (SP-06 / F-PLUG-02).
+//! Product integration tests verifying host call quiescence during teardown.
 //!
 //! Asserts that:
 //! 1. When a foreign host callback is blocked, plugin teardown (`destroy`) waits for the in-flight
@@ -87,7 +87,7 @@ fn test_host_call_quiescence_blocks_destroy_until_complete_and_rejects_subsequen
     let mut started = stopped.start_processing().expect("start processing");
 
     // Pre-allocate every AudioPorts/EventBuffer outside the counted region so the
-    // heap audit measures only the processing path (A-07 / T-09.8).
+    // heap audit measures only the processing path.
     let mut input_ports = AudioPorts::with_capacity(2, 1);
     let mut output_ports = AudioPorts::with_capacity(2, 1);
     let mut output_events_buffer = EventBuffer::new();

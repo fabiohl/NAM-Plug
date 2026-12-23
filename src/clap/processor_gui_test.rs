@@ -352,7 +352,7 @@ mod tests {
                 origin: ModelRequestOrigin::Gui,
             });
         }
-        // F-UX-06: the dialog was open when the picker result was enqueued;
+        // the dialog was open when the picker result was enqueued;
         // housekeeping consumes it and ends idle (spinner only during the load).
         shared.cold.ui_dialog_open.store(true, Ordering::Relaxed);
 
@@ -393,7 +393,7 @@ mod tests {
                 origin: ModelRequestOrigin::Gui,
             });
         }
-        // F-UX-06: the spinner (`ui_loading`) only follows the actual
+        // the spinner (`ui_loading`) only follows the actual
         // `load_model` inside housekeeping — the dialog-open flag is separate.
         shared.cold.ui_dialog_open.store(true, Ordering::Relaxed);
 

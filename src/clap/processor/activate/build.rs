@@ -176,11 +176,11 @@ impl<'a> NamClapProcessor<'a> {
             // 3b. Polyphase oversampling banks (SRI) and the effective factor.
             //
             // The banks are built off-RT here (never on the audio thread) from
-            // the retained parsed model data (Tarefa 3.1), so an `Off ↔ 2x ↔
+            // the retained parsed model data, so an `Off ↔ 2x ↔
             // 4x` change never re-reads the model file from disk.
             //
             // The resolution is the single decision point for the effective
-            // factor (Tarefa 6.1):
+            // factor:
             //
             // * `Off` — the Zero-Touch path: no bank is built and the legacy
             //   half-band engines stay bypassed.
@@ -909,7 +909,7 @@ impl<'a> NamClapProcessor<'a> {
             // *model* rate. A host running at a different rate must be told the
             // delay in its own samples, otherwise it declares only a fraction
             // of the real latency and the dry/wet crossfade loses phase
-            // alignment (F-SRI-02).
+            // alignment.
             //
             // A polyphase bank reports its own effective latency (`0` for
             // `Off`, for the `Linear` bypass and for the coupled-topology
@@ -1038,7 +1038,7 @@ impl<'a> NamClapProcessor<'a> {
             // activation without emitting a fresh model install, so the
             // adaptive FSM must be re-registered here as well; otherwise the
             // preserved slimmable WaveNet would never publish rebuild requests
-            // (T7.3). The user-selected adaptive mode (not the conservative
+            // The user-selected adaptive mode (not the conservative
             // default) seeds the controller on the same snapshot the processor
             // receives.
             let mut adaptive_compute = AdaptiveCompute::new(params.adaptive_compute);

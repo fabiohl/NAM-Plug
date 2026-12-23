@@ -142,7 +142,7 @@ fn test_state_save_emits_confirmation_log() {
     logger.set_max_level(original_level);
 }
 
-// T-R2.3: Verify rate-limit and aggregation of xrun/overload warnings (<= 1 warning / 5 s)
+// Verify rate-limit and aggregation of xrun/overload warnings (<= 1 warning / 5 s)
 #[test]
 fn test_emit_pending_logs_overload_rate_limiting() {
     let _guard = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -242,7 +242,7 @@ fn test_emit_pending_logs_overload_rate_limiting() {
     );
 }
 
-// T-R3.3: Verify standardized HostLog transitions (0 -> 1) and zero duplicate logs per tick
+// Verify standardized HostLog transitions (0 -> 1) and zero duplicate logs per tick
 #[test]
 fn test_emit_pending_logs_alert_transitions_and_no_repeat() {
     let _guard = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -409,7 +409,7 @@ fn test_emit_pending_logs_alert_transitions_and_no_repeat() {
     );
 }
 
-// F-PLUG-02: the "No active model" error must be emitted only on the rising
+// the "No active model" error must be emitted only on the rising
 // edge of RT_STATUS_MODEL_LOAD_FAILED, never on every timer tick.
 #[test]
 fn test_no_active_model_logs_only_on_rising_edge_not_every_poll() {
@@ -546,7 +546,7 @@ fn test_overload_warning_uses_peak_when_ewma_decayed_to_zero() {
     );
 }
 
-// F-DIAG-01: a successful load must publish the process-global ACTIVE_MODEL_*
+// a successful load must publish the process-global ACTIVE_MODEL_*
 // telemetry consumed by the crash report.
 #[test]
 fn test_successful_load_publishes_active_model_telemetry() {

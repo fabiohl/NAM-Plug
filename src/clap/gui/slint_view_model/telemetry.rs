@@ -186,10 +186,10 @@ pub(crate) struct SlintViewModelInner {
     pub(super) hold_timer_l: u32,
     pub(super) hold_timer_r: u32,
 
-    // Status-bar text cache (F-UX-08): formats/publishes only on change.
+    // Status-bar text cache: formats/publishes only on change.
     pub(super) status_bar: StatusBarCache,
 
-    // Adaptive telemetry timer (F-UX-08): suspended while the window is hidden.
+    // Adaptive telemetry timer: suspended while the window is hidden.
     pub(super) timer: slint::Timer,
     pub(super) telemetry_active: bool,
     pub(super) cadence: std::time::Duration,
@@ -821,7 +821,7 @@ impl SlintViewModelInner {
         }
     }
 
-    /// Chooses the telemetry cadence for the next interval (F-UX-08).
+    /// Chooses the telemetry cadence for the next interval.
     fn evaluate_cadence(&mut self, raw_l: f32, raw_r: f32) -> Option<std::time::Duration> {
         let last_interaction = self
             .shared

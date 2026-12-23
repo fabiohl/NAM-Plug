@@ -246,7 +246,7 @@ fn gui_x11_lifecycle_embedded_set_parent_honest() {
             "the embedded Slint window must be a direct child of the host window (XEmbed)"
         );
 
-        // T4.8.2: fixed size/scale contract holds on the child.
+        // fixed size/scale contract holds on the child.
         assert_eq!(
             gui_ext.get_size(&handle),
             Some(GuiSize {

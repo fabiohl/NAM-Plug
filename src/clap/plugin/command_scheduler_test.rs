@@ -457,7 +457,7 @@ fn force_flush_full_retains_snapshot() {
     assert!(producer.push_params(p1));
     assert!(producer.force_flush().is_ok());
 
-    // Second snapshot hits Full — and MUST be retained, not dropped (T6.1 #4).
+    // Second snapshot hits Full — and MUST be retained, not dropped.
     let p2 = rt_gain(42.0);
     assert!(producer.push_params(p2));
     assert!(
@@ -625,7 +625,7 @@ fn restore_txn_atomic_delivery_capacity_2() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// T2.3 / F-RT-007 — Command Budgeting primitives
+// Command Budgeting primitives
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[test]

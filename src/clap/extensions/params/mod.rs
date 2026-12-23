@@ -4,6 +4,7 @@
 //! Implementation of the CLAP parameters extension for NAM-Plug.
 
 pub mod audio;
+mod descriptors;
 pub mod main;
 
 #[cfg(test)]
@@ -46,7 +47,7 @@ pub const PARAM_DC_BLOCKER: u32 = 15;
 pub const PARAM_GATE_ACTIVE: u32 = 16;
 /// Output safety policy parameter ID (`0 = Off`, `1 = Clamp`, `2 = SoftClip`).
 pub const PARAM_OUTPUT_LIMIT: u32 = 17;
-/// S6 gate-profile parameter ID (`0.0 = Off`, `1.0 = On`): forces the musical gate to `-80 dB`.
+/// Gate-profile parameter ID (`0.0 = Off`, `1.0 = On`): forces the musical gate to `-80 dB`.
 pub const PARAM_GATE_PROFILE: u32 = 18;
 /// Total number of exposed CLAP parameters.
 pub const PARAM_COUNT: usize = 19;

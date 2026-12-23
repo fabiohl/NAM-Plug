@@ -144,7 +144,7 @@ impl BypassCrossfader {
 /// deferred slot; [`slimmable_drain`](Self::slimmable_drain) owns the
 /// dedicated slimmable ring. The drain's 3-phase resolution is the only
 /// writer of both. The cold *handlers* (`apply_structural` /
-/// `discard_structural_payload` in `events.rs`) stay here: [`GcItem`]
+/// `discard_structural_payload` in `events/command_handler.rs`) stay here: [`GcItem`]
 /// decomposition, latency recompute, and command sequence bookkeeping are
 /// host-specific. `deactivate()` resolves a payload still parked at
 /// teardown via `RtSwapDrain::into_parts` (heap resources dropped on the
@@ -480,14 +480,14 @@ pub struct NamClapProcessor<'a> {
     ///
     /// Seeds the adaptive prewarm budget (`None` = use the per-family table).
     /// Refined in place every amortization callback by an EWMA of the real
-    /// `prewarm_step` elapsed time (U-02 / F-PR-10). A plain scalar: written and
+    /// `prewarm_step` elapsed time. A plain scalar: written and
     /// read on the audio thread with no allocation or lock.
     pub(crate) prewarm_cost_ns_per_sample: Option<f32>,
     /// Frozen-table latch: when set (debug builds, where the measured cost is not
     /// release-representative) the adaptive prewarm policy ignores the measured
     /// cost (and the EWMA) and falls back to the frozen per-family table.
     pub(crate) prewarm_static: bool,
-    /// Consecutive audio callbacks where the prewarm budget was zero (D-15).
+    /// Consecutive audio callbacks where the prewarm budget was zero.
     ///
     /// Incremented when `prewarm_pending` is true but `compute_prewarm_step` returns 0
     /// (e.g. callback duration too small to fit even 1 sample without breaking deadline).

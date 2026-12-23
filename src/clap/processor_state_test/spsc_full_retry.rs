@@ -75,7 +75,7 @@ fn test_model_retained_on_spsc_full_no_ui_desync() {
     );
 }
 
-/// T1.1-B (F-RB-02): an SPSC-full deferral retains the model AND publishes
+/// T1.1-B: an SPSC-full deferral retains the model AND publishes
 /// the full UI commit (the model is retained for retry, so the UI may advance:
 /// "UI só avança com o modelo retido/entregue"). On `PushError::Full`,
 /// `load_model` must set `ui_model_name`, increment `model_load_counter`,

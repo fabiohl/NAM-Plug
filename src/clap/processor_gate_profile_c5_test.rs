@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Host blocks longer than `MAX_RESAMP_BUF` with gate-profile automation (sprint C5.1, A8).
+//! Host blocks longer than `MAX_RESAMP_BUF` with gate-profile automation.
 //!
 //! Automation splits the host block at every event that needs a boundary, so the overflow chunker
 //! only runs on stretches longer than the trigger/resampler capacity without such events. The

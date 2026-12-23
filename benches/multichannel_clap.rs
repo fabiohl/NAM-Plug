@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Criterion suite for the DAW `1→2` amp/cabinet policy introduced by `T4.2`.
+//! Criterion suite for the DAW `1→2` amp/cabinet policy.
 //!
 //! The certified `clap_bench` contract covers the `1→1` anchor targets only.
 //! This supplementary suite drives a real `NamClapPlugin` instance through the

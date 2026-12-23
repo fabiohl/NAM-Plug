@@ -162,7 +162,7 @@ pub enum ClapParamPayload {
         /// Amp model calibration metadata (`input_level_dbu`, `output_level_dbu`, `loudness`).
         cal_meta: ModelCalibrationMeta,
         /// Off-RT measured per-sample inference cost (ns) of `model_l`, seeded
-        /// by the loader from the engine's cost calibration (U-02). `None`
+        /// by the loader from the engine's cost calibration. `None`
         /// selects the conservative per-family prewarm table.
         prewarm_cost_ns: Option<f32>,
         /// Optional polyphase bank swap installed atomically with this model.
@@ -618,7 +618,7 @@ pub struct PendingModel {
 pub struct SlimmableRebuild {
     /// Identity of the request whose slice this payload carries. The audio
     /// thread installs it only while it is still the newest published request,
-    /// so a result superseded by B can never overwrite B (F-13/T7.2).
+    /// so a result superseded by B can never overwrite B.
     pub request_id: u64,
     /// Monotonic generation of the active model at the time the rebuild was
     /// requested (echoed from the audio-thread request payload).

@@ -170,7 +170,7 @@ fn show_after_teardown_logs_warn() {
 }
 
 // ---------------------------------------------------------------------------
-// Pre-warm (F-UX-05 / T5.1) and open_window timing (T5.2)
+// Pre-warm and open_window timing
 // ---------------------------------------------------------------------------
 
 /// X11 floating configuration used by the pre-warm tests.
@@ -199,6 +199,7 @@ fn test_create_spawns_shared_gui_worker_for_prewarm() {
 /// level when a window is created (or warn on timeout/backend failure).
 #[test]
 fn test_open_window_emits_timing_or_unavailable_log() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     let (_entry, _host_info, mut plugin_instance) = make_test_plugin();
     let (captured, _sink) = test_util::register_test_sink();
     let mt = main_thread_mut(&mut plugin_instance);

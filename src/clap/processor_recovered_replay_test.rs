@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Recovered-command replay: lifecycle, budget and FIFO contract (F-12).
+//! Recovered-command replay: lifecycle, budget and FIFO contract.
 //!
 //! Commands drained from the ring by a failed `activate()` are staged in
 //! `ColdShared::recovered_commands` and replayed by the next successful

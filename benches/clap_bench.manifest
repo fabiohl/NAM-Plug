@@ -3,7 +3,7 @@
 #
 # Expected Criterion benchmark groups of benches/clap_bench.rs.
 # Operator diagnostic manifest for local Criterion comparisons. Not consumed by
-# nam_perf_gate; the official artifact gate is `nam_perf_guard certify`.
+# nam_perf_guard; the official artifact gate is `nam_perf_guard certify`.
 CLAP_Overhead/*
 CLAP_Events/*
 CLAP_PluginPaths/*

@@ -43,7 +43,7 @@ impl<'a> NamClapMainThread<'a> {
     ///
     /// Called in **every** outcome that retains the model for the audio thread
     /// (SPSC-ok, staged-restart, pending/`Full`, deferred): the UI may advance
-    /// because the model is retained, never ahead of it (F-RB-02). All
+    /// because the model is retained, never ahead of it. All
     /// `RefCell` borrows are released before the host calls below.
     fn finish_commit_ui(&self, path: &Path, metadata: NamModelMetadata, model_info: ModelInfo) {
         let basename = path
@@ -52,7 +52,7 @@ impl<'a> NamClapMainThread<'a> {
             .unwrap_or("")
             .to_string();
 
-        // Publish the process-global crash telemetry (F-DIAG-01) using
+        // Publish the process-global crash telemetry using
         // `try_write` so this main-thread path never blocks on a panic report.
         if let Ok(mut active_name) =
             neural_amp_modeler_rs::common::diagnostics::ACTIVE_MODEL_NAME.try_write()
@@ -369,7 +369,7 @@ impl<'a> NamClapMainThread<'a> {
                         let (_, payload) = *err;
                         // Fail-closed — retain the model for retry instead of
                         // dropping it. The model is retained, so the UI
-                        // commit advances together with it (F-RB-02);
+                        // commit advances together with it;
                         // `flush_pending_model` retries on the next cycle.
                         if let ClapParamPayload::LoadModel {
                             generation,

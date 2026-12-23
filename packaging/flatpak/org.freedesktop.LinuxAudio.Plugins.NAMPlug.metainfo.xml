@@ -32,7 +32,7 @@ Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights 
       <li>Integrated exclusive speaker cabinet slot supporting .wav impulse responses (UPOLS FFT convolution) or 1-in/1-out and 1-in/2-out .nam/.namb neural cabinet models with independent latency-aligned bypass and 5 selectable IR level policies.</li>
       <li>Native Minimum-Phase Polyphase Sinc Resampler (256 phases × 64 taps) seamlessly adapting 48 kHz models to 44.1, 96, and 192 kHz.</li>
       <li>Hardware-accelerated Slint 1.19 GUI with native X11 XEmbed embedding into host plugin panels, X11 floating windows, and experimental Wayland floating window support.</li>
-      <li>Live (zero added latency, adaptive compute) and HQ/Offline modes with 2×/4× polyphase anti-aliasing oversampling.</li>
+      <li>Live (zero added latency) and offline render modes (deterministic Standard activation, adaptive compute off) with 2×/4× polyphase anti-aliasing oversampling.</li>
       <li>Hard real-time audio thread determinism: zero heap allocations, zero mutex locks, and a 3-tier lock-free GC cascade.</li>
       <li>Dual IN/OUT quasi-peak and EWMA RMS VU metering, selectable Silence/Musical noise gate, input calibration/output normalization modes, sample-accurate automation, and dynamic Plugin Delay Compensation (PDC).</li>
     </ul>

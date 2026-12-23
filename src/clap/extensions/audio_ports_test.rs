@@ -270,7 +270,7 @@ fn test_audio_ports_activation_and_f64_rejection() {
 
 #[test]
 fn test_audio_ports_config_vs_two_mono_ports_protocol_comparison() {
-    // Protocol demonstration (D-12 / E-10):
+    // Protocol demonstration:
     // In CLAP, declaring two separate mono ports (Port 0 [1 ch] and Port 1 [1 ch]) causes DAWs
     // (such as Bitwig, Reaper) to classify Port 1 as an auxiliary/sidechain input or secondary bus,
     // rather than the Right channel of an authentic stereo pair.

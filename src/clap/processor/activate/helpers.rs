@@ -229,7 +229,7 @@ pub(super) type PreservedSriBanks = (Option<Box<SriModelBank>>, Option<Box<SriMo
 ///   engines carry the oversampling, because the degradation is not caused by
 ///   the model itself.
 ///
-/// The banks are built from the retained parsed model data (Tarefa 3.1), so
+/// The banks are built from the retained parsed model data, so
 /// the model file is never re-read from disk on a factor change. `preserved`
 /// carries the banks kept from the previous session: they are reused as-is
 /// when the factor did not change, so a reactivation never re-allocates the

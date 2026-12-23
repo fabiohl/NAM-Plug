@@ -100,7 +100,7 @@ pub(super) fn extract_channels<'a>(
                 buf_host_r[..n_samples].copy_from_slice(&i[..n_samples]);
             }
             ChannelPair::OutputOnly(o) => {
-                // T-P2.4.3: No R input: process_mono is active. Downstream DSP
+                // No R input: process_mono is active. Downstream DSP
                 // never reads buf_host_r; the stereo output mirror is applied
                 // lazily when writing host out_r. Speculative copy eliminated.
                 let _ = buf_host_r;
@@ -108,7 +108,7 @@ pub(super) fn extract_channels<'a>(
             }
         }
     } else {
-        // T-P2.4.3: No R port: process_mono is active. Downstream DSP never reads
+        // No R port: process_mono is active. Downstream DSP never reads
         // buf_host_r. Speculative copy eliminated.
         let _ = buf_host_r;
     }

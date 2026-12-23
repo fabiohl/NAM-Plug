@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Host tail notification tests across restart cycles (D-17 / E-09 / S03.3).
+//! Host tail notification tests across restart cycles.
 //!
 //! Verifies that when a CabSim IR is installed or cleared via restart (e.g. staged
 //! swap or transactional restore), the host receives exactly one `HostTail::changed()`

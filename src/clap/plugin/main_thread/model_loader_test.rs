@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Tests for the asynchronous per-instance model loader (F-UX-01).
+//! Tests for the asynchronous per-instance model loader.
 
 use crate::clap::host_harness::{
     extract_plugin_main_thread, extract_plugin_shared, make_harness_audio_processor,
@@ -54,7 +54,7 @@ fn basename(path: &Path) -> String {
     path.file_name().unwrap().to_str().unwrap().to_string()
 }
 
-/// T4.2: two rapid GUI loads A→B install only B. While A is in flight, accepting
+/// two rapid GUI loads A→B install only B. While A is in flight, accepting
 /// B invalidates A so its result is discarded, and B becomes the active model.
 #[test]
 fn test_rapid_gui_loads_last_wins_only_b_installed() {
@@ -104,7 +104,7 @@ fn test_rapid_gui_loads_last_wins_only_b_installed() {
     let _ = std::fs::remove_file(&b);
 }
 
-/// T4.2: the secondary `pending_async_loads` queue stays bounded while the
+/// the secondary `pending_async_loads` queue stays bounded while the
 /// worker is busy, and an evicted preset is reported to the host.
 #[test]
 fn test_secondary_queue_stays_bounded() {
@@ -159,7 +159,7 @@ fn test_secondary_queue_stays_bounded() {
     let _ = std::fs::remove_file(&stall);
 }
 
-/// T4.2: an error in A must not overwrite the success of a later B.
+/// an error in A must not overwrite the success of a later B.
 #[test]
 fn test_error_then_success_keeps_success() {
     use crate::clap::test_util::write_invalid_model_fixture;
@@ -199,7 +199,7 @@ fn test_error_then_success_keeps_success() {
     let _ = std::fs::remove_file(&good);
 }
 
-/// T4.4: dialog_open → loading → idle transitions for a successful load, and
+/// dialog_open → loading → idle transitions for a successful load, and
 /// dialog_open → loading → error for a failed load.
 #[test]
 fn test_loading_state_transitions() {
@@ -248,7 +248,7 @@ fn test_loading_state_transitions() {
     let _ = std::fs::remove_file(&bad);
 }
 
-/// T4.1: destroying an instance while the loader is mid-`prepare_model` must not
+/// destroying an instance while the loader is mid-`prepare_model` must not
 /// hang or corrupt memory (the worker holds an `Arc<GuiSharedState>` and is
 /// fence-gated; teardown uses a bounded join).
 #[test]
@@ -447,7 +447,7 @@ fn test_multi_instance_housekeeping_tick_stays_fast() {
     }
 }
 
-/// T-R5.2 / F-RA-06: Verifies that adaptive worker polling reduces idle wakeups by >= 10x
+/// Verifies that adaptive worker polling reduces idle wakeups by >= 10x
 /// (250 ms idle vs 10 ms active = 25x theoretical reduction), and that under active processing,
 /// flag->swap latency remains strictly < 60 ms.
 #[test]
@@ -553,7 +553,7 @@ fn test_adaptive_worker_polling_reduces_idle_wakeups_by_at_least_10x_and_preserv
     let _ = std::fs::remove_file(&good);
 }
 
-/// T-06.3 / F-PLUG-08: worker panic is contained by catch_unwind, published as a typed error,
+/// worker panic is contained by catch_unwind, published as a typed error,
 /// clears `model_worker_busy` and `ui_loading`, and allows subsequent loads to succeed.
 #[test]
 fn test_model_loader_worker_panic_contained_and_recovers() {
@@ -638,7 +638,7 @@ fn test_model_loader_worker_panic_contained_and_recovers() {
     let _ = std::fs::remove_file(&valid_model);
 }
 
-/// F7: hooks are keyed by the exact model path, so two live instances can be
+/// hooks are keyed by the exact model path, so two live instances can be
 /// stalled at their own hook point simultaneously. A panic injected into one
 /// instance must not leak into the other instance's valid load, and the target
 /// instance must recover on the next load.
@@ -839,7 +839,7 @@ fn test_mid_load_hook_same_path_is_instance_scoped() {
     let _ = std::fs::remove_file(&shared_path);
 }
 
-/// T-07.1 / F-PLUG-03: Audio epoch revalidation.
+/// Audio epoch revalidation.
 /// Interleaving:
 /// 1. Plugin activated at 48 kHz / 128 frames.
 /// 2. Asynchronous model load dispatched, worker starts preparing with captured epoch (48k / 128).
@@ -942,7 +942,7 @@ fn test_async_load_interleaved_with_audio_renegotiation_adapts_to_current_config
     let _ = std::fs::remove_file(&model_file);
 }
 
-// ── T4.1: deterministic A→B interleavings of the slimmable request protocol ──
+// ── deterministic A→B interleavings of the slimmable request protocol ──
 
 /// Installs a real dynamically slimmable WaveNet into the cold storage so the
 /// worker builds a `Ready` payload (target 4 fits the fixture's 7/4 arrays).

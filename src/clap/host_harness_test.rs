@@ -387,7 +387,7 @@ fn test_latency_changed_notification() {
 
     // The oversampler's group delay is measured at the *model* rate, so a
     // 44.1 kHz model on a 48 kHz host must declare it in host samples:
-    // `ceil(18 * 48000 / 44100) = 20` (F-SRI-02).
+    // `ceil(18 * 48000 / 44100) = 20`.
     let os_latency_44k = convert_os_latency_to_host(OS_LATENCY_4X, 48000, 44100);
     assert_eq!(
         os_latency_44k, 20,
@@ -642,7 +642,7 @@ fn test_event_log_atomicity_under_concurrent_recording() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S1 Watchdog Timer Surveillance Tests (F-NP-R1)
+// Watchdog Timer Surveillance Tests
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
@@ -885,7 +885,7 @@ fn test_watchdog_timer_register_error_graceful_degradation() {
     let _ = process_block_harness(&mut started, &mut il, &mut ir, &mut ol, &mut or, None);
 }
 
-/// T3.3 (F-UX-01) — verifies non-blocking `housekeeping()` dispatch of a
+/// verifies non-blocking `housekeeping()` dispatch of a
 /// synchronous-looking model load request to `nam-model-loader`.
 ///
 /// Enqueues a large model into `pending_model_requests`, triggers the

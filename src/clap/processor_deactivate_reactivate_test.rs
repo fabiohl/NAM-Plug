@@ -82,7 +82,7 @@ mod tests {
             .fold(0.0f64, f64::max)
     }
 
-    // ── T01: Audio parity — same sample rate and buffer size ──────
+    // ── Audio parity — same sample rate and buffer size ──────
 
     #[test]
     fn test_audio_parity_same_config() {
@@ -137,7 +137,7 @@ mod tests {
         );
     }
 
-    // ── T02: No model — bypass pass-through parity ────────────────
+    // ── No model — bypass pass-through parity ────────────────
 
     #[test]
     fn test_no_model_bypass_parity() {
@@ -174,7 +174,7 @@ mod tests {
         assert!(rms1_l > 0.1, "bypass signal should pass through gate");
     }
 
-    // ── T03: Sample rate change — no crash, valid audio ───────────
+    // ── Sample rate change — no crash, valid audio ───────────
 
     #[test]
     fn test_sample_rate_change_no_crash() {
@@ -209,7 +209,7 @@ mod tests {
         assert!(rms(&bufs2.out_r) > 0.001, "44k1 R signal too quiet");
     }
 
-    // ── T04: Buffer size change — no crash, valid audio ───────────
+    // ── Buffer size change — no crash, valid audio ───────────
 
     #[test]
     fn test_buffer_size_change_no_crash() {
@@ -244,7 +244,7 @@ mod tests {
         assert!(rms(&bufs2.out_r) > 0.001, "buf512 R signal too quiet");
     }
 
-    // ── T05: Multiple cycles — 3-cycle stability ──────────────────
+    // ── Multiple cycles — 3-cycle stability ──────────────────
 
     #[test]
     fn test_multiple_deactivate_reactivate_cycles() {
@@ -283,7 +283,7 @@ mod tests {
         }
     }
 
-    // ── T06: Model preserved — no reload from disk ────────────────
+    // ── Model preserved — no reload from disk ────────────────
 
     #[test]
     fn test_model_preserved_across_cycle() {

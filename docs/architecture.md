@@ -55,7 +55,7 @@ NAM-Plug enforces strict thread segregation to guarantee Real-Time (RT) safety d
 
 - **GUI Thread:**
 
-  - Dedicated `"nam-slint-gui"` event loop thread running `slint::run_event_loop()` with Slint 1.19 (FemtoVG / winit backend).
+  - Dedicated `"nam-slint-gui"` event loop thread running `slint::run_event_loop_until_quit()` with Slint 1.19 (FemtoVG / winit backend).
   - Fully isolated from the audio thread, synchronizing peak telemetry, DSP load, and parameter changes via `SlintViewModel` at 60 Hz (relaxed to 30 Hz while the signal is silent and the UI idle; suspended while the window is hidden).
 
 ### 1.2 Host vs. Plugin Real-Time Boundary & `rt-hardening` Delegation
@@ -127,7 +127,7 @@ Returned by `nam_descriptor()` (`src/clap/descriptor.rs`) during host scan witho
 | **URL**      | `https://github.com/fabiohl/NAM-Plug`                              |
 | **Features** | `["audio-effect", "distortion", "gate", "mono"]` (CLAP 1.2.2 spec) |
 
-Core DSP neural inference is mono by definition. Buffer extraction and VU metering adapt dynamically to mono or stereo host track configurations.
+Each neural model executes 1-in/1-out or 1-in/2-out inference; buffer extraction and VU metering adapt dynamically to mono or stereo host track configurations.
 
 ### 3.2 Parameter Surface Catalog
 
@@ -246,7 +246,7 @@ NAM-Plug negotiates channel configurations using standard CLAP `audio-ports-conf
 
 ## 5. Lock-Free Communication & RT Safety Architecture
 
-Shared cross-thread state is anchored in `NamClapShared` (`src/clap/plugin/shared/mod.rs` and `state_blocks.rs`). The audio thread hot path uses **zero mutexes, zero locks, and zero allocations**, relying on atomic primitives and lock-free SPSC channels (`rtrb`).
+Shared cross-thread state is anchored in `NamClapShared` (`src/clap/plugin/shared/mod.rs` and `state_blocks.rs` with its `state_blocks/{state,cold,telemetry,slimmable}.rs` submodules). The audio thread hot path uses **zero mutexes, zero locks, and zero allocations**, relying on atomic primitives and lock-free SPSC channels (`rtrb`).
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -258,7 +258,7 @@ Shared cross-thread state is anchored in `NamClapShared` (`src/clap/plugin/share
 │      prewarm epochs, active_channel_count, current_latency, cabsim_tail     │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  #[repr(align(128))] UiToRt      (UI Thread -> RT Reads)                    │
-│    - 13 Writable Parameter Atomics, gesture_flags, gui_param_generation     │
+│    - 18 Writable Parameter Atomics, gesture_flags, gui_param_generation     │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  #[repr(align(128))] ColdShared  (Main / UI / RT Setup)                     │
 │    - SPSC Command, GC & Box-GC Queues, RetiredBoxOverflow, pending_model,   │
@@ -270,15 +270,15 @@ Shared cross-thread state is anchored in `NamClapShared` (`src/clap/plugin/share
 
 To eliminate CPU cache bouncing (False Sharing) between the high-frequency audio thread and the UI/Main threads:
 
-- **`RtToUi`** — Dedicated 128-byte aligned cache line for telemetry communicated from RT to UI (`ui_in_peak_l`, `ui_in_peak_r`, `ui_in_rms_l`, `ui_in_rms_r`, `ui_in_clipped`, `ui_in_clip_indicator`, `ui_peak_l`, `ui_peak_r`, `ui_out_rms_l`, `ui_out_rms_r`, `ui_clipped`, `ui_clip_indicator`, `ui_gate_active`, `current_latency`, `cabsim_tail_samples`, `active_channel_count`, `dsp_load_permille`, `xrun_epoch`, `non_finite_epoch`, `prewarm_starvation_epoch`, `prewarm_pending`).
+- **`RtToUi`** — Dedicated 128-byte aligned cache line for telemetry communicated from RT to UI (`ui_in_peak_l`, `ui_in_peak_r`, `ui_in_rms_l`, `ui_in_rms_r`, `ui_in_clipped`, `ui_in_clip_indicator`, `ui_peak_l`, `ui_peak_r`, `ui_out_rms_l`, `ui_out_rms_r`, `ui_clipped`, `ui_clip_indicator`, `ui_gate_active`, `ui_gate_gr_db`, `current_latency`, `cabsim_tail_samples`, `active_channel_count`, `dsp_load_permille`, `dsp_overload_peak_permille`, `xrun_epoch`, `non_finite_epoch`, `prewarm_starvation_epoch`, `prewarm_pending`).
   - Peak levels are accumulated across audio blocks by RT via `AtomicU32::fetch_max` and read/cleared by UI via `swap(0.0f32.to_bits())` without TOCTOU races.
   - The sticky clip flags (`ui_in_clipped`, `ui_clipped`) are set by RT and cleared by UI upon acknowledgement.
-- **`UiToRt`** — Dedicated 128-byte aligned cache line for the 13 writable parameters written by UI (`input_gain_db`, `output_gain_db`, etc.) and the `gui_param_generation` counter.
+- **`UiToRt`** — Dedicated 128-byte aligned cache line for the 18 writable parameter atomics written by UI (`input_gain_db`, `output_gain_db`, etc.) and the `gui_param_generation` counter.
 - **`ColdShared`** — Dedicated 128-byte aligned structure for low-frequency channels (`param_tx`/`rx`, `gc_tx`/`rx`, `box_gc_tx`/`rx`, `box_overflow`) and lifecycle flags (`alive_fence`, pending payloads).
 
 ### 5.2 Generation-Counter Parameter Synchronization
 
-To prevent loading 13 atomic parameter fields on every audio block when parameters are stationary:
+To prevent loading 18 atomic parameter fields on every audio block when parameters are stationary:
 
 1. UI/Main updates parameter atomics and executes `fetch_add(1, Release)` on `gui_param_generation`.
 2. Audio thread performs a single `Acquire` load of `gui_param_generation`. If unchanged, per-parameter reads are skipped. If incremented, it reads parameter targets with `Relaxed` ordering and passes them to `ParamSmoother`.
@@ -362,7 +362,7 @@ State restoration (`clap_plugin_state`, `clap_plugin_state_context`, and preset 
 
 To prevent Use-After-Free (UAF) of the host handle when tearing down plugin instances:
 
-- **Strict Memory Safety over Bounded Teardown:** Under the CLAP specification, the DAW host owns the `clap_host` pointer and can deallocate it immediately once `destroy()` returns. If a background worker (`ModelLoader`, `GuiWorker`, `file_dialogs`) or logger thread is executing a host callback (`host_log.log()`, `request_callback()`, `request_flush()`, `gui_host.closed()`), returning before that callback finishes causes an immediate UAF crash.
+- **Strict Memory Safety over Bounded Teardown:** Under the CLAP specification, the DAW host owns the `clap_host` pointer and can deallocate it immediately once `destroy()` returns. If a background worker (`ModelLoader`, `SharedGuiWorker`, `file_dialogs`) or logger thread is executing a host callback (`host_log.log()`, `request_callback()`, `request_flush()`, `gui_host.closed()`), returning before that callback finishes causes an immediate UAF crash.
 - **Coordination Mechanisms:**
   - **`HostLogQuiescence`:** Coordinates logger sinks, ensuring `host_log.log()` dispatches quiesce cleanly before the host sink is cleared.
   - **`HostCallQuiescence`:** Unified barrier coordinating all external host calls from detachable threads (`request_callback`, `request_flush`, `closed`).
@@ -407,9 +407,9 @@ graph TD
     InferEngine --> OutStage["Output Stage (Dither Comp, Musical/Silence Gate, smoother_cal_out, AdaptiveCompute)"]
 
     OutStage --> CabCheck{"Cabinet Slot Loaded?"}
-    CabCheck -->|"Yes"| CabSlot["Exclusive Cab Slot (.wav UPOLS or 1x1 .nam/.namb) + PARAM_CAB_BYPASS"]
+    CabCheck -->|"Yes"| CabSlot["Exclusive Cab Slot (.wav UPOLS or 1x1/1x2 .nam/.namb) + PARAM_CAB_BYPASS"]
     CabCheck -->|"No"| OutGain
-    CabSlot --> OutGain["Output Gain + Hard Clipping (SIMD + ParamSmoother)"]
+    CabSlot --> OutGain["Output Gain + Output Limiter (SIMD + ParamSmoother)"]
 
     OutGain --> OutMeter["Output Metering Tap (ui_peak / ui_out_rms)"]
     OutMeter --> HostOutput[/"Host Output Buffer"/]
@@ -421,12 +421,12 @@ To ensure strict separation of concerns, the real-time audio processor lifecycle
 
 | Submodule               | Role & Responsibilities                                                                                                                                                                           |
 |:----------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`activate.rs`**       | Off-RT activation entry point: buffer pre-allocation (`AlignedVec`), SPSC channel extraction, staged restore/swap adaptation, DSP component assembly, and initial latency reporting. Off-RT model/CabSim helpers live in `activate/helpers.rs`. |
+| **`activate.rs`**       | Off-RT activation entry point: buffer pre-allocation (`AlignedVec`), SPSC channel extraction, staged restore/swap adaptation, DSP component assembly, and initial latency reporting (submodules `activate/{build,helpers,sri}.rs` hold construction, buffer/CabSim/rollback helpers, and SRI bank assembly). |
 | **`deactivated.rs`**    | `DeactivatedDspState` definition and `deactivate()` lifecycle implementation, preserving reusable heavy DSP assets off the audio thread.                                                          |
 | **`ftz.rs`**            | RAII `FtzDazGuard` asserting hardware FTZ/DAZ denormal flushing (`MXCSR` on `x86_64`, `FPCR.FZ` on `aarch64`) during block rendering and restoring host FP control state on drop with zero leakage. |
 | **`mod.rs`**            | CLAP `PluginAudioProcessor` trait implementation for `NamClapProcessor`: `start_processing()` thread setup, top-level callback (`process()`), reset logic, and panic containment.                 |
 | **`dsp/`**              | Audio signal chain (channel extraction, latency-compensated dry delay, noise gate FSM, neural inference, peak/EWMA RMS telemetry) and the `orchestrator/` event scheduler with sub-block slicing. The orchestrator keeps the block entry and shared port-slicing helper in `orchestrator.rs`, with wet/dry/event/telemetry methods in sibling submodules (`wet.rs`, `dry.rs`, `events.rs`, `telemetry.rs`). |
-| **`events.rs`**         | SPSC command ring drainage (`RtSwapHandler` binding), host event handling, GUI parameter sync, cabinet neural rebuild dirty/generation signaling, and latency monitoring.                         |
+| **`events/`**           | SPSC command ring drainage (`RtSwapHandler` binding), host event handling, GUI parameter sync, cabinet neural rebuild dirty/generation signaling, and latency monitoring (`mod.rs`, plus `command_handler.rs` and `slimmable_handler.rs`). |
 | **`gc.rs`**             | Allocation- and lock-free disposal of replaced resources (parking lot + overflow buffer), see §5.3.                                                                                               |
 | **`heap_audit.rs`**     | `CountingAllocator` registration under the `heap-audit` feature.                                                                                                                                  |
 | **`params.rs`**         | Atomic parameter snapshotting, `ParamSmoother` integration, and the split-borrow `ParamTarget` construction used by host events, GUI sync, and scheduled RT events. |
@@ -447,7 +447,7 @@ To ensure strict separation of concerns, the real-time audio processor lifecycle
    - Downsamples 48 kHz back to host sample rate.
 6. **Output Stage & Degradation Check:** Compensates dither, applies `Silence` gate fade ramps or `Musical` downward-expander gain, applies output calibration/normalization (`smoother_cal_out`), and checks block deadlines for `AdaptiveCompute` CPU fallback.
 7. **Cabinet Stage (Optional Single Exclusive Slot):** Executes either Uniform-Partitioned Overlap-Save (UPOLS) frequency-domain convolution (`WavIr` via `ConvEngine::process()`) for `.wav` IRs **or** a dedicated `1→1` or `1→2` neural cabinet model (`CabNamSlot` with dedicated `StreamingResampleBuffer`, off-RT dirty/generation rebuilds on sample-rate/oversampling changes, averaging `0.5 * (amp_L + amp_R)` when feeding stereo amp output into a `1→2` cabinet, strict unity gain isolated from amp calibration and `IrLevelPolicy`). Compatible WaveNet post-stack heads are supported by the engine; MIMO/`>2`-ch/inconsistent `Container` models fail closed. Independent `PARAM_CAB_BYPASS` (13) routes the cabinet stage through a latency-aligned `DryDelayLine`, 64-sample cosine crossfade, lazy `reset()` on re-engagement, and steady-state DSP skip while preserving constant host PDC.
-8. **Output Gain, Clipping & OUT Metering:** Applies output gain (SIMD + `ParamSmoother`), enforces hard clipping at `+0 dBFS` if configured, and updates OUT peak and EWMA RMS telemetry atomics.
+8. **Output Gain, Output Limiter & OUT Metering:** Applies output gain (SIMD + `ParamSmoother`), applies the configured zero-latency output limiter (`Off`/`Clamp`/`SoftClip`, `Off` pass-through), and updates OUT peak and EWMA RMS telemetry atomics.
 
 ### 6.2 Branchless FMA Bypass Crossfader (`process_crossfade_sub_block`)
 
@@ -470,11 +470,11 @@ NAM models may supply embedded metadata (`input_level_dbu`, `output_level_dbu`, 
 
 - `input_mult_adj`: when `calibrate_input` is enabled and `input_level_dbu` exists, `10^((input_calibration_level_dbu - input_level_dbu) / 20)` applied post-gate / pre-nonlinearity; otherwise `1.0` (the noise gate continues evaluating raw pre-calibration input).
 - `output_mult_adj`: `Raw` -> `1.0`; `Normalized` -> `10^((-18.0 - loudness) / 20)` if `loudness` exists else `1.0`; `Calibrated` -> `10^((output_level_dbu - input_calibration_level_dbu) / 20)` if `output_level_dbu` exists else `1.0`.
-- **State Migration (`StateEnvelope` v2):** Sessions persist `CalibrationState` (`calibrate_input`, `input_calibration_level_dbu`, `output_mode`), optional `gate_mode` (`Silence` / `Musical`), and optional `cab_bypass` (`bool`) alongside cabinet slot `.wav`/`.nam`/`.namb` identity (`ir_path` + `ir_hash`). Restoring `v0`/`v1` envelopes lacking `"calibration"` preserves upstream legacy playback semantics (`calibrate_input = true`, `12.0` dBu, `Normalized`), while missing `gate_mode` / `cab_bypass` default cleanly to `Silence` / `false`. In `Musical` mode, `MusicalNoiseGate` (re-exported from `NeuralAmpModeler-rs` via `src/clap/extensions/gate_mode.rs`) triggers post-user-trim / pre-calibration and applies gain post-model / pre-cabinet while keeping neural inference continuous without hard cutouts.
+- **State Migration (`StateEnvelope` v2+):** Sessions persist `CalibrationState` (`calibrate_input`, `input_calibration_level_dbu`, `output_mode`), optional `gate_mode` (`Silence` / `Musical`), and optional `cab_bypass` (`bool`) alongside cabinet slot `.wav`/`.nam`/`.namb` identity (`ir_path` + `ir_hash`). Restoring `v0`/`v1` envelopes lacking `"calibration"` preserves upstream legacy playback semantics (`calibrate_input = true`, `12.0` dBu, `Normalized`), while missing `gate_mode` / `cab_bypass` default cleanly to `Silence` / `false`. In `Musical` mode, `MusicalNoiseGate` (re-exported from `NeuralAmpModeler-rs` via `src/clap/extensions/gate_mode.rs`) triggers post-user-trim / pre-calibration and applies gain post-model / pre-cabinet while keeping neural inference continuous without hard cutouts.
 
 ### 6.3.1 Signal Conditioning Chain (v3)
 
-The wet chain is `input trim → input calibration → gate → model → cabinet/IR → DC blocker → output calibration → output trim → output limiter`:
+The wet chain is `input trim → gate detection (pre-calibration) → input calibration → model → cabinet/IR → DC blocker → output calibration → output trim → output limiter` (`Musical` mode's expander applies its gain post-model / pre-cabinet):
 
 - **DC blocker:** a 5 Hz `f64` TDF-II engine `DcBlocker` sits after `process_cabinet_stage`, including the cabinet-bypass and NAM-cabinet paths, so offset never reaches the output limiter or host.
 - **Output limiter:** engine `OutputLimiter` is applied after the output gain in the steady, crossfade and tail-drain paths. The plugin exposes only the zero-latency policies (`Off`, `Clamp`, `SoftClip`); `TruePeak` is stored in v3 state for forward compatibility but maps to `SoftClip` to avoid unreported PDC.
@@ -493,7 +493,7 @@ The wet chain is `input trim → input calibration → gate → model → cabine
 The GUI exposes `0.1 dBu` steps and quick presets; the generic parameter panel
 uses the same `Input Cal Level` parameter.
 
-`StateEnvelope` v3 persists `dc_blocker`, `gate_active` and `output_limit`; `v0`–`v2` restore with `dc_blocker = false`, `gate_active = true` (legacy threshold-driven gate), `output_limit = Off`, `PeakNormalized` and `Silence` as applicable.
+`StateEnvelope` v3 persists `dc_blocker`, `gate_active` and `output_limit`; `v0`–`v2` restore with `dc_blocker = false`, `gate_active = true` (legacy threshold-driven gate), `output_limit = Off`, `PeakNormalized` and `Silence` as applicable. `StateEnvelope` v4 adds `gate_profile` (default `false`); `v0`–`v3` payloads without it restore with the profile off.
 
 ### 6.4 Host Event Scheduling, In-Block Slicing & Anomaly Containment
 
@@ -606,7 +606,7 @@ The graphical interface is built using Slint (v1.19) under `src/clap/gui/`.
 │  Rendering Pipeline: Slint v1.19 ──► FemtoVG / OpenGL backend via winit     │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  Windowing: X11 embedded (native XEmbed) + X11/Wayland floating fallback    │
-│             Persistent per-instance GUI worker + bounded teardown reaper    │
+│             Process-shared GUI worker thread + bounded teardown reaper     │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  Async File Picker: rfd (Background Worker File Dialog, Non-Blocking)       │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -615,7 +615,7 @@ The graphical interface is built using Slint (v1.19) under `src/clap/gui/`.
 ### 7.1 Module Organization
 
 - `src/clap/gui/mod.rs` — GUI entry point, default window dimensions (`600x312`), and `GuiHostBridge`.
-- `src/clap/gui/worker.rs` — Persistent per-instance GUI worker thread (`GuiWorker`) owning the Slint platform and event loop.
+- `src/clap/gui/worker.rs` — Process-shared GUI worker thread (`SharedGuiWorker`; submodules `worker/{thread,jobs,lifecycle}.rs`) owning the Slint platform and event loop.
 - `src/clap/gui/x11_embed.rs` — X11 XEmbed embed-at-creation engine and backend selection hooks.
 - `src/clap/gui/lifecycle.rs` — `GuiLifecycle` finite state machine for window visibility.
 - `src/clap/gui/slint/main.slint` — Declarative 5-Zone UI layout (`MainWindow`).
@@ -756,20 +756,20 @@ Enforces zero heap allocation on the audio thread:
 
 ### 9.5 Headless GUI Testing (Xvfb)
 
-Floating window lifecycles and clipboard integration are validated under a virtual X11 display (`Xvfb :99`) with Mesa software rendering (`llvmpipe`).
+Floating window lifecycles and clipboard integration are validated under a virtual X11 display allocated by `xvfb-run -a` with Mesa software rendering (`llvmpipe`).
 
 ### 9.6 E2E CLAP vs. NAMCore Parity & CabSim IR Test
 
 - **NAMCore Parity (`tests/clap/clap_parity_multi_sr.rs`):** Loads `.so`, loads models via CLAP state, and compares processed output against the reference C++ NAMCore oracle (`ESR < 1e-8`, `SNR > 80 dB`).
 - **CabSim IR Test (`tests/clap/clap_cabsim_ir.rs`):** Dynamically loads release `.so` to verify that impulse responses transform audio output accurately.
 
-### 9.7 Performance Certification Gate (`src/bin/nam_perf_guard.rs`)
+### 9.7 Performance Certification Gate (`src/bin/nam_perf_guard.rs` + `nam_perf_guard/` modules)
 
-`nam_perf_guard certify --clap <artifact>` measures statistical latency distributions (p50, p95, p99, ns/sample) of the shipped `.clap` across core topologies (WaveNet A1, WaveNet A2 Slimmable, LSTM) and block sizes (64 and 128 samples), validating real-time deadline margins (p99 < 85% of the block budget) and regressions against a paired reference series. See [`docs/testing.md` §4.3](./testing.md#43-performance-certification-gate).
+`nam_perf_guard certify --clap <artifact>` measures statistical latency distributions (p50, p95, p99, ns/sample) of the shipped `.clap` across all 20 canonical scenarios in `scenarios.rs` (P1-P20: passthrough, WaveNet A1/A2 Slimmable, LSTM, stereo 32/64-sample blocks, 44.1/96 kHz hosts, 2×/4× oversampling, WAV/NAM cabinets at 64/128 samples, cabinet-bypass/automation/bypass/model-swap transitions, and linear 1→2 stereo amp/cab routes), validating real-time deadline margins (p99 < 85% of the block budget) and regressions against a paired reference series. See [`docs/testing.md` §4.3](./testing.md#43-performance-certification-gate).
 
 #### 9.7.1 A/B Optimization Ceremony & Promotion Fallback Policy
 
-`NAM-Plug` requires empirical proof via `utils/ab-opt-ceremony.sh` (`plug_ab_opt compare`) before promoting PGO or LLVM-BOLT in `utils/build-release.sh`. When hardware LBR is unavailable (e.g., AMD Zen `bolt_lbr_unsupported`) or when PGO/BOLT does not beat the unoptimized release baseline by $\ge 1.0\%$ across all three canonical topologies (`wavenet_a1`, `wavenet_a2`, `lstm` — e.g., hand-tuned AVX2/FMA kernels already saturating execution ports with `verdict: "UNOPTIMIZED"`, `verdict_reason: "pgo_margin_not_met"`), `build-release.sh` automatically promotes the deterministic plain release artifact (`bolt_status: "not_proven"`, `bolt_proof: "fallback_plain"`, `pgo_status: "skipped_unproven"`), recording `"unproven_claims": ["pgo_win", "bolt_win"]` in `build-receipt.json` and `release-receipt.json`. See [`docs/testing.md` §5.4.2](./testing.md#542-ab-optimization-ceremony--llvm-bolt-promotion-policy).
+`NAM-Plug` requires empirical proof via `utils/ab-opt-ceremony.sh` (`plug_ab_opt compare`) before promoting PGO or LLVM-BOLT in `utils/build-release.sh`. Hardware LBR is used when available; when it is unavailable or capture fails, the ceremony falls back to `llvm-bolt -instrument` with `merge-fdata` (recording `bolt_mode: "instrumented"`), and records gap `bolt_lbr_unsupported` only when `merge-fdata` is also absent (or `bolt_skipped` when `llvm-bolt` itself is missing). When PGO/BOLT does not beat the unoptimized release baseline by $\ge 1.0\%$ across all three canonical topologies (`wavenet_a1`, `wavenet_a2`, `lstm` — e.g., hand-tuned AVX2/FMA kernels already saturating execution ports with `verdict: "UNOPTIMIZED"`, `verdict_reason: "pgo_margin_not_met"`), `build-release.sh` automatically promotes the deterministic plain release artifact (`bolt_status: "not_proven"`, `bolt_proof: "fallback_plain"`, `pgo_status: "skipped_unproven"`), recording `"unproven_claims": ["pgo_win", "bolt_win"]` in `build-receipt.json` and `release-receipt.json`. See [`docs/testing.md` §5.4.2](./testing.md#542-ab-optimization-ceremony--llvm-bolt-promotion-policy).
 
 ---
 
@@ -856,7 +856,7 @@ Flatpak bundle creation is integrated into Phase 6 (`packaging`) of `utils/build
 2. **Install:** Reuses the single optimized host binary `nam_plug.clap` into `files/clap/`, `LICENSE.txt` and `NOTICE` into `files/share/licenses/org.freedesktop.LinuxAudio.Plugins.NAMPlug/`, and AppStream XML into `files/share/metainfo/`.
 3. **Finish:** Runs `flatpak build-finish --extension-priority=100`.
 4. **Export OSTree:** Executes `flatpak build-export --update-appstream`.
-5. **Create Bundles:** Generates the canonical bundle `target/dist/nam-plug-<VERSION>-linux-x86_64.flatpak` (branch 26.08) and the compatibility bundle `target/dist/nam-plug-<VERSION>-linux-x86_64-25.08.flatpak` (recorded in receipts as `flatpak_compat_path` / `flatpak_compat_sha256`).
+5. **Create Bundles:** Generates the canonical bundle `target/dist/nam-plug-<VERSION>-<ARCH_TAG>.flatpak` (branch 26.08; `ARCH_TAG` is `linux-x86_64` or `linux-aarch64`) and the compatibility bundle `target/dist/nam-plug-<VERSION>-<ARCH_TAG>-25.08.flatpak` (recorded in receipts as `flatpak_compat_path` / `flatpak_compat_sha256`).
 6. **Deploy:** Automatically installs both branches when `--certify --install` succeeds.
 
 ### 10.5 AppStream Catalog Dynamics & Bundle Semantics

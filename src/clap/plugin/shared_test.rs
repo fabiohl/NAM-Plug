@@ -253,7 +253,7 @@ mod layout_tests {
 }
 
 // ---------------------------------------------------------------------------
-// T6.3 — GUI events fail-closed (no silent `try_push` discard)
+// GUI events fail-closed (no silent `try_push` discard)
 // ---------------------------------------------------------------------------
 
 use clack_host::prelude::EventBuffer;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Oversize block handling test suite (F-RA-04).
+//! Oversize block handling test suite.
 //!
 //! Validates that host audio blocks exceeding `max_frames_count` (e.g., 2×, 3×+1)
 //! are sliced and processed without mute/silence, without panic, without
@@ -351,7 +351,7 @@ mod tests {
         );
     }
 
-    /// Scenario 7: Event offset recalculation across slice boundaries (T-R4.2).
+    /// Scenario 7: Event offset recalculation across slice boundaries.
     /// Events scheduled in slice 0, slice 1, and beyond must be processed accurately.
     #[test]
     fn test_oversize_block_events_across_slices() {

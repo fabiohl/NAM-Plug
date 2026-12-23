@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Unit and equivalence tests for `audio_loop` gain ramp kernel (F-NP-R3).
+//! Unit and equivalence tests for `audio_loop` gain ramp kernel.
 
 use super::*;
 use neural_amp_modeler_rs::dsp::smoother::ParamSmoother;
@@ -232,7 +232,7 @@ fn test_apply_iir_gain_ramp_bit_identity_equivalence() {
     }
 }
 
-// ── T7.1 (S7 / F-UX-03): piecewise fused ramp ≡ legacy per-event split ──────
+// ── piecewise fused ramp ≡ legacy per-event split ──────
 
 use proptest::prelude::*;
 
@@ -378,7 +378,7 @@ proptest! {
     }
 }
 
-// ── S6 / F10: copy_output_from_sub_block fused candidate equivalence ─────────
+// ── copy_output_from_sub_block fused candidate equivalence ─────────
 
 fn assert_copy_variant_equivalent(
     n_out: usize,

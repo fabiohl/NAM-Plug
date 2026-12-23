@@ -34,7 +34,7 @@
 //! // real C++ oracle + LUT-based gain (wavenet_a1_standard @ 48 kHz):
 //! //   ESR ≈ 1.07e-9, SNR ≈ 89.7 dB (after loudness calibration compensation).
 //! // Conservative gate: ESR < 1e-8, SNR > 80 dB.
-//! // Re-measured 2026-09-03 with the reference pipeline at all three rates:
+//! // Re-measured 2026-09-03 with the reference pipeline at all three rates (wavenet_a1_standard):
 //! //   48.0 kHz → ESR ≈ 7.98e-12, SNR ≈ 111.0 dB (native, latency 0)
 //! //   44.1 kHz → ESR ≈ 9.01e-12, SNR ≈ 110.5 dB (latency 11)
 //! //   96.0 kHz → ESR ≈ 8.13e-12, SNR ≈ 110.9 dB (latency 19)
@@ -63,7 +63,7 @@
 //! matrix above, so the CabSim check isolates the convolution path of the final
 //! binary without duplicating an oracle render.
 //!
-//! **Calibration note (S05):** Every parity test here restores a legacy `v0`
+//! **Calibration note:** Every parity test here restores a legacy `v0`
 //! raw `ProcessingParams` state via `state_ext.load`, which applies legacy
 //! compensated calibration defaults (`CalibrateInput = true`,
 //! `InputCalibrationLevel = 12.0 dBu`, `OutputMode = Normalized`) matching

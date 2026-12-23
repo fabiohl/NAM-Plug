@@ -232,7 +232,7 @@ fn extract_clap_param_default(params_src: &str, param_const: &str) -> f64 {
     let needle = format!("id: {param_const},");
     let start = params_src
         .find(&needle)
-        .unwrap_or_else(|| panic!("param {param_const} not found in params/main.rs"));
+        .unwrap_or_else(|| panic!("param {param_const} not found in params/descriptors.rs"));
     let block = &params_src[start..];
     let def_key = "default_value:";
     let def_pos = block
@@ -254,8 +254,8 @@ fn test_slint_knob_defaults_match_clap_param_specs() {
     let slint_src = std::fs::read_to_string(manifest_dir.join("src/clap/gui/slint/main.slint"))
         .expect("read main.slint");
     let params_src =
-        std::fs::read_to_string(manifest_dir.join("src/clap/extensions/params/main.rs"))
-            .expect("read params/main.rs");
+        std::fs::read_to_string(manifest_dir.join("src/clap/extensions/params/descriptors.rs"))
+            .expect("read params/descriptors.rs");
 
     for (label, param_const) in [
         ("INPUT", "PARAM_INPUT_GAIN"),

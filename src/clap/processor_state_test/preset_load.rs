@@ -163,7 +163,7 @@ fn test_interleaved_gui_and_preset_loads() {
             path: m_gui,
             origin: ModelRequestOrigin::Gui,
         });
-    // F-UX-06: `ui_loading` is not raised at enqueue time — housekeeping
+    // `ui_loading` is not raised at enqueue time — housekeeping
     // raises it around the actual `load_model`.
 
     // 2. Enqueue Preset load via extension

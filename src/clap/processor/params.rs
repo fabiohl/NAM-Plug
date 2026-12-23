@@ -99,10 +99,10 @@ impl<'a> NamClapProcessor<'a> {
 
     /// Sets the input gain in decibels.
     ///
-    /// Sanitizes the value against `PARAM_INPUT_GAIN` range ([-20.0, +20.0] dB),
+    /// Sanitizes the value against `PARAM_INPUT_GAIN` range ([-24.0, +24.0] dB),
     /// stores the updated value in processor params, publishes the raw float bits
     /// to `ui_to_rt.param_input_gain` using `Ordering::Relaxed` for UI telemetry,
-    /// and recalculates the linear input smoother target via `gain_lut` including
+    /// and recalculates the linear input smoother target via `db_to_linear_fast` including
     /// any active host parameter modulation.
     pub(crate) fn set_input_gain(&mut self, db: f32) {
         let _ = self.param_target().apply(PARAM_INPUT_GAIN, db, false, true);
@@ -110,10 +110,10 @@ impl<'a> NamClapProcessor<'a> {
 
     /// Sets the output gain in decibels.
     ///
-    /// Sanitizes the value against `PARAM_OUTPUT_GAIN` range ([-40.0, +40.0] dB),
+    /// Sanitizes the value against `PARAM_OUTPUT_GAIN` range ([-48.0, +24.0] dB),
     /// stores the updated value in processor params, publishes the raw float bits
     /// to `ui_to_rt.param_output_gain` using `Ordering::Relaxed` for UI telemetry,
-    /// and recalculates the linear output smoother target via `gain_lut` including
+    /// and recalculates the linear output smoother target via `db_to_linear_fast` including
     /// any active host parameter modulation.
     pub(crate) fn set_output_gain(&mut self, db: f32) {
         let _ = self
@@ -123,7 +123,7 @@ impl<'a> NamClapProcessor<'a> {
 
     /// Sets the noise gate threshold in decibels.
     ///
-    /// Sanitizes the value against `PARAM_GATE_THRESH` range ([-100.0, 0.0] dB),
+    /// Sanitizes the value against `PARAM_GATE_THRESH` range ([-90.0, 0.0] dB),
     /// stores the updated value, publishes to `ui_to_rt.param_gate_thresh` via
     /// `Ordering::Relaxed`, and marks `gate_dirty = true` to trigger lazy
     /// recalculation of gate envelope coefficients and linear threshold.

@@ -10,7 +10,7 @@
 //! which is the same class of silent failure as F-RB-01. [`lock_cold`] instead
 //! recovers the guard via `PoisonError::into_inner` — the canonical pattern
 //! already used elsewhere in the crate — logs the recovery once, and clears the
-//! poison so the warning cannot fire again on every later acquisition (F-RB-03).
+//! poison so the warning cannot fire again on every later acquisition.
 
 use std::sync::{Mutex, MutexGuard};
 

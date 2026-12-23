@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-//! Product integration tests verifying dual-mono CabSim IR channel independence (SP-05 / F-PLUG-01).
+//! Product integration tests verifying dual-mono CabSim IR channel independence.
 //!
 //! Asserts that:
 //! 1. In stereo dual-mono mode, independent asymmetric inputs on L and R produce
