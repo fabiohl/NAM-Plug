@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # tests-long.sh — suíte longa de auditoria, certificação e provas de artefato. Classe B.
 # Uso: utils/tests-long.sh [--strict] [--only <fase>[,<fase>]] [--artifact] [-h|--help]
-# Orçamento: 595         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap; +11: GAP fail-closed e --nocapture na fase gui
+# Orçamento: 605         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap; +11: GAP fail-closed e --nocapture na fase gui; +10: GAP externo e status SKIP_CAPABILITY por fase com gap
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -o pipefail
 
@@ -175,7 +175,11 @@ close_phase() {
         tests=$(awk '/^test result:/ { for (i=1; i<=NF; i++) if ($i == "passed;") s += $(i-1) } END { printf "%d\n", s + 0 }' "$plog")
     fi
     if [ "$rc" -eq 0 ] && { [ "$req_tests" = "0" ] || ran_tests "$plog"; }; then
-        emit "PHASE: $pname PASS log=$plog"
+        if [ -n "$pgaps" ]; then
+            st=SKIP_CAPABILITY; emit "PHASE: $pname GAP log=$plog gaps=$pgaps"
+        else
+            emit "PHASE: $pname PASS log=$plog"
+        fi
     else
         FAILS+=("$pid")
         emit "PHASE: $pname FAIL rc=$rc log=$plog"; tail -n 40 "$plog" >&2
@@ -314,6 +318,14 @@ if should_run "artifact"; then
                 timeout --kill-after=30 "$art_to" cargo test --locked --features testing --test reference_parity_harness_test \
                 self_reference_control_matches_identical_instance -- --ignored --exact --nocapture
             then art_cases=$((art_cases + 1)); else art_rc=1; fi
+            if [ -n "${NAM_REFERENCE_RENDER_DIR:-}" ]; then
+                if run_named "artifact" "reference_parity_harness_test::external_reference_parity" \
+                    timeout --kill-after=30 "$art_to" cargo test --locked --features testing --test reference_parity_harness_test \
+                    external_reference_parity -- --ignored --exact --nocapture
+                then art_cases=$((art_cases + 1)); else art_rc=1; fi
+            else
+                gap "artifact:external_reference_renders_absent"; art_gaps="${art_gaps:+$art_gaps,}artifact:external_reference_renders_absent"
+            fi
         fi
 
         # clap-validator if installed

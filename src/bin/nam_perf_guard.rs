@@ -193,6 +193,7 @@ fn main() -> ExitCode {
 
     let mut results = Vec::new();
     let mut all_deadlines_passed = true;
+    let mut swap_inconclusive = false;
     let mut environment_stable = true;
 
     // Real-time hardening and CPU affinity are applied before the first
@@ -226,8 +227,12 @@ fn main() -> ExitCode {
                     || metrics.status_rejected > 0
                     || !metrics.probe_passed
                     || !metrics.cab_probe_passed
+                    || metrics.swap_status == "FAIL"
                 {
                     all_deadlines_passed = false;
+                }
+                if metrics.swap_status == "INCONCLUSIVE" {
+                    swap_inconclusive = true;
                 }
 
                 println!(
@@ -270,6 +275,26 @@ fn main() -> ExitCode {
                     },
                     metrics.cab_probe_max_abs_diff,
                 );
+                if metrics.swap_requests > 0 {
+                    println!(
+                        "    swaps: status={} requested={} applied={} timeouts={} restart_pending={} retries={} probes={}/{} | host: callback_requests={} restart_requests={} | transition: blocks={} max={:.1}µs deadline_violations={} | steady: blocks={} p99={:.1}µs",
+                        metrics.swap_status,
+                        metrics.swap_requests,
+                        metrics.swap_applied,
+                        metrics.swap_timeouts,
+                        metrics.swap_restart_pending,
+                        metrics.swap_retries,
+                        metrics.swap_probes_passed,
+                        metrics.swap_probes_passed + metrics.swap_probe_failures,
+                        metrics.host_callback_requests,
+                        metrics.host_restart_requests,
+                        metrics.transition_blocks,
+                        metrics.transition_max_ns / 1000.0,
+                        metrics.transition_deadline_violations,
+                        metrics.steady_blocks,
+                        metrics.steady_p99_ns / 1000.0,
+                    );
+                }
                 results.push(metrics);
             }
             Err(err) => {
@@ -316,6 +341,7 @@ fn main() -> ExitCode {
         || environment_degraded
         || reference_missing
         || reference_inconclusive
+        || swap_inconclusive
     {
         "INCONCLUSIVE"
     } else {
@@ -327,6 +353,9 @@ fn main() -> ExitCode {
     println!(
         "Deadline Gate Threshold:    p99 < {:.0}% of block budget (RT overload threshold)",
         DEADLINE_GATE_FRACTION * 100.0
+    );
+    println!(
+        "Swap Lifecycle Gate:        applied = published model identity matches request; timeout, probe failure or transition overrun = FAIL; retry or restart wait = INCONCLUSIVE"
     );
     println!("Host Measurement Stable:    {environment_stable}");
     println!(
@@ -389,7 +418,7 @@ fn main() -> ExitCode {
     println!("========================================================================");
 
     let report = PerfCertificationReport {
-        schema_version: "1.4".to_string(),
+        schema_version: "1.5".to_string(),
         timestamp_utc: now_iso8601(),
         run_id: env::var("NAM_RUN_ID").ok().filter(|v| !v.is_empty()),
         clap_artifact_path: clap_target.to_string_lossy().to_string(),

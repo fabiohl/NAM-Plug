@@ -116,7 +116,7 @@ Requirements, enforced by the reader in `nam_plug::testing::reference_parity`:
 - Not silent: a render with zero energy is rejected.
 - Rendered with the pairing rules of section 2 and the reference binary recorded in section 1.
 
-The harness reads `NAM_REFERENCE_RENDER_DIR` from the environment. The variable is required for the external comparison. A missing directory or a missing file is reported as GAP, and the external test does not pass while any GAP remains.
+The harness reads `NAM_REFERENCE_RENDER_DIR` from the environment. The variable is required for the external comparison. A missing directory or a missing file is reported as GAP, and the external test does not pass while any GAP remains. `utils/tests-long.sh --artifact` runs `external_reference_parity` only when `NAM_REFERENCE_RENDER_DIR` is set; otherwise the artifact phase records the typed GAP `artifact:external_reference_renders_absent`, so the phase is never reported as a complete external comparison.
 
 ### 5.1 How Reference Renders Are Produced
 

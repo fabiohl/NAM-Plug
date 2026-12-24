@@ -9,7 +9,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . utils/_lib.sh
 
-case "${1:-}" in "") ;; -h|--help) help_exit "Uso: utils/tests-quick.sh" ;; *) usage_fail "tests-quick.sh aceita apenas -h/--help" ;; esac
+case "$#:${1:-}" in
+  0:) ;;
+  1:-h|1:--help) help_exit "Uso: utils/tests-quick.sh" ;;
+  *) usage_fail "tests-quick.sh aceita apenas -h/--help" ;;
+esac
 lib_init
 PHASE_NAME=init; CUR_LOG="$LOG_DIR/quick-init.log"
 trap 'trap_fail $?' ERR

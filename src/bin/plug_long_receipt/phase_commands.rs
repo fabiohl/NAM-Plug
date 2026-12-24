@@ -73,6 +73,25 @@ pub(crate) fn cmd_append(args: &[String]) {
             .map(count_tests_executed_from_log)
             .unwrap_or(0),
     };
+    let cargo_tests = match flags.get("cargo-tests") {
+        Some(v) => match v.parse::<u64>() {
+            Ok(n) => Some(n),
+            Err(_) => die_usage("append", "--cargo-tests must be a non-negative integer"),
+        },
+        None => log_path.as_deref().and_then(|path| {
+            let text = std::fs::read_to_string(path).ok()?;
+            text.lines()
+                .any(|line| line.trim_start().starts_with("test result:"))
+                .then(|| count_tests_executed_from_log(path))
+        }),
+    };
+    let matrix_cells = match flags.get("matrix-cells") {
+        Some(v) => match v.parse::<u64>() {
+            Ok(n) => Some(n),
+            Err(_) => die_usage("append", "--matrix-cells must be a non-negative integer"),
+        },
+        None => None,
+    };
 
     let mut gaps: Vec<String> = Vec::new();
     if let Some(list) = flags.get("gaps") {
@@ -131,6 +150,8 @@ pub(crate) fn cmd_append(args: &[String]) {
         status,
         duration_ms,
         tests_executed,
+        cargo_tests,
+        matrix_cells,
         gaps,
         timestamp: now_iso8601(),
         ..Default::default()

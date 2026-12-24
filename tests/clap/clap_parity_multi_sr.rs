@@ -18,29 +18,23 @@
 //! 1. `stress` is generated at `model_sr` (48 kHz).
 //! 2. The host-rate input fed to the CLAP plugin is the reference resample of
 //!    `stress` (`model_sr → host_sr`).
-//! 3. The oracle model input is the reference resample of that host input back
-//!    to `model_sr` — the exact round-trip signal the plugin's input resampler
-//!    presents to the model. The input-stage group delay is therefore embedded
-//!    in the oracle input and cancels out of the comparison.
+//! 3. The oracle model input is the independent `f64` polyphase resample of
+//!    that host input back to `model_sr`. The independent oracle is
+//!    center-aligned (zero group delay) and is never the production resampler.
 //! 4. The C++ oracle renders that model-rate signal; the expected host-rate
-//!    curve is the reference resample of the oracle output (`model_sr → host_sr`).
-//! 5. Group-delay compensation: the plugin stream zero-primes exactly
-//!    `latency_samples()` host samples (its declared resampler latency), while
-//!    the one-shot reference filter carries the same output-stage group delay,
-//!    so both curves carry the same content timeline at equal host indices.
-//!    ESR/SNR are computed on the steady-state window after that latency.
+//!    curve is the independent `f64` resample of the oracle output (`model_sr →
+//!    host_sr`).
+//! 5. Alignment: the production plugin stream is delayed by its declared
+//!    resampler latency (`latency_samples()`, host samples); the independent
+//!    oracle reference is not delayed, only edge-ringing by its finite kernel.
+//!    ESR/SNR are computed on the steady-state window after skipping the
+//!    oracle edge guard on the reference and `latency + oracle edge guard` on
+//!    the plugin output (no best-shift search).
 //!
-//! // Measured: (2026-07-30) — cross-implementation floor against
-//! // real C++ oracle + LUT-based gain (wavenet_a1_standard @ 48 kHz):
-//! //   ESR ≈ 1.07e-9, SNR ≈ 89.7 dB (after loudness calibration compensation).
-//! // Conservative gate: ESR < 1e-8, SNR > 80 dB.
-//! // Re-measured 2026-09-03 with the reference pipeline at all three rates (wavenet_a1_standard):
-//! //   48.0 kHz → ESR ≈ 7.98e-12, SNR ≈ 111.0 dB (native, latency 0)
-//! //   44.1 kHz → ESR ≈ 9.01e-12, SNR ≈ 110.5 dB (latency 11)
-//! //   96.0 kHz → ESR ≈ 8.13e-12, SNR ≈ 110.9 dB (latency 19)
-//! // The resampled rates sit on the same native floor: re-rendering the oracle
-//! // over the round-trip model input cancels the sinc interpolation error, so
-//! // the gate (ESR < 1e-8, SNR > 80 dB) is uniform across the rate matrix.
+//! // Measured: (2026-07-30) — historical cross-implementation floor using the
+//! // former production-resampler reference; re-qualification with the
+//! // independent f64 oracle is an operator Q1 measurement (GAP until run).
+//! // The gate (ESR < 1e-8, SNR > 80 dB) is unchanged.
 //!
 //! # Artifact-level oversampling and CabSim coverage (E-D)
 //!
@@ -80,6 +74,9 @@ use clack_host::prelude::*;
 use neural_amp_modeler_rs::common::params::ProcessingParams;
 use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
+use neural_amp_modeler_rs::testing::f64_resampler::{
+    F64PolyphaseResampler, edge_guard_samples as oracle_edge_guard_samples,
+};
 
 /// Host `max_frames_count` used by every parity instance. It is also the
 /// CabSim adapter's partition size; the CabSim parity test uses it as the host
@@ -553,29 +550,17 @@ fn get_model_sample_rate(model_path: &Path) -> u32 {
 // Reference resampling oracle helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Offline full-signal resample with the engine's high-fidelity reference
-/// resampler (`NamResampler`, minimum-phase polyphase sinc FIR).
-///
-/// Converts a mono signal from `from_sr` to `to_sr` in one shot. A fresh
-/// resampler is built per call so the filter always starts from the same zero
-/// state the plugin's adapters have at activation. `from_sr == to_sr` maps to
-/// the engine bypass (plain copy, zero added latency). The output buffer is
-/// sized with a 512-sample headroom and truncated to the written count,
-/// mirroring the engine's own C++-parity fixtures.
+/// Converts a mono signal with the independent `f64` linear-phase polyphase
+/// oracle (center-aligned, zero group delay). Equal rates map to a plain copy.
+/// The production resampler is used only for `resampler_latency_samples`, never
+/// as the parity reference.
 fn reference_resample(signal: &[f32], from_sr: u32, to_sr: u32) -> Vec<f32> {
     if from_sr == to_sr {
         return signal.to_vec();
     }
-    let mut rs = NamResampler::new(to_sr, from_sr)
-        .unwrap_or_else(|e| panic!("reference_resample {from_sr} Hz → {to_sr} Hz failed: {e}"));
-    let est = (signal.len() as f64 * to_sr as f64 / from_sr as f64).ceil() as usize + 512;
-    let mut out_l = vec![0.0f32; est];
-    let mut out_r = vec![0.0f32; est];
-    let n = rs
-        .process_output_mono(signal, &mut out_l, &mut out_r)
-        .samples_written;
-    out_l.truncate(n);
-    out_l
+    F64PolyphaseResampler::new(from_sr, to_sr)
+        .unwrap_or_else(|e| panic!("independent f64 oracle {from_sr} Hz → {to_sr} Hz failed: {e}"))
+        .resample_f32(signal)
 }
 
 /// Runs the C++ NAMCore oracle over `model_rate_input` (already scaled by the
@@ -796,20 +781,27 @@ fn run_multi_rate_parity(
             IRREGULAR_BLOCK_SIZES,
         );
 
-        // Group-delay compensation: the streaming adapter zero-primes exactly
-        // `latency_samples()` host samples, and the one-shot reference filter
-        // (identical output-stage design) has its warm-up inside those same
-        // samples. Compare the steady-state window only, with a small edge
-        // guard on both ends for the resampler's fractional-phase rounding.
+        // Alignment: the plugin streaming path is delayed by its declared
+        // resampler latency and zero-primes that many host samples; the
+        // independent oracle reference is center-aligned (zero delay) and only
+        // needs its finite-kernel edge guard skipped.
         let latency = resampler_latency_samples(host_u32, model_sr);
         const EDGE_GUARD: usize = 16;
-        let skip = latency + EDGE_GUARD;
+        let oracle_guard = if resampled {
+            oracle_edge_guard_samples(model_sr, host_u32)
+        } else {
+            0
+        };
+        let guard = EDGE_GUARD + oracle_guard;
+        let reference_skip = guard;
+        let clap_skip = latency + guard;
         let common = reference
             .len()
-            .min(clap_output.len())
-            .saturating_sub(skip + EDGE_GUARD);
+            .saturating_sub(reference_skip + guard)
+            .min(clap_output.len().saturating_sub(clap_skip + guard));
         eprintln!(
-            "  Resampler latency: {latency} host samples (skip {skip}, compare window {common})"
+            "  Resampler latency: {latency} host samples; oracle edge guard {oracle_guard}; \
+             reference skip {reference_skip}, plugin skip {clap_skip}, compare window {common}"
         );
         assert!(
             common > 64,
@@ -823,8 +815,8 @@ fn run_multi_rate_parity(
             clap_output.len()
         );
 
-        let ref_win = &reference[skip..skip + common];
-        let clap_win = &clap_output[skip..skip + common];
+        let ref_win = &reference[reference_skip..reference_skip + common];
+        let clap_win = &clap_output[clap_skip..clap_skip + common];
         let esr = compute_esr(ref_win, clap_win);
         let snr = compute_snr_db(ref_win, clap_win);
         let esr_db = if esr > 0.0 {

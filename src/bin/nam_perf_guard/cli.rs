@@ -38,7 +38,7 @@ pub(crate) fn usage() -> ! {
 /// but deliberately ignores deadline/CV statistics: a hosted CI runner has no
 /// deterministic jitter profile. It fails closed (`exit 1`) on any artifact load
 /// error, `process_errors`, `status_rejected`, non-finite output, model/cabinet
-/// probe failure, or collapsed stereo chain.
+/// probe failure, collapsed stereo chain, or a model swap not confirmed as applied.
 pub(crate) fn run_smoke(args: &[String]) -> ExitCode {
     let mut clap_path: Option<PathBuf> = None;
 
@@ -88,9 +88,11 @@ pub(crate) fn run_smoke(args: &[String]) -> ExitCode {
                 let passed = metrics.process_errors == 0
                     && metrics.status_rejected == 0
                     && metrics.probe_passed
-                    && metrics.cab_probe_passed;
+                    && metrics.cab_probe_passed
+                    && metrics.swap_applied == metrics.swap_requests
+                    && metrics.swap_probe_failures == 0;
                 println!(
-                    "{} [{}] probe={} (max_diff={:.3e}, lr_diff={:.3e}) cab_probe={} (cab_diff={:.3e}) process_errors={} status_rejected={}",
+                    "{} [{}] probe={} (max_diff={:.3e}, lr_diff={:.3e}) cab_probe={} (cab_diff={:.3e}) process_errors={} status_rejected={} swaps_applied={}/{}",
                     if passed { "✓" } else { "✗" },
                     metrics.name,
                     if metrics.probe_passed { "PASS" } else { "FAIL" },
@@ -104,6 +106,8 @@ pub(crate) fn run_smoke(args: &[String]) -> ExitCode {
                     metrics.cab_probe_max_abs_diff,
                     metrics.process_errors,
                     metrics.status_rejected,
+                    metrics.swap_applied,
+                    metrics.swap_requests,
                 );
                 if !passed {
                     failed += 1;

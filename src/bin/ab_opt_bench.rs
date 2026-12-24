@@ -489,6 +489,10 @@ fn process_ab_block(
     );
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The measured CLAP window needs the model, rate, quantum, warmup and measured block counts, the CLAP artifact, the chain selection and the PMU set"
+)]
 fn run_measured_clap(
     model_path: &Path,
     sample_rate: f64,
@@ -496,6 +500,7 @@ fn run_measured_clap(
     warmup_blocks: u64,
     measured_blocks: u64,
     clap_so_path: Option<&Path>,
+    chains: ChainCount,
     mut pmcs: Option<&mut PmcSet>,
 ) -> Result<(Vec<u64>, u64), String> {
     let (_entry, _host, mut plugin_instance) = match clap_so_path {
@@ -536,9 +541,13 @@ fn run_measured_clap(
         .take(ring_blocks * n)
         .map(|s| s * 0.125)
         .collect();
-    // A distinct right channel keeps the engine's mono detector from collapsing
-    // dual-mono inference into a single chain during the A/B ceremony.
-    let stress_ring_r: Vec<f32> = stress_ring.iter().map(|s| -0.7 * s).collect();
+    // Two chains: a distinct right channel keeps the engine's mono detector from
+    // collapsing dual-mono inference. One chain: identical channels select the
+    // single-chain path, confirmed on the output below.
+    let stress_ring_r: Vec<f32> = match chains {
+        ChainCount::Two => stress_ring.iter().map(|s| -0.7 * s).collect(),
+        ChainCount::One => stress_ring.clone(),
+    };
 
     let mut in_l = vec![0.0f32; n];
     let mut in_r = vec![0.0f32; n];
@@ -565,8 +574,8 @@ fn run_measured_clap(
         );
     }
 
-    // Dual-mono preflight (outside the measured window): prove the two
-    // inference chains stay independent and finite before timing starts.
+    // Chain preflight (outside the measured window): prove the selected branch
+    // before timing starts, finite on both channels in either case.
     in_l.copy_from_slice(&stress_ring[..n]);
     in_r.copy_from_slice(&stress_ring_r[..n]);
     process_ab_block(
@@ -590,12 +599,24 @@ fn run_measured_clap(
         }
         max_lr_diff = max_lr_diff.max((left - right).abs());
     }
-    if max_lr_diff <= AB_OPT_STEREO_MIN_DIFF {
-        return Err(format!(
-            "ab_opt_mono_collapse: max_lr_diff={max_lr_diff:.6e} threshold={AB_OPT_STEREO_MIN_DIFF:.6e}"
-        ));
+    match chains {
+        ChainCount::Two => {
+            if max_lr_diff <= AB_OPT_STEREO_MIN_DIFF {
+                return Err(format!(
+                    "ab_opt_mono_collapse: max_lr_diff={max_lr_diff:.6e} threshold={AB_OPT_STEREO_MIN_DIFF:.6e}"
+                ));
+            }
+            eprintln!("  two-chain preflight: max_lr_diff={max_lr_diff:.3e}");
+        }
+        ChainCount::One => {
+            if max_lr_diff != 0.0 {
+                return Err(format!(
+                    "ab_opt_one_chain_not_selected: max_lr_diff={max_lr_diff:.6e}"
+                ));
+            }
+            eprintln!("  one-chain preflight: L and R bitwise equal over {n} samples");
+        }
     }
-    eprintln!("  dual-mono preflight: max_lr_diff={max_lr_diff:.3e}");
 
     if let Some(p) = pmcs.as_deref_mut() {
         p.enable();
@@ -608,6 +629,8 @@ fn run_measured_clap(
         let start = (idx as usize % ring_blocks) * n;
         in_l.copy_from_slice(&stress_ring[start..start + n]);
         in_r.copy_from_slice(&stress_ring_r[start..start + n]);
+        out_l.fill(f32::NAN);
+        out_r.fill(f32::NAN);
 
         let t0 = rdtsc_serialized();
         process_ab_block(
@@ -622,6 +645,26 @@ fn run_measured_clap(
         );
         let t1 = rdtsc_serialized();
 
+        // Every sample of both channels must be overwritten by this block: the
+        // NaN sentinel makes an unwritten or non-finite output fail closed.
+        if let Some(bad) = out_l
+            .iter()
+            .position(|s| !s.is_finite())
+            .or_else(|| out_r.iter().position(|s| !s.is_finite()))
+        {
+            return Err(format!(
+                "ab_opt_unwritten_or_non_finite_output: block={idx} sample={bad} left={} right={}",
+                out_l[bad], out_r[bad]
+            ));
+        }
+        if chains == ChainCount::One
+            && out_l
+                .iter()
+                .zip(out_r.iter())
+                .any(|(l, r)| l.to_bits() != r.to_bits())
+        {
+            return Err(format!("ab_opt_one_chain_not_selected: block={idx}"));
+        }
         black_box(out_l[0]);
         cycles.push(t1.saturating_sub(t0));
         total_frames += n as u64;
@@ -681,8 +724,29 @@ enum TopoFilter {
     Lstm,
 }
 
+/// Number of inference chains the measured window must select.
+///
+/// `Two` feeds `R = -0.7 * L`, so the engine's mono detector keeps two chains.
+/// `One` feeds `R = L`, so the detector selects the single-chain path and both
+/// outputs are bitwise equal. Each choice is confirmed on the output, not assumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChainCount {
+    One,
+    Two,
+}
+
+impl ChainCount {
+    fn label(self) -> &'static str {
+        match self {
+            Self::One => "one",
+            Self::Two => "two",
+        }
+    }
+}
+
 struct Cfg {
     variant: String,
+    chains: ChainCount,
     runs: usize,
     blocks: u64,
     warmup: u64,
@@ -695,11 +759,12 @@ struct Cfg {
 }
 
 const USAGE: &str = "Uso: ab_opt_bench --variant <name> [--runs N] [--blocks N] [--warmup N] \
-    [--quantum N] [--rate N] [--topology all|a1|a2|lstm] [--cpu N] [--clap <so>] [--receipt <path>]";
+    [--quantum N] [--rate N] [--topology all|a1|a2|lstm] [--chains one|two] [--cpu N] [--clap <so>] [--receipt <path>]";
 
 fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Cfg, String> {
     let mut cfg = Cfg {
         variant: String::new(),
+        chains: ChainCount::Two,
         runs: DEFAULT_RUNS,
         blocks: DEFAULT_BLOCKS,
         warmup: DEFAULT_WARMUP,
@@ -755,6 +820,15 @@ fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Cfg, Strin
                     Some("lstm") => TopoFilter::Lstm,
                     other => {
                         return Err(format!("--topology must be all|a1|a2|lstm, got {other:?}"));
+                    }
+                };
+            }
+            "--chains" => {
+                cfg.chains = match args.next().as_deref() {
+                    Some("one") => ChainCount::One,
+                    Some("two") => ChainCount::Two,
+                    other => {
+                        return Err(format!("--chains must be one|two, got {other:?}"));
                     }
                 };
             }
@@ -851,8 +925,13 @@ fn main() -> ExitCode {
     txt.push_str(&format!(
         "NAM-Plug A/B optimization bench\n\
          ===============================\n\
-         variant={} runs={} blocks={} quantum={} rate={}\n",
-        cfg.variant, cfg.runs, cfg.blocks, cfg.quantum, cfg.rate
+         variant={} chains={} runs={} blocks={} quantum={} rate={}\n",
+        cfg.variant,
+        cfg.chains.label(),
+        cfg.runs,
+        cfg.blocks,
+        cfg.quantum,
+        cfg.rate
     ));
 
     for (path, topo) in &scope {
@@ -865,6 +944,7 @@ fn main() -> ExitCode {
                 cfg.warmup,
                 cfg.blocks,
                 cfg.clap_path.as_deref(),
+                cfg.chains,
                 Some(&mut pmcs),
             ) {
                 Ok(res) => res,
@@ -880,6 +960,7 @@ fn main() -> ExitCode {
             let mut run_obj = vec![
                 kv("event", JsonValue::Str("run".into())),
                 kv("variant", JsonValue::Str(cfg.variant.clone())),
+                kv("chains", JsonValue::Str(cfg.chains.label().into())),
                 kv("topology", JsonValue::Str(topo.label().into())),
                 kv("run", JsonValue::Int(run as u64 + 1)),
                 kv("blocks", JsonValue::Int(cfg.blocks)),

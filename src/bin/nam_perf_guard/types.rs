@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Frequency of the deterministic AC excitation used by the non-timed probe.
 pub(crate) const PROBE_SIGNAL_FREQ_HZ: f64 = 440.0;
@@ -69,11 +71,54 @@ pub(crate) const PARAM_CAB_BYPASS: u32 = 13;
 /// artifact that passes here also passes the raw deadline check.
 pub(crate) const DEADLINE_GATE_FRACTION: f64 = 0.85;
 
-pub(crate) struct PerfHostShared;
+/// Requests the plugin issued to the harness host.
+///
+/// Written from `SharedHandler` callbacks and drained by the harness main thread
+/// between audio blocks, so a `request_callback` is serviced by an explicit
+/// `on_main_thread` call and a `request_restart` is counted, never silently ignored.
+#[derive(Default)]
+pub(crate) struct HostRequests {
+    callback_pending: AtomicBool,
+    callback_requests: AtomicUsize,
+    restart_requests: AtomicUsize,
+}
+
+impl HostRequests {
+    /// Clears and returns the pending main-thread callback request.
+    pub(crate) fn take_callback(&self) -> bool {
+        self.callback_pending.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn callback_requests(&self) -> usize {
+        self.callback_requests.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn restart_requests(&self) -> usize {
+        self.restart_requests.load(Ordering::Acquire)
+    }
+}
+
+pub(crate) struct PerfHostShared {
+    pub(crate) requests: Arc<HostRequests>,
+}
+
 impl clack_host::prelude::SharedHandler<'_> for PerfHostShared {
-    fn request_restart(&self) {}
+    fn request_restart(&self) {
+        self.requests
+            .restart_requests
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
     fn request_process(&self) {}
-    fn request_callback(&self) {}
+
+    fn request_callback(&self) {
+        self.requests
+            .callback_requests
+            .fetch_add(1, Ordering::AcqRel);
+        self.requests
+            .callback_pending
+            .store(true, Ordering::Release);
+    }
 }
 
 pub(crate) struct PerfHost;
@@ -271,4 +316,47 @@ pub struct ScenarioPerfMetrics {
     pub cab_probe_passed: bool,
     #[serde(default)]
     pub cab_probe_max_abs_diff: f64,
+    /// Model-swap lifecycle (all zero for scenarios without swaps). A swap is
+    /// `requested` when `PluginState::load` returns success; it is `applied` only
+    /// when the published model identity read back through `PluginState::save`
+    /// matches the requested payload.
+    #[serde(default)]
+    pub swap_requests: usize,
+    #[serde(default)]
+    pub swap_applied: usize,
+    /// Requested swaps never confirmed before the next request or the end of the run.
+    #[serde(default)]
+    pub swap_timeouts: usize,
+    /// Requested swaps left unapplied while the host had a `request_restart` outstanding.
+    #[serde(default)]
+    pub swap_restart_pending: usize,
+    /// Main-thread drains that found a requested swap still unapplied.
+    #[serde(default)]
+    pub swap_retries: usize,
+    /// Untimed audio probes that validated an applied model.
+    #[serde(default)]
+    pub swap_probes_passed: usize,
+    #[serde(default)]
+    pub swap_probe_failures: usize,
+    /// Typed lifecycle verdict: `PASS`, `INCONCLUSIVE`, `FAIL`, or `N/A` without swaps.
+    #[serde(default)]
+    pub swap_status: String,
+    #[serde(default)]
+    pub host_callback_requests: usize,
+    #[serde(default)]
+    pub host_restart_requests: usize,
+    /// Blocks outside the swap transition window (p99 below is computed over these).
+    #[serde(default)]
+    pub steady_blocks: usize,
+    #[serde(default)]
+    pub steady_p99_ns: f64,
+    /// Blocks inside a swap transition window: a swap pending confirmation, plus the
+    /// cabinet settle window after confirmation.
+    #[serde(default)]
+    pub transition_blocks: usize,
+    #[serde(default)]
+    pub transition_max_ns: f64,
+    /// Transition blocks whose time exceeded the full block deadline budget.
+    #[serde(default)]
+    pub transition_deadline_violations: usize,
 }

@@ -189,6 +189,27 @@ Before signing off on manual QA, verify that the automated release gates and mat
 
 ---
 
+### 3.6 Stability & Audio Integrity Procedures
+
+Each procedure records its preconditions, signal or reference, unit, window and result (`PASS`, `FAIL` or `GAP`). A value that cannot be measured or recorded is `GAP`, never `PASS`. The only numeric limits are those stated in this guide; where a procedure has no stated limit, the tester records the limit before the run, and the result remains `GAP` until one is recorded.
+
+- [ ] **3.6.1 Non-Finite Input Containment & Reconvergence:** Preconditions: valid model and cabinet active; a steady sine at a recorded level, and a host or offline render able to inject one non-finite sample (NaN or ±Inf). Reference: a second instance with identical state fed the same sine without the injection. Unit: count of non-finite output samples; level difference in dBFS. Window: from the injection to the end of the render, fixed before the run.
+  *Expected:* No non-finite sample leaves the plugin; the alert pill from 2D.3 appears; after the injected block the output difference to the reference returns to the level recorded for the clean post-injection window. `FAIL` on any non-finite output sample or on a difference that does not return to that level.
+- [ ] **3.6.2 Invalid File Identity Preservation:** Preconditions: valid model A loaded; record its path and SHA-256 from the saved project state (2C.3). Reference: a fixed clip rendered before the failed load. Action: select a corrupted `.nam` file, then render the same clip again. Unit: byte identity (`cmp`) and identity fields.
+  *Expected:* Active model path and hash remain those of model A, `cmp` reports the two renders identical, and the card shows `"Load failed"` (2A.2). `FAIL` on any mismatch.
+- [ ] **3.6.3 Memory Stability After Warmup, Asset Reloads & GC:** Preconditions: record `VmRSS` (`/proc/<pid>/status`), open file descriptors (`/proc/<pid>/fd`) and thread count (`/proc/<pid>/task`) at fixed intervals. Warmup: run 3.1.2 once, then start the measured window; the warmup duration is recorded. Unit: kB and counts. Window: after warmup, at least the duration used in 3.2.3 for the endurance variant.
+  *Expected:* RSS growth and FD/thread counts satisfy the limits stated in 3.1.2 and 3.2.3. This guide defines no direct GC counter; GC completion is evidenced only by stable RSS and FD/thread counts. Any stronger claim is `GAP`.
+- [ ] **3.6.4 Bypass PCM Null Reference:** Preconditions: bypass engaged; a WAV source rendered dry as reference X and through the bypassed plugin as Y. Unit: peak of (Y − X) in dBFS over the full file, after alignment confirmed with an impulse. Window: full file.
+  *Expected:* Peak difference below −120 dBFS, as in 3.3.1 and RC.4. Processed-path PCM comparison is not part of this manual procedure and is covered by the automated oracle in `testing.md`. `GAP` if the alignment cannot be confirmed.
+- [ ] **3.6.5 Reported Latency (PDC) vs Measured Offset:** Preconditions: model rate, host rate and cabinet state recorded; oversampling set as in 2A.4. Signal: a single-sample impulse at a recorded position. Unit: samples at the host rate. Window: first impulse response.
+  *Expected:* The measured impulse offset equals the reported `LAT` in samples, and that value equals the sum of contributions listed in 2A.4. Any difference is `FAIL` unless it is a documented contribution omitted from the reported value. Anti-subnormal dither is internal and is recorded as `GAP` for output comparison unless a user-facing dither setting exists.
+- [ ] **3.6.6 Tail Decay Recording:** Preconditions: model and cabinet active; gate mode (`Sil` or `Mus`) recorded. Signal: a 1 s burst followed by silence. Unit: output level in dBFS per 100 ms step, stored as a curve. Window: from the end of the burst until the curve stabilises.
+  *Expected:* The curve is attached to the QA report. Pass or fail requires a decay limit recorded by the operator before the run; without it the result is `GAP`. Residual-noise and denormal checks from 3.2.2 are run separately.
+- [ ] **3.6.7 EWMA Meter vs XRUN Correlation:** Preconditions: `pw-top` open; overload induced with 4× oversampling at a high host rate (2D.2). Unit: seconds, from the `pw-top` XRUN timestamps and from the overload LED latch times. Window: the whole overload session.
+  *Expected:* Each XRUN has an overload LED latch within the 2-second hold of 2D.2; an XRUN without a latch is `FAIL`; latches without an XRUN are recorded, not failed. The EWMA RMS cores are recorded alongside and must keep updating at the 2D.1 cadence during the overload; a frozen meter is `FAIL`.
+
+---
+
 ## Release Acceptance Criteria (RC)
 
 - [ ] **RC.1** Zero crashes, panics, or memory leaks across all test tiers.

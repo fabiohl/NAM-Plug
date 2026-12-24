@@ -561,13 +561,112 @@ fn build_manifest() -> Vec<ManifestScenario> {
     ]
 }
 
+/// Output of one CLAP pass: the scenario result and, per block size, the captured
+/// `(left, right)` samples in processing order.
+type CapturedPass = (ScenarioExecutionResult, Vec<(Vec<f32>, Vec<f32>)>);
+
 /// Executes a single CLAP scenario through the plugin stack.
+///
+/// Scenarios with parameter automation are also run on a separate reference
+/// instance with the automation events withheld; the automated output must then
+/// differ from the reference on both channels for every block size, so a
+/// scenario whose events never reach the processor fails closed.
 fn run_clap_scenario(
     scenario: &ManifestScenario,
     model_path: &str,
     ir_info: Option<(&Path, &str)>,
     samples: &[f32],
 ) -> Result<ScenarioExecutionResult, Box<dyn std::error::Error>> {
+    let (result, automated) = run_clap_pass(
+        scenario,
+        model_path,
+        ir_info,
+        samples,
+        scenario.parameter_automation,
+    )?;
+    verify_pass_integrity(&scenario.id, "automated", &automated, samples.len())?;
+    if scenario.parameter_automation {
+        let (_, reference) = run_clap_pass(scenario, model_path, ir_info, samples, false)?;
+        verify_pass_integrity(&scenario.id, "reference", &reference, samples.len())?;
+        verify_automation_effect(&scenario.id, &automated, &reference)?;
+    }
+    Ok(result)
+}
+
+/// Verifies that every block size captured the full input length on both channels
+/// and that every sample is finite, so unwritten NaN sentinels never pass.
+fn verify_pass_integrity(
+    scenario_id: &str,
+    label: &str,
+    passes: &[(Vec<f32>, Vec<f32>)],
+    expected_len: usize,
+) -> Result<(), String> {
+    for (idx, (left, right)) in passes.iter().enumerate() {
+        if left.len() != expected_len || right.len() != expected_len {
+            return Err(format!(
+                "output_integrity_length: scenario={scenario_id} pass={label} block_size_idx={idx} expected={expected_len} left={} right={}",
+                left.len(),
+                right.len()
+            ));
+        }
+        if left.iter().chain(right.iter()).any(|s| !s.is_finite()) {
+            return Err(format!(
+                "output_integrity_non_finite: scenario={scenario_id} pass={label} block_size_idx={idx}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Verifies, without any tolerance, that the automation events changed the output.
+///
+/// Each channel must differ bitwise from the reference somewhere for every block
+/// size. Finiteness and length of both passes are checked by
+/// [`verify_pass_integrity`] beforehand. Ramp shape against a reference is not
+/// checked here.
+fn verify_automation_effect(
+    scenario_id: &str,
+    automated: &[(Vec<f32>, Vec<f32>)],
+    reference: &[(Vec<f32>, Vec<f32>)],
+) -> Result<(), String> {
+    if automated.len() != reference.len() {
+        return Err(format!(
+            "automation_check_shape: scenario={scenario_id} automated_passes={} reference_passes={}",
+            automated.len(),
+            reference.len()
+        ));
+    }
+    for (idx, ((auto_l, auto_r), (ref_l, ref_r))) in automated.iter().zip(reference).enumerate() {
+        if auto_l.len() != ref_l.len() || auto_r.len() != ref_r.len() {
+            return Err(format!(
+                "automation_check_length: scenario={scenario_id} pass={idx}"
+            ));
+        }
+        let left_changed = auto_l
+            .iter()
+            .zip(ref_l)
+            .any(|(a, r)| a.to_bits() != r.to_bits());
+        let right_changed = auto_r
+            .iter()
+            .zip(ref_r)
+            .any(|(a, r)| a.to_bits() != r.to_bits());
+        if !left_changed || !right_changed {
+            return Err(format!(
+                "automation_not_applied: scenario={scenario_id} pass={idx} left_changed={left_changed} right_changed={right_changed}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Runs one CLAP pass over `samples`, optionally with the automation events.
+fn run_clap_pass(
+    scenario: &ManifestScenario,
+    model_path: &str,
+    ir_info: Option<(&Path, &str)>,
+    samples: &[f32],
+    automation: bool,
+) -> Result<CapturedPass, Box<dyn std::error::Error>> {
     let so_path = std::env::var("NAM_CLAP_SO_PATH").ok();
     let (_entry, _host_info, mut plugin_instance) = match so_path {
         Some(ref path) => test_util::make_test_plugin_dynamic(Path::new(path)),
@@ -612,6 +711,7 @@ fn run_clap_scenario(
 
     let mut callbacks_count: u64 = 0;
     let mut samples_count: u64 = 0;
+    let mut captured: Vec<(Vec<f32>, Vec<f32>)> = Vec::with_capacity(scenario.block_sizes.len());
 
     for &block_size in &scenario.block_sizes {
         let audio_config = PluginAudioConfiguration {
@@ -619,6 +719,8 @@ fn run_clap_scenario(
             min_frames_count: block_size as u32,
             max_frames_count: block_size as u32,
         };
+        let mut captured_l = Vec::with_capacity(samples.len());
+        let mut captured_r = Vec::with_capacity(samples.len());
 
         let stopped_processor = plugin_instance.activate(|_, _| (), audio_config)?;
         let mut started_processor = stopped_processor.start_processing()?;
@@ -637,14 +739,14 @@ fn run_clap_scenario(
 
             let mut in_l = samples[offset..offset + chunk_len].to_vec();
             let mut in_r = samples[offset..offset + chunk_len].to_vec();
-            let mut out_l = vec![0.0f32; chunk_len];
-            let mut out_r = vec![0.0f32; chunk_len];
+            let mut out_l = vec![f32::NAN; chunk_len];
+            let mut out_r = vec![f32::NAN; chunk_len];
 
             let mut input_channels = [in_l.as_mut_slice(), in_r.as_mut_slice()];
             let input_audio = input_ports.with_input_buffers([AudioPortBuffer {
                 latency: 0,
                 channels: AudioPortBufferType::f32_input_only(
-                    input_channels.iter_mut().map(InputChannel::constant),
+                    input_channels.iter_mut().map(InputChannel::variable),
                 ),
             }]);
 
@@ -662,9 +764,8 @@ fn run_clap_scenario(
             // *sole* event source on its blocks: mixing it with the sparse
             // automation below would make the stream non-monotonic and disable
             // fusion (the very path this scenario exists to profile).
-            let dense_burst =
-                scenario.parameter_automation && chunk_len <= 512 && block_idx % 8 == 4;
-            if scenario.parameter_automation && block_idx.is_multiple_of(4) && !dense_burst {
+            let dense_burst = automation && chunk_len <= 512 && block_idx % 8 == 4;
+            if automation && block_idx.is_multiple_of(4) && !dense_burst {
                 let mod_gain = ((block_idx % 20) as f64 - 10.0) * 0.5;
                 input_events_buffer.push(&ParamValueEvent::new(
                     0,
@@ -729,22 +830,28 @@ fn run_clap_scenario(
                 None,
             )?;
 
+            captured_l.extend_from_slice(&out_l);
+            captured_r.extend_from_slice(&out_r);
             callbacks_count += 1;
             samples_count += chunk_len as u64;
             offset += chunk_len;
             block_idx += 1;
         }
 
+        captured.push((captured_l, captured_r));
         let stopped_processor = started_processor.stop_processing();
         plugin_instance.deactivate(stopped_processor);
     }
 
-    Ok(ScenarioExecutionResult {
-        scenario_id: scenario.id.clone(),
-        status: "PASSED".to_string(),
-        callbacks_executed: callbacks_count,
-        samples_executed: samples_count,
-    })
+    Ok((
+        ScenarioExecutionResult {
+            scenario_id: scenario.id.clone(),
+            status: "PASSED".to_string(),
+            callbacks_executed: callbacks_count,
+            samples_executed: samples_count,
+        },
+        captured,
+    ))
 }
 
 /// Executes a direct standalone DSP engine scenario.
