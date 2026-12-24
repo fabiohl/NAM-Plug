@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
 use super::*;
+use crate::clap::extensions::params::{INPUT_GAIN_MAX_DB, OUTPUT_GAIN_MAX_DB, OUTPUT_GAIN_MIN_DB};
 use std::path::PathBuf;
 
 #[test]
@@ -387,4 +388,61 @@ fn gate_profile_round_trips_and_defaults_false_for_v3_payloads() {
     let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
     let (_, _, _, _, _, _, restored_v3) = load_state_with_full_metadata(&legacy_bytes).unwrap();
     assert!(!restored_v3.gate_profile);
+}
+
+fn envelope_json(version: u32, params: ProcessingParams) -> Vec<u8> {
+    let envelope = StateEnvelope {
+        version,
+        params,
+        ir_level_policy: Default::default(),
+        calibration: None,
+        gate_mode: None,
+        cab_bypass: false,
+        cab_kind: None,
+        dc_blocker: false,
+        gate_active: false,
+        output_limit: Default::default(),
+        gate_profile: false,
+    };
+    serde_json::to_vec(&envelope).unwrap()
+}
+
+#[test]
+fn test_v4_restore_clamps_out_of_range_gain_and_gate_threshold() {
+    let mut params = ProcessingParams::default();
+    params.input_gain_db = 100.0;
+    params.output_gain_db = 100.0;
+    params.gate_threshold_db = 30.0;
+    let json = envelope_json(CURRENT_STATE_VERSION, params);
+
+    let restored = load_state(&json).expect("v4 payload with out-of-range values should load");
+    assert_eq!(restored.input_gain_db, INPUT_GAIN_MAX_DB);
+    assert_eq!(restored.output_gain_db, OUTPUT_GAIN_MAX_DB);
+    assert_eq!(restored.gate_threshold_db, 0.0);
+
+    let mut low = ProcessingParams::default();
+    low.output_gain_db = -100.0;
+    let restored = load_state(&envelope_json(CURRENT_STATE_VERSION, low))
+        .expect("v4 payload with low output gain should load");
+    assert_eq!(restored.output_gain_db, OUTPUT_GAIN_MIN_DB);
+}
+
+#[test]
+fn test_v4_restore_keeps_in_range_gain_exact() {
+    let mut params = ProcessingParams::default();
+    params.input_gain_db = 6.25;
+    params.output_gain_db = -12.5;
+    params.gate_threshold_db = -48.0;
+    let restored = load_state(&envelope_json(CURRENT_STATE_VERSION, params.clone()))
+        .expect("in-range v4 payload should load");
+    assert_eq!(restored, params);
+}
+
+#[test]
+fn test_future_state_version_is_rejected_without_restoring() {
+    let json = envelope_json(CURRENT_STATE_VERSION + 995, ProcessingParams::default());
+    assert!(
+        load_state(&json).is_err(),
+        "a state newer than the supported version must be rejected"
+    );
 }

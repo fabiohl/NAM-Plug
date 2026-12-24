@@ -19,7 +19,8 @@ use crate::clap::extensions::params::{
     PARAM_ACTIVATION, PARAM_ADAPTIVE_COMPUTE, PARAM_BYPASS, PARAM_CAB_BYPASS,
     PARAM_CALIBRATE_INPUT, PARAM_GATE_MODE, PARAM_GATE_PROFILE, PARAM_GATE_THRESH,
     PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_MODE,
-    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE, bypass_u32_to_bool, sanitize_param_value,
+    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE, bypass_u32_to_bool, modulated_gain_db,
+    sanitize_param_value,
 };
 use crate::clap::plugin::PendingRestartOs;
 use crate::clap::processor::dsp::orchestrator::worker::ParamTarget;
@@ -239,7 +240,11 @@ impl<'a> NamClapProcessor<'a> {
                 .load(Ordering::Relaxed),
         );
         let shared_db = sanitize_param_value(PARAM_INPUT_GAIN, raw_db);
-        let target = db_to_linear_fast(shared_db + self.mod_input_gain);
+        let target = db_to_linear_fast(modulated_gain_db(
+            PARAM_INPUT_GAIN,
+            shared_db,
+            self.mod_input_gain,
+        ));
         if shared_db != self.params.input_gain_db
             || (self.smoother_in.target_value() - target).abs() > 1e-6
         {
@@ -262,7 +267,11 @@ impl<'a> NamClapProcessor<'a> {
                 .load(Ordering::Relaxed),
         );
         let shared_db = sanitize_param_value(PARAM_OUTPUT_GAIN, raw_db);
-        let target = db_to_linear_fast(shared_db + self.mod_output_gain);
+        let target = db_to_linear_fast(modulated_gain_db(
+            PARAM_OUTPUT_GAIN,
+            shared_db,
+            self.mod_output_gain,
+        ));
         if shared_db != self.params.output_gain_db
             || (self.smoother_out.target_value() - target).abs() > 1e-6
         {
@@ -636,12 +645,18 @@ impl ClapCommandSwapHandler<'_, '_> {
             *self.realtime_activation,
         );
         self.params.activation_precision = effective_activation;
-        self.smoother_in.set_target(db_to_linear_fast(
-            self.params.input_gain_db + *self.mod_input_gain,
-        ));
-        self.smoother_out.set_target(db_to_linear_fast(
-            self.params.output_gain_db + *self.mod_output_gain,
-        ));
+        self.smoother_in
+            .set_target(db_to_linear_fast(modulated_gain_db(
+                PARAM_INPUT_GAIN,
+                self.params.input_gain_db,
+                *self.mod_input_gain,
+            )));
+        self.smoother_out
+            .set_target(db_to_linear_fast(modulated_gain_db(
+                PARAM_OUTPUT_GAIN,
+                self.params.output_gain_db,
+                *self.mod_output_gain,
+            )));
         if adaptive_changed {
             self.adaptive_compute
                 .set_mode(self.params.adaptive_compute, self.rt_status);

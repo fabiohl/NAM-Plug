@@ -152,6 +152,14 @@ pub(crate) mod processor_rt_thread_test;
 pub(crate) mod processor_ftz_guard_test;
 
 #[cfg(test)]
+#[path = "../../processor_activation_scope_test.rs"]
+pub(crate) mod processor_activation_scope_test;
+
+#[cfg(test)]
+#[path = "../../processor_rate_passthrough_test.rs"]
+pub(crate) mod processor_rate_passthrough_test;
+
+#[cfg(test)]
 #[path = "../../processor_telemetry_test.rs"]
 pub(crate) mod processor_telemetry_test;
 

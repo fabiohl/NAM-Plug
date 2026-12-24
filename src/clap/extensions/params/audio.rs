@@ -8,7 +8,7 @@ use super::{
     PARAM_CALIBRATE_INPUT, PARAM_DC_BLOCKER, PARAM_GATE_ACTIVE, PARAM_GATE_MODE,
     PARAM_GATE_PROFILE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN,
     PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE,
-    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE,
+    PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE, narrow_param_f64,
 };
 use crate::clap::processor::NamClapProcessor;
 use clack_extensions::params::PluginAudioProcessorParams;
@@ -69,7 +69,7 @@ impl NamClapProcessor<'_> {
                     continue;
                 };
                 let id = clap_id.get();
-                let val = param_event.value() as f32;
+                let val = narrow_param_f64(param_event.value());
 
                 match id {
                     PARAM_INPUT_GAIN => self.set_input_gain(val),
@@ -121,7 +121,7 @@ impl NamClapProcessor<'_> {
                     continue;
                 };
                 let id = clap_id.get();
-                let val = mod_event.amount() as f32;
+                let val = narrow_param_f64(mod_event.amount());
                 if matches!(id, PARAM_INPUT_GAIN | PARAM_OUTPUT_GAIN | PARAM_GATE_THRESH) {
                     let _ = self.param_target().apply(id, val, true, true);
                     param_changed = true;

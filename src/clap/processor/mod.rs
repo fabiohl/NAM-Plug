@@ -9,6 +9,7 @@
 //! - **RT-Safety**: Zero heap allocations, zero dynamic drops, zero blocking I/O, zero mutexes on the audio thread.
 //! - **Submodules Breakdown**:
 //!   - **`activate`**: Off-RT buffer pre-allocation, resource extraction, DSP pipeline assembly, and initial latency publishing.
+//!   - **`activation_tls`**: RAII scope (`ActivationTlsGuard`) restoring the thread-local activation precision on every DSP entry point.
 //!   - **`deactivated`**: `DeactivatedDspState` struct and resource preservation across deactivate/activate cycles.
 //!   - **`dsp`**: Real-time DSP engine (channel extraction, dry delay line, input stage, neural inference, oversampling resampler, peak metering).
 //!   - **`events`**: SPSC event drainage (Main Thread → Audio Thread) and CLAP input event parameter parsing.
@@ -21,7 +22,13 @@
 //!   - **`state`**: `NamClapProcessor` struct declaration and bypass crossfader state machine.
 
 pub(crate) mod activate;
+mod activation_tls;
 mod deactivated;
+
+/// Highest host sample rate the DSP path runs at. Activations above it are
+/// accepted but pass audio through dry, latency-compensated, instead of
+/// processing the stream at a rate the resamplers and cabinets were not built for.
+pub(crate) const MAX_DSP_SAMPLE_RATE: u32 = 384_000;
 
 /// Resolves the activation precision actually in effect for a render mode:
 /// offline rendering always uses `Standard`, while live mode preserves the
@@ -67,6 +74,7 @@ pub(crate) mod prewarm_policy;
 mod rollback;
 mod state;
 
+pub(crate) use activation_tls::ActivationTlsGuard;
 pub(crate) use deactivated::DeactivatedDspState;
 pub(crate) use ftz::FtzDazGuard;
 pub(crate) use prewarm_policy::{ModelFamily, compute_prewarm_step};
@@ -184,7 +192,11 @@ impl<'a> NamClapProcessor<'a> {
     ///    the first TLS access of a `dlopen`ed module on a fresh thread may
     ///    allocate that thread's TLS block, so it is kept off the `process()`
     ///    hot path;
-    /// 3. applies DAZ/FTZ denormal flushing for the thread.
+    /// 3. applies DAZ/FTZ denormal flushing for this setup scope only.
+    ///
+    /// Both scopes restore the host's prior thread state on return: neither
+    /// the TLS precision nor the FP control register outlives this call, and
+    /// each `process()` block asserts its own scope.
     ///
     /// Idempotent and allocation-free: `stop_processing()` re-arms the latch so a
     /// host that migrates the audio thread re-runs this setup on the new thread
@@ -229,24 +241,14 @@ impl<'a> NamClapProcessor<'a> {
         let cpu = unsafe { libc::sched_getcpu() };
         self.rt_status.rt_cpu.store(cpu, Ordering::Relaxed);
 
-        // Prime the activation-precision TLS with the mode in effect. Every
-        // later precision change (host events, SPSC snapshots, render-mode
-        // transitions) refreshes the same slot on the audio thread, so the
-        // per-block unconditional set is no longer needed in `process()`.
-        neural_amp_modeler_rs::math::activations::set_activation_tls(
-            self.params.activation_precision,
-        );
+        // Prime the activation-precision TLS slot (first-touch allocation) and
+        // restore the prior value on return; `process()` installs the instance
+        // mode again for every block.
+        let _activation_tls = ActivationTlsGuard::enter(self.params.activation_precision);
 
-        // Configure denormals handling (DAZ/FTZ via MXCSR on x86_64, FPCR.FZ on aarch64)
-        // at start of processing.
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        {
-            // SAFETY: `set_daz_ftz` modifies only the calling thread's FP control
-            // register (MXCSR on x86_64, FPCR on aarch64) without touching process memory.
-            unsafe {
-                neural_amp_modeler_rs::math::common::set_daz_ftz();
-            }
-        }
+        // DAZ/FTZ for this setup scope only; `process()` asserts it per block and
+        // restores the host's MXCSR/FPCR on exit.
+        let _ftz_daz = FtzDazGuard::new();
     }
 }
 
@@ -331,6 +333,9 @@ impl<'a> PluginAudioProcessor<'a, NamClapShared, NamClapMainThread<'a>> for NamC
         // cross into the `AssertUnwindSafe` closure, and the guard owns no
         // processor state — only a stack `u32`).
         let _ftz_daz = FtzDazGuard::new();
+        // The activation-precision slot is per thread: scope this instance's mode to the
+        // block so a sibling instance sharing the audio thread never observes it.
+        let _activation_tls = ActivationTlsGuard::enter(self.params.activation_precision);
 
         // Isolate panics in this instance's audio callback.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -380,6 +385,15 @@ impl<'a> PluginAudioProcessor<'a, NamClapShared, NamClapMainThread<'a>> for NamC
 
             // Event drainage (SPSC + Host + GUI sync + Latency)
             self.process_events(events.output);
+
+            // Host rates above `MAX_DSP_SAMPLE_RATE`: the engine was built at the
+            // clamped rate, so the block takes the latency-compensated dry path
+            // (no model, crossfade, gate or FSM advance) instead of processing the
+            // stream at a mismatched rate.
+            if self.rate_passthrough {
+                core::hint::cold_path();
+                return self.process_dry_contained_block(&mut audio, events.input, start_nanos);
+            }
 
             // Two-phase reset amortization window: exactly one
             // `model_l.prewarm_step(k)` drain per callback — after

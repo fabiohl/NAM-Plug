@@ -156,10 +156,10 @@ proptest! {
         let step: f64 = 12.0 / n_events as f64;
 
         for i in 0..n_events {
-            let offset = (i * (n / n_events.saturating_sub(1).max(1))) as u32;
+            let offset = (i * (n - 1) / (n_events - 1)) as u32;
             let val = -6.0 + i as f64 * step;
             let ev = ParamValueEvent::new(
-                offset.min((n - 1) as u32),
+                offset,
                 ClapId::new(PARAM_INPUT_GAIN),
                 Pckn::match_all(),
                 val
@@ -181,6 +181,11 @@ proptest! {
             &mut out_l,
             &mut out_r,
             &input_events,
+        );
+
+        assert!(
+            out_l.iter().chain(out_r.iter()).all(|s| s.is_finite()),
+            "flooded block must produce finite audio"
         );
 
         instance.deactivate(started.stop_processing());

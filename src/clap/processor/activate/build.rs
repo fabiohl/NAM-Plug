@@ -16,6 +16,11 @@ impl<'a> NamClapProcessor<'a> {
         // Catch panics from this instance so they don't
         // crash the host or other active instances.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Denormal policy for the DSP prewarm run below: the Core prewarm path
+            // reasserts FTZ/DAZ persistently, so the host's FP control register is
+            // restored on every exit of this scope.
+            let _ftz_daz = FtzDazGuard::new();
+
             // 1. SPSC channel extraction from Shared (ownership transfer)
             // Extracted resources are held in a rollback guard.
             // If any later allocation fails, Drop restores everything into ColdShared.
@@ -103,7 +108,16 @@ impl<'a> NamClapProcessor<'a> {
             // 3. DSP component initialization
             let model_rate = shared.cold.model_sample_rate.load(Ordering::Relaxed);
             let model_rate = if model_rate == 0 { 48000 } else { model_rate };
-            let host_rate = (audio_config.sample_rate as u32).clamp(4_000, 384_000);
+            let host_rate = (audio_config.sample_rate as u32).clamp(4_000, MAX_DSP_SAMPLE_RATE);
+            let rate_passthrough = audio_config.sample_rate > f64::from(MAX_DSP_SAMPLE_RATE);
+            if rate_passthrough {
+                log::warn!(
+                    "NAM-Plug: host sample rate {} Hz exceeds the {} Hz DSP limit; \
+                     audio passes through dry until the host activates at a supported rate",
+                    audio_config.sample_rate,
+                    MAX_DSP_SAMPLE_RATE
+                );
+            }
             let host_buffer = audio_config.max_frames_count;
 
             // Resolve the oversampling factor for this activation.
@@ -366,6 +380,21 @@ impl<'a> NamClapProcessor<'a> {
 
             let staged_restore_valid = staged_restore.is_some();
             let staged_model_ok = staged_model.is_some();
+
+            // Scope the thread's activation precision over the DSP stages below
+            // (model drain, cab prewarm): the thread slot is shared by every
+            // instance on this thread, so the mode must be installed here and
+            // restored on any exit path. The hint resolves to the same mode as
+            // `params.activation_precision` assembled further down.
+            let activation_hint = match staged_restore.as_ref() {
+                Some(StagedRestore { txn, .. }) => txn.params.activation_precision,
+                None => shared.processing_params_from_atomics().activation_precision,
+            };
+            let _activation_tls =
+                ActivationTlsGuard::enter(crate::clap::processor::effective_activation(
+                    shared.cold.render_mode.load(Ordering::Acquire),
+                    activation_hint,
+                ));
 
             // All fallible stages succeeded: now assemble the active DSP resources
             // by taking ownership from staged items or the rollback guard.
@@ -831,12 +860,12 @@ impl<'a> NamClapProcessor<'a> {
                     ),
                 };
             let smoother_in = ParamSmoother::new(
-                db_to_linear_fast(input_db),
+                db_to_linear_fast(sanitize_param_value(PARAM_INPUT_GAIN, input_db)),
                 audio_config.sample_rate as f32,
                 20.0,
             );
             let smoother_out = ParamSmoother::new(
-                db_to_linear_fast(output_db),
+                db_to_linear_fast(sanitize_param_value(PARAM_OUTPUT_GAIN, output_db)),
                 audio_config.sample_rate as f32,
                 20.0,
             );
@@ -888,6 +917,8 @@ impl<'a> NamClapProcessor<'a> {
                 Some((_, _, staged)) => *staged,
                 None => shared.processing_params_from_atomics(),
             };
+            params.input_gain_db = sanitize_param_value(PARAM_INPUT_GAIN, params.input_gain_db);
+            params.output_gain_db = sanitize_param_value(PARAM_OUTPUT_GAIN, params.output_gain_db);
             params.oversample = os_factor;
             debug_assert!(
                 (smoother_in.current_value() - db_to_linear_fast(params.input_gain_db)).abs()
@@ -1053,7 +1084,6 @@ impl<'a> NamClapProcessor<'a> {
                 realtime_activation,
             );
             params.activation_precision = effective_activation;
-            neural_amp_modeler_rs::math::activations::set_activation_tls(effective_activation);
 
             // Resolved once on the main thread: the RT tail notification reuses this
             // handle instead of querying the host's extension table on the audio thread.
@@ -1168,6 +1198,7 @@ impl<'a> NamClapProcessor<'a> {
                 max_frames_count: audio_config.max_frames_count as usize,
                 min_frames_count: audio_config.min_frames_count as usize,
                 sample_rate: audio_config.sample_rate,
+                rate_passthrough,
                 last_render_mode: 0,
                 realtime_activation,
                 cached_effective_latency: initial_latency,

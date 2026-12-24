@@ -361,4 +361,62 @@ mod tests {
             "output R must be bit-identical across FtzDazGuard instantiations"
         );
     }
+
+    /// Lifecycle: start, process, reset and stop each hand the host's FP control
+    /// register back unchanged; FTZ/DAZ exists only inside a block's guard.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn test_start_process_reset_stop_leave_host_fp_control_untouched() {
+        let _test_guard = crate::clap::processor::processor_poisoning_test::TEST_MUTEX
+            .lock()
+            .unwrap();
+        let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
+        let host_before = read_fp_ctrl();
+        let cleared = host_before & !FP_DENORMAL_MASK;
+        write_fp_ctrl(cleared);
+
+        let stopped = instance
+            .activate(|_, _| (), audio_config_64())
+            .expect("activate");
+        assert_eq!(
+            read_fp_ctrl(),
+            cleared,
+            "activate must not touch FP control"
+        );
+
+        let mut started = stopped.start_processing().expect("start_processing");
+        assert_eq!(
+            read_fp_ctrl(),
+            cleared,
+            "start_processing must restore the host FP control register"
+        );
+
+        let mut bufs = StereoTestBuffers::new(64, 0.25, -0.25);
+        process_one(&mut started, &mut bufs).expect("process");
+        assert_eq!(read_fp_ctrl(), cleared, "process must restore FP control");
+
+        started.reset();
+        assert_eq!(read_fp_ctrl(), cleared, "reset must restore FP control");
+        process_one(&mut started, &mut bufs).expect("process after reset");
+        assert_eq!(
+            read_fp_ctrl(),
+            cleared,
+            "post-reset process must restore FP control"
+        );
+
+        let stopped = started.stop_processing();
+        assert_eq!(
+            read_fp_ctrl(),
+            cleared,
+            "stop_processing must not touch FP control"
+        );
+        instance.deactivate(stopped);
+        assert_eq!(
+            read_fp_ctrl(),
+            cleared,
+            "deactivate must not touch FP control"
+        );
+
+        write_fp_ctrl(host_before);
+    }
 }

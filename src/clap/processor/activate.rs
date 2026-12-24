@@ -9,7 +9,9 @@
 pub(crate) use crate::clap::extensions::cabinet::{
     CabAssetKind, CabSlotDsp, build_cab_nam_from_shared,
 };
-use crate::clap::extensions::params::bypass_u32_to_bool;
+use crate::clap::extensions::params::{
+    PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, bypass_u32_to_bool, sanitize_param_value,
+};
 use crate::clap::plugin::errors::{self, static_plugin_error};
 pub(crate) use crate::clap::plugin::shared::{PendingRestartOs, StagedRestore, StagedSwap};
 use crate::clap::plugin::{CommandConsumer, NamClapMainThread, NamClapShared};
@@ -20,6 +22,7 @@ use crate::clap::processor::rollback;
 use crate::clap::processor::state::{
     BypassCrossfader, CMD_SWAP_TUNABLES, NamClapProcessor, SLIMMABLE_SWAP_TUNABLES,
 };
+use crate::clap::processor::{ActivationTlsGuard, FtzDazGuard, MAX_DSP_SAMPLE_RATE};
 use clack_common::process::PluginAudioConfiguration;
 use clack_extensions::tail::HostTail;
 use clack_plugin::host::HostAudioProcessorHandle;

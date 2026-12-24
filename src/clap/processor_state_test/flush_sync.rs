@@ -231,3 +231,107 @@ fn test_flush_then_process_and_process_then_flush_idempotent() {
     let target_2 = neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast(2.0);
     assert!((proc_after_p.smoother_in.target_value() - target_2).abs() < 1e-5);
 }
+
+#[test]
+fn test_audio_processor_extreme_modulation_clamps_to_announced_range_and_recovers() {
+    use crate::clap::extensions::params::{INPUT_GAIN_MAX_DB, PARAM_INPUT_GAIN};
+    use clack_common::events::Pckn;
+    use clack_common::events::event_types::ParamModEvent;
+    use clack_common::utils::ClapId;
+    use neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast;
+
+    let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+    let _stopped = plugin_instance
+        .activate(|_, _| (), standard_audio_config(512))
+        .unwrap();
+    let processor = get_processor_mut(&mut plugin_instance);
+    let ceiling = db_to_linear_fast(INPUT_GAIN_MAX_DB);
+
+    for amount in [100.0f64, 1e100] {
+        let mut in_buf = EventBuffer::new();
+        in_buf.push(&ParamModEvent::new(
+            0,
+            ClapId::new(PARAM_INPUT_GAIN),
+            Pckn::match_all(),
+            amount,
+        ));
+        let in_events = InputEvents::from_buffer(&in_buf);
+        let mut out_buf = EventBuffer::new();
+        let mut out_events = OutputEvents::from_buffer(&mut out_buf);
+        processor.flush(&in_events, &mut out_events);
+
+        assert!(
+            (processor.smoother_in.target_value() - ceiling).abs() < 1e-5,
+            "modulation {amount} must clamp the effective input gain to the announced maximum"
+        );
+        assert!(processor.smoother_in.target_value().is_finite());
+    }
+
+    let mut in_buf = EventBuffer::new();
+    in_buf.push(&ParamModEvent::new(
+        0,
+        ClapId::new(PARAM_INPUT_GAIN),
+        Pckn::match_all(),
+        0.0,
+    ));
+    let in_events = InputEvents::from_buffer(&in_buf);
+    let mut out_buf = EventBuffer::new();
+    let mut out_events = OutputEvents::from_buffer(&mut out_buf);
+    processor.flush(&in_events, &mut out_events);
+
+    let base = db_to_linear_fast(processor.params.input_gain_db);
+    assert!(
+        (processor.smoother_in.target_value() - base).abs() < 1e-5,
+        "zero modulation must return the effective gain to the base value"
+    );
+}
+
+#[test]
+fn test_restored_out_of_range_gain_is_clamped_before_activation_smoothers() {
+    use crate::clap::extensions::params::{INPUT_GAIN_MAX_DB, OUTPUT_GAIN_MIN_DB};
+    use neural_amp_modeler_rs::math::dsp::gain_lut::db_to_linear_fast;
+
+    use crate::clap::extensions::state::{CURRENT_STATE_VERSION, StateEnvelope};
+
+    let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+    let mut restored = test_util::make_default_params(None);
+    restored.input_gain_db = 100.0;
+    restored.output_gain_db = -100.0;
+    let envelope = StateEnvelope {
+        version: CURRENT_STATE_VERSION,
+        params: restored,
+        ir_level_policy: Default::default(),
+        calibration: None,
+        gate_mode: None,
+        cab_bypass: false,
+        cab_kind: None,
+        dc_blocker: false,
+        gate_active: false,
+        output_limit: Default::default(),
+        gate_profile: false,
+    };
+    let json = serde_json::to_vec(&envelope).unwrap();
+    let state_ext = test_util::get_state_ext(&mut plugin_instance);
+    let handle = plugin_instance.plugin_handle();
+    state_ext
+        .load(&handle, &mut json.as_slice())
+        .expect("v4 envelope with out-of-range gains must load");
+
+    let stopped = plugin_instance
+        .activate(|_, _| (), standard_audio_config(512))
+        .unwrap();
+    let processor = get_processor_mut(&mut plugin_instance);
+
+    assert_eq!(processor.params.input_gain_db, INPUT_GAIN_MAX_DB);
+    assert_eq!(processor.params.output_gain_db, OUTPUT_GAIN_MIN_DB);
+    assert!(
+        processor.smoother_in.current_value() <= db_to_linear_fast(INPUT_GAIN_MAX_DB) + 1e-5,
+        "smoother must not start above the announced maximum"
+    );
+    assert!(
+        (processor.smoother_out.current_value() - db_to_linear_fast(OUTPUT_GAIN_MIN_DB)).abs()
+            < 1e-6
+    );
+
+    plugin_instance.deactivate(stopped);
+}

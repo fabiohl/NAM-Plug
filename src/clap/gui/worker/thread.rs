@@ -259,15 +259,12 @@ pub(crate) fn open_window_on_gui_thread(
         }
     });
 
-    let show_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _suppress =
-            neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread();
-        if let Err(e) = window.show() {
-            log::error!("NAM-Plug: failed to show Slint window: {e}");
-        }
-    }));
-    if show_result.is_err() {
-        log::warn!("NAM-Plug: contained GUI backend panic during window show");
+    if !show_registered_window(&window) {
+        // The generation is rolled back alone: siblings stay registered and the
+        // shared event loop keeps running.
+        close_window_on_gui_thread(job.gen_id);
+        let _ = reply.send(Err("Failed to show Slint window"));
+        return;
     }
 
     if reply.send(Ok(weak)).is_err() {
@@ -275,6 +272,39 @@ pub(crate) fn open_window_on_gui_thread(
         close_window_on_gui_thread(job.gen_id);
     }
 }
+
+/// Shows an already registered window, containing both `show()` errors and
+/// backend panics. Returns `false` when the window did not become visible.
+fn show_registered_window(window: &MainWindow) -> bool {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _suppress =
+            neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread();
+        #[cfg(test)]
+        match TEST_SHOW_FAULT.swap(0, Ordering::AcqRel) {
+            1 => return Err(slint::PlatformError::Other("injected show failure".into())),
+            2 => panic!("injected show panic"),
+            _ => {}
+        }
+        window.show()
+    }));
+    match outcome {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            log::error!("NAM-Plug: failed to show Slint window: {e}");
+            false
+        }
+        Err(_) => {
+            log::warn!("NAM-Plug: contained GUI backend panic during window show");
+            false
+        }
+    }
+}
+
+/// Test-only fault for the next `show()`: `1` returns an error, `2` panics,
+/// `0` (default) runs the real `show()`. Consumed once.
+#[cfg(test)]
+pub(crate) static TEST_SHOW_FAULT: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
 
 /// Removes and tears down a single window generation without quitting the
 /// shared event loop.

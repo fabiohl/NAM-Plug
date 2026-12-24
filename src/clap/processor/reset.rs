@@ -10,6 +10,11 @@ impl<'a> NamClapProcessor<'a> {
             return;
         }
 
+        // Scope this instance's activation precision and FP control register to the
+        // reset; both are restored on return, as in `process()`.
+        let _activation_tls = ActivationTlsGuard::enter(self.params.activation_precision);
+        let _ftz_daz = FtzDazGuard::new();
+
         // Full in-place, zero-alloc DSP state reset on timeline discontinuity
         // (seek / loop relocation, `steady_time` regression).
         //

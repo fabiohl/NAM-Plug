@@ -22,7 +22,10 @@ use crate::clap::extensions::cabinet::CabAssetKind;
 use crate::clap::extensions::calibration::CalibrationConfig;
 use crate::clap::extensions::gate_mode::GateMode;
 use crate::clap::extensions::ir_level_policy::IrLevelPolicy;
-use crate::clap::extensions::params::bypass_u32_to_bool;
+use crate::clap::extensions::params::{
+    PARAM_GATE_THRESH, PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN, bypass_u32_to_bool,
+    sanitize_param_value,
+};
 use crate::clap::extensions::state_transaction::{self, RestoreMode};
 use crate::clap::plugin::NamClapMainThread;
 use crate::clap::plugin::NamClapShared;
@@ -60,6 +63,9 @@ pub(crate) enum StateError {
 
     #[error("Failed to deserialize state (v0 legacy): {0}")]
     Deserialize(#[source] serde_json::Error),
+
+    #[error("State version {found} is newer than supported version {supported}")]
+    UnsupportedVersion { found: u32, supported: u32 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -304,20 +310,10 @@ pub(crate) fn ensure_asset_hashes(
     Ok(())
 }
 
-fn migrate(version: u32, mut params: ProcessingParams) -> ProcessingParams {
-    if version <= 2 {
-        // v0–v2 preserved the wide legacy CLAP ranges. Soft-clamp only values
-        // outside the unified contract; in-range sessions keep their exact
-        // gain and therefore their exact sound.
-        params.input_gain_db = params.input_gain_db.clamp(
-            crate::clap::extensions::params::INPUT_GAIN_MIN_DB,
-            crate::clap::extensions::params::INPUT_GAIN_MAX_DB,
-        );
-        params.output_gain_db = params.output_gain_db.clamp(
-            crate::clap::extensions::params::OUTPUT_GAIN_MIN_DB,
-            crate::clap::extensions::params::OUTPUT_GAIN_MAX_DB,
-        );
-    }
+fn migrate(mut params: ProcessingParams) -> ProcessingParams {
+    params.input_gain_db = sanitize_param_value(PARAM_INPUT_GAIN, params.input_gain_db);
+    params.output_gain_db = sanitize_param_value(PARAM_OUTPUT_GAIN, params.output_gain_db);
+    params.gate_threshold_db = sanitize_param_value(PARAM_GATE_THRESH, params.gate_threshold_db);
     params
 }
 
@@ -402,6 +398,14 @@ pub(crate) fn load_state_with_full_metadata(
     buffer: &[u8],
 ) -> Result<LoadedFullMetadata, PluginError> {
     if let Ok(envelope) = serde_json::from_slice::<StateEnvelope>(buffer) {
+        if envelope.version > CURRENT_STATE_VERSION {
+            return Err(PluginError::Error(Box::new(
+                StateError::UnsupportedVersion {
+                    found: envelope.version,
+                    supported: CURRENT_STATE_VERSION,
+                },
+            )));
+        }
         // `serde(default)` cannot distinguish a missing v2 `ir_level_policy`
         // from an explicit value; legacy envelopes without it must restore
         // `PeakNormalized`, not the v3 loudness default.
@@ -448,7 +452,7 @@ pub(crate) fn load_state_with_full_metadata(
             }
         };
         return Ok((
-            migrate(envelope.version, envelope.params),
+            migrate(envelope.params),
             restored_ir_policy,
             calibration,
             gate_mode,
@@ -471,7 +475,7 @@ pub(crate) fn load_state_with_full_metadata(
         .map_err(|e| PluginError::Error(Box::new(StateError::Deserialize(e))))?;
 
     Ok((
-        migrate(0, params),
+        migrate(params),
         IrLevelPolicy::PeakNormalized,
         CalibrationConfig::legacy_restored_default(),
         GateMode::Silence,

@@ -301,5 +301,30 @@ pub fn sanitize_param_value(id: u32, val: f32) -> f32 {
 /// Double-precision variant of `sanitize_param_value`.
 #[inline]
 pub fn sanitize_param_value_f64(id: u32, val: f64) -> f64 {
-    sanitize_param_value(id, val as f32) as f64
+    sanitize_param_value(id, narrow_param_f64(val)) as f64
+}
+
+/// Narrows a host `f64` to `f32` without overflow: finite values saturate to the
+/// `f32` range, so extreme finite inputs clamp to the parameter range instead of
+/// becoming infinite. Non-finite inputs map to NaN, which every sanitizer and
+/// modulation path already replaces with its default.
+#[inline]
+pub fn narrow_param_f64(val: f64) -> f32 {
+    if val.is_finite() {
+        val.clamp(f32::MIN as f64, f32::MAX as f64) as f32
+    } else {
+        f32::NAN
+    }
+}
+
+/// Effective gain in dB: base plus modulation, clamped to the announced range of
+/// the gain parameter `id` so automation cannot exceed the unified contract.
+#[inline]
+pub fn modulated_gain_db(id: u32, base_db: f32, modulation_db: f32) -> f32 {
+    let (min, max) = if id == PARAM_OUTPUT_GAIN {
+        (OUTPUT_GAIN_MIN_DB, OUTPUT_GAIN_MAX_DB)
+    } else {
+        (INPUT_GAIN_MIN_DB, INPUT_GAIN_MAX_DB)
+    };
+    (base_db + modulation_db).clamp(min, max)
 }

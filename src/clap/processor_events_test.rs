@@ -9,7 +9,7 @@ mod tests {
     use crate::clap::plugin::command_scheduler::CMD_QUEUE_CAPACITY;
     use crate::clap::plugin::shared::ClapParamPayload;
     use crate::clap::test_util;
-    use clack_host::events::event_types::ParamValueEvent;
+    use clack_host::events::event_types::{NoteOnEvent, ParamValueEvent};
     use clack_host::prelude::*;
     use neural_amp_modeler_rs::common::params::RtProcessingParams;
     use neural_amp_modeler_rs::common::spsc::{
@@ -454,6 +454,148 @@ mod tests {
                 Some(&input_events),
             );
         });
+
+        let stopped = started_processor.stop_processing();
+        plugin_instance.deactivate(stopped);
+    }
+
+    #[test]
+    fn test_input_event_flood_applies_capacity_and_discards_excess_without_poisoning() {
+        let _log_guard = test_util::TEST_LOGGER_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+        // SAFETY: `extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics, and no `&mut` to the same shared state is alive.
+        let shared = unsafe { &*test_util::extract_shared(&mut plugin_instance) };
+
+        let audio_config = PluginAudioConfiguration {
+            sample_rate: 48000.0,
+            min_frames_count: 512,
+            max_frames_count: 512,
+        };
+        let stopped_processor = plugin_instance.activate(|_, _| (), audio_config).unwrap();
+        let mut started_processor = stopped_processor.start_processing().unwrap();
+        let mut bufs = test_util::StereoTestBuffers::new(512, 0.0, 0.0);
+
+        const CAPACITY: usize = 4096;
+        const LAST_OFFSET: usize = 511;
+        let mut event_buffer = EventBuffer::new();
+        for i in 0..CAPACITY {
+            let time = (i * LAST_OFFSET / (CAPACITY - 1)) as u32;
+            let value = -6.0 + i as f64 * 12.0 / CAPACITY as f64;
+            event_buffer.push(&ParamValueEvent::new(
+                time,
+                ClapId::new(PARAM_INPUT_GAIN),
+                Pckn::match_all(),
+                value,
+            ));
+        }
+        let last_accepted = -6.0 + (CAPACITY - 1) as f32 * 12.0 / CAPACITY as f32;
+        event_buffer.push(&ParamValueEvent::new(
+            LAST_OFFSET as u32,
+            ClapId::new(PARAM_INPUT_GAIN),
+            Pckn::match_all(),
+            20.0,
+        ));
+        event_buffer.push(&NoteOnEvent::new(
+            LAST_OFFSET as u32,
+            Pckn::match_all(),
+            0.5,
+        ));
+        let flood = InputEvents::from_buffer(&event_buffer);
+        test_util::process_stereo_block_prealloc(&mut started_processor, &mut bufs, Some(&flood));
+
+        assert!(
+            shared
+                .cold
+                .rt_status
+                .check_flag(RT_STATUS_SPSC_DRAIN_TRUNCATED),
+            "input event budget saturation must raise the truncation flag"
+        );
+        let applied = f32::from_bits(shared.ui_to_rt.param_input_gain.load(Ordering::Relaxed));
+        assert!(
+            (applied - last_accepted).abs() < 1e-4,
+            "the 4096th accepted event must be the last applied; excess 20 dB must be discarded (applied={applied})"
+        );
+
+        let mut next_buffer = EventBuffer::new();
+        next_buffer.push(&ParamValueEvent::new(
+            0,
+            ClapId::new(PARAM_INPUT_GAIN),
+            Pckn::match_all(),
+            3.0,
+        ));
+        let next = InputEvents::from_buffer(&next_buffer);
+        test_util::process_stereo_block_prealloc(&mut started_processor, &mut bufs, Some(&next));
+
+        let next_applied = f32::from_bits(shared.ui_to_rt.param_input_gain.load(Ordering::Relaxed));
+        assert_eq!(
+            next_applied, 3.0,
+            "the following block must still apply events; a poisoned processor silences them"
+        );
+        assert!(
+            bufs.out_l
+                .iter()
+                .chain(bufs.out_r.iter())
+                .all(|s| s.is_finite()),
+            "the following block must produce finite audio"
+        );
+
+        let stopped = started_processor.stop_processing();
+        plugin_instance.deactivate(stopped);
+    }
+    #[test]
+    fn test_unsupported_events_after_capacity_do_not_signal_truncation() {
+        let _log_guard = test_util::TEST_LOGGER_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+        // SAFETY: `extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics, and no `&mut` to the same shared state is alive.
+        let shared = unsafe { &*test_util::extract_shared(&mut plugin_instance) };
+        let audio_config = PluginAudioConfiguration {
+            sample_rate: 48000.0,
+            min_frames_count: 512,
+            max_frames_count: 512,
+        };
+        let stopped_processor = plugin_instance.activate(|_, _| (), audio_config).unwrap();
+        let mut started_processor = stopped_processor.start_processing().unwrap();
+        let mut bufs = test_util::StereoTestBuffers::new(512, 0.0, 0.0);
+
+        const CAPACITY: usize = 4096;
+        let mut event_buffer = EventBuffer::new();
+        for i in 0..CAPACITY {
+            let time = (i * 511 / (CAPACITY - 1)) as u32;
+            let value = -6.0 + i as f64 * 12.0 / CAPACITY as f64;
+            event_buffer.push(&ParamValueEvent::new(
+                time,
+                ClapId::new(PARAM_INPUT_GAIN),
+                Pckn::match_all(),
+                value,
+            ));
+        }
+        let last_accepted = -6.0 + (CAPACITY - 1) as f32 * 12.0 / CAPACITY as f32;
+        for _ in 0..4 {
+            event_buffer.push(&NoteOnEvent::new(511, Pckn::match_all(), 0.5));
+        }
+        let input_events = InputEvents::from_buffer(&event_buffer);
+        test_util::process_stereo_block_prealloc(
+            &mut started_processor,
+            &mut bufs,
+            Some(&input_events),
+        );
+
+        assert!(
+            !shared
+                .cold
+                .rt_status
+                .check_flag(RT_STATUS_SPSC_DRAIN_TRUNCATED),
+            "ignored/unsupported events must not raise the saturation signal"
+        );
+        let applied = f32::from_bits(shared.ui_to_rt.param_input_gain.load(Ordering::Relaxed));
+        assert!(
+            (applied - last_accepted).abs() < 1e-4,
+            "all accepted automation events must apply (applied={applied}, expected={last_accepted})"
+        );
 
         let stopped = started_processor.stop_processing();
         plugin_instance.deactivate(stopped);

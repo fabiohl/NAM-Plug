@@ -623,3 +623,40 @@ fn test_calibration_parameters_formatting_parsing_and_sanitization() {
         Some(2.0)
     );
 }
+
+#[test]
+fn test_modulated_gain_clamps_to_announced_range_and_recovers() {
+    assert_eq!(
+        modulated_gain_db(PARAM_INPUT_GAIN, 0.0, 100.0),
+        INPUT_GAIN_MAX_DB
+    );
+    assert_eq!(
+        modulated_gain_db(PARAM_INPUT_GAIN, 0.0, -100.0),
+        INPUT_GAIN_MIN_DB
+    );
+    assert_eq!(
+        modulated_gain_db(PARAM_OUTPUT_GAIN, -10.0, 100.0),
+        OUTPUT_GAIN_MAX_DB
+    );
+    assert_eq!(
+        modulated_gain_db(PARAM_OUTPUT_GAIN, -10.0, -100.0),
+        OUTPUT_GAIN_MIN_DB
+    );
+    assert_eq!(modulated_gain_db(PARAM_INPUT_GAIN, 3.0, 2.0), 5.0);
+    assert_eq!(modulated_gain_db(PARAM_INPUT_GAIN, 3.0, 0.0), 3.0);
+}
+
+#[test]
+fn test_narrow_param_f64_saturates_finite_and_defaults_non_finite() {
+    assert_eq!(narrow_param_f64(1e100), f32::MAX);
+    assert_eq!(narrow_param_f64(-1e100), f32::MIN);
+    assert_eq!(narrow_param_f64(4.5), 4.5f32);
+    assert!(narrow_param_f64(f64::INFINITY).is_nan());
+    assert!(narrow_param_f64(f64::NAN).is_nan());
+    assert_eq!(sanitize_param_value_f64(PARAM_INPUT_GAIN, 1e100), 24.0);
+    assert_eq!(
+        sanitize_param_value_f64(PARAM_INPUT_GAIN, f64::INFINITY),
+        0.0
+    );
+    assert_eq!(sanitize_param_value_f64(PARAM_GATE_THRESH, f64::NAN), -70.0);
+}

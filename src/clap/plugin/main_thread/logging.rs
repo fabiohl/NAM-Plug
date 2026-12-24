@@ -241,7 +241,7 @@ impl<'a> NamClapMainThread<'a> {
         ) {
             self.emit_alert_log(
                 LogSeverity::Warning,
-                "Event queue saturation: SPSC drain limit (64) or input event budget (4096) exceeded - pending events deferred",
+                "Event queue saturation: SPSC drain limit (64) or input event budget (4096) exceeded - deferred commands kept, excess input events discarded for this block",
             );
         }
 

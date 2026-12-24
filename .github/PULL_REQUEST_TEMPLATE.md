@@ -48,7 +48,7 @@ Fixes #
 <!--
 Responsible Verification Model:
 - Fast Local Feedback: Run cargo check and targeted tests for quick local iteration.
-- GitHub CI Automation: The full test matrix (x86_64, Linux ARM64 with virtual X11/xvfb, MSRV 1.99.0, and sibling engine integration) runs automatically on every push and PR.
+- GitHub CI Automation: The full test matrix (x86_64, Linux ARM64 with virtual X11/xvfb, MSRV 1.99.0, and sibling engine integration) runs automatically on every pull request.
 - Friendly Tip for Contributors: If you don't have X11/Wayland dev libraries, OpenGL, or the sibling engine configured locally, open a DRAFT PR and let GitHub Actions run the full verification matrix for you!
 -->
 

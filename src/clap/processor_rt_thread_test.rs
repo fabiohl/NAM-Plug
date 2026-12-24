@@ -34,11 +34,6 @@ mod tests {
         }
     }
 
-    /// DAZ (0x0040) | FTZ (0x8000) MXCSR control bits — the exact mask
-    /// `set_daz_ftz()` ORs in.
-    #[cfg(target_arch = "x86_64")]
-    const MXCSR_DAZ_FTZ: u32 = 0x8040;
-
     /// Reads the calling thread's MXCSR control register.
     #[cfg(target_arch = "x86_64")]
     fn read_mxcsr() -> u32 {
@@ -122,17 +117,20 @@ mod tests {
                 // SAFETY: `sched_getcpu` takes no pointer arguments, only reads the current thread's CPU id, and cannot violate memory safety.
                 let cpu_a = unsafe { libc::sched_getcpu() };
 
+                #[cfg(target_arch = "x86_64")]
+                let host_mxcsr_a = read_mxcsr();
                 let mut started = moved_stopped
                     .start_processing()
                     .expect("start_processing on A");
 
-                // Setup ran on A before any block: FTZ/DAZ applied and
-                // telemetry refreshed with this thread's values.
+                // Setup ran on A before any block: telemetry refreshed with this
+                // thread's values, and the host's FP control register is handed
+                // back untouched (FTZ/DAZ is asserted per block, not persisted).
                 #[cfg(target_arch = "x86_64")]
                 assert_eq!(
-                    read_mxcsr() & MXCSR_DAZ_FTZ,
-                    MXCSR_DAZ_FTZ,
-                    "FTZ/DAZ must be active on the audio thread before the first block"
+                    read_mxcsr(),
+                    host_mxcsr_a,
+                    "start_processing must restore the host MXCSR on audio thread A"
                 );
                 if pinned {
                     assert_eq!(
@@ -168,15 +166,17 @@ mod tests {
                 // SAFETY: `sched_getcpu` takes no pointer arguments, only reads the current thread's CPU id, and cannot violate memory safety.
                 let cpu_b = unsafe { libc::sched_getcpu() };
 
+                #[cfg(target_arch = "x86_64")]
+                let host_mxcsr_b = read_mxcsr();
                 let mut started = stopped_b.start_processing().expect("start_processing on B");
 
-                // FTZ/DAZ active on the migrated thread BEFORE the first
-                // block — the 1023-block staleness window cannot exist.
+                // The migrated thread's FP control register is handed back
+                // untouched by setup; each block asserts FTZ/DAZ on its own.
                 #[cfg(target_arch = "x86_64")]
                 assert_eq!(
-                    read_mxcsr() & MXCSR_DAZ_FTZ,
-                    MXCSR_DAZ_FTZ,
-                    "FTZ/DAZ must be active on the migrated audio thread before its first block"
+                    read_mxcsr(),
+                    host_mxcsr_b,
+                    "start_processing must restore the host MXCSR on the migrated audio thread"
                 );
                 // Telemetry re-queried on B (it was clobbered to -1 after A).
                 if pinned {

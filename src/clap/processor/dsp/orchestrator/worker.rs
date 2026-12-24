@@ -221,7 +221,7 @@ impl<'p> ParamTarget<'p> {
         publish: bool,
     ) -> Option<GainTarget> {
         use crate::clap::extensions::params::{
-            bypass_bool_to_u32, bypass_f32_to_bool, sanitize_param_value,
+            bypass_bool_to_u32, bypass_f32_to_bool, modulated_gain_db, sanitize_param_value,
         };
         use std::sync::atomic::Ordering;
 
@@ -230,7 +230,11 @@ impl<'p> ParamTarget<'p> {
             match param_id {
                 PARAM_INPUT_GAIN => {
                     *self.mod_input_gain = amount;
-                    let target = db_to_linear_fast(self.params.input_gain_db + amount);
+                    let target = db_to_linear_fast(modulated_gain_db(
+                        PARAM_INPUT_GAIN,
+                        self.params.input_gain_db,
+                        amount,
+                    ));
                     if smooth {
                         self.smoother_in.set_target(target);
                     }
@@ -241,7 +245,11 @@ impl<'p> ParamTarget<'p> {
                 }
                 PARAM_OUTPUT_GAIN => {
                     *self.mod_output_gain = amount;
-                    let target = db_to_linear_fast(self.params.output_gain_db + amount);
+                    let target = db_to_linear_fast(modulated_gain_db(
+                        PARAM_OUTPUT_GAIN,
+                        self.params.output_gain_db,
+                        amount,
+                    ));
                     if smooth {
                         self.smoother_out.set_target(target);
                     }
@@ -268,7 +276,11 @@ impl<'p> ParamTarget<'p> {
                         .param_input_gain
                         .store(val.to_bits(), Ordering::Relaxed);
                 }
-                let target = db_to_linear_fast(val + *self.mod_input_gain);
+                let target = db_to_linear_fast(modulated_gain_db(
+                    PARAM_INPUT_GAIN,
+                    val,
+                    *self.mod_input_gain,
+                ));
                 if smooth {
                     self.smoother_in.set_target(target);
                 }
@@ -284,7 +296,11 @@ impl<'p> ParamTarget<'p> {
                         .param_output_gain
                         .store(val.to_bits(), Ordering::Relaxed);
                 }
-                let target = db_to_linear_fast(val + *self.mod_output_gain);
+                let target = db_to_linear_fast(modulated_gain_db(
+                    PARAM_OUTPUT_GAIN,
+                    val,
+                    *self.mod_output_gain,
+                ));
                 if smooth {
                     self.smoother_out.set_target(target);
                 }

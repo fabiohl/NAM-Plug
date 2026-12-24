@@ -30,6 +30,7 @@ Control begins formally with version 1.0.0.
 
 ### Changed [Unreleased]
 
+- **Bounded automation and restored gain:** effective input and output gain (base plus host modulation) are clamped to their announced ranges before conversion; restored states are clamped on every version, so an out-of-range saved gain no longer reaches the smoother; host values beyond the `f32` range saturate instead of becoming the default. A state whose version is newer than the supported version is rejected without changing the current instance. Event floods above 4096 discard the excess of that block in every build profile, with the saturation flag raised, instead of asserting in debug builds.
 - **Audio-port configuration gated by activation state:** `clap_plugin_audio_ports_config` selection and `clap.configurable-audio-ports` negotiation are rejected from `activate()` until `deactivate()` (CLAP contract), instead of only while processing.
 - **Hot-path codegen gates for sub-block kernels:** the steady-state bypass leg and the crossfade mixing run in dedicated helpers, cutting `process_sub_block` spills from 383 to 276 and instructions from 4513 to 2666 (`verify_rt_codegen`). `spills_lt` gates pin both sub-block targets.
 - **Module decomposition for maintainability (no behavior change):** split large QA, receipt, and processor modules into focused submodules: `nam_perf_guard` (`cli/host/measure/probe/reference/scenarios/time/types`), `plug_long_receipt` (`build/common/phase/release_commands`), `receipt::ab_opt` (`ceremony/decision/metrics`), `state_blocks` (`cold/slimmable/state/telemetry`), `state_transaction::validate` (`cabinet/hashing/model`), GUI worker (`jobs/lifecycle/thread`), model loader (`rebuild/types`), parameter descriptors (`params/descriptors.rs`), and command-scheduler coalescing (`command_scheduler/coalesce.rs`).
@@ -46,6 +47,10 @@ Control begins formally with version 1.0.0.
 
 ### Fixed [Unreleased]
 
+- **Activation precision is scoped per DSP entry point:** the thread-local activation slot is installed for each `activate` prewarm, `start_processing` setup, `reset` and `process()` block and restored on exit, so instances with different precisions alternating on one thread no longer use each other's mode.
+- **Host FP state is no longer left modified by `start_processing`:** the one-shot DAZ/FTZ setup and the activation prewarm run under a restoring guard instead of persistently writing the thread's MXCSR/FPCR.
+- **Failed window show rolls back only its own generation:** when `show()` returns an error or panics, the generation is unregistered and the open request fails, while sibling windows stay open and registered.
+- **Host sample rates above 384 kHz pass audio through dry:** the engine no longer processes a stream at a rate it was not built for; the activation succeeds and logs a diagnostic instead.
 - **Audio-port config info for unknown IDs:** `clap_plugin_audio_ports_config_info` reports nothing for unknown configuration IDs instead of describing a mono port.
 - **Removed improper `HostGui::closed(..., true)` calls in `set_parent()` and `destroy()`:** Per the CLAP spec, `HostGui::closed()` is now called only with `was_destroyed = false` on asynchronous user-initiated window close events (`worker.rs`), avoiding redundant destruction callbacks during host-driven `destroy()` or failing `set_parent()` paths.
 - **RT panic payload no longer frees on the audio thread:** the terminal panic payload is forgotten rather than dropped in `panic_to_error`, avoiding `free()` on a `SCHED_FIFO` thread (one-shot, once per poisoned processor).

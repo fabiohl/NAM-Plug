@@ -215,3 +215,63 @@ fn test_worker_exit_guard_marks_queue_shutdown_without_blocking() {
         "post-exit enqueue must fail immediately without waiting for timeout"
     );
 }
+
+#[test]
+fn test_show_failure_rolls_back_only_the_failed_generation() {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+
+    let _serial = lock_worker_window_test();
+    let (_mock_host, bridge) = mock_host_bridge();
+    let sibling_gen = next_window_gen_id();
+    let sibling = open_window(GuiWindowJob {
+        gen_id: sibling_gen,
+        embed_parent: 0,
+        force_x11: false,
+        backend_text: "Sibling".to_string(),
+        shared_arc: GuiSharedState::new_test(),
+        host: bridge,
+    });
+    let Ok(_sibling_weak) = sibling else {
+        eprintln!("GAP: no GUI backend available; show() rollback not exercised");
+        return;
+    };
+    let baseline = open_window_count();
+    assert_eq!(
+        baseline, 1,
+        "sibling generation must be the only registered window"
+    );
+
+    for fault in [1u8, 2u8] {
+        super::thread::TEST_SHOW_FAULT.store(fault, AtomicOrdering::Release);
+        let failed_gen = next_window_gen_id();
+        let outcome = open_window(GuiWindowJob {
+            gen_id: failed_gen,
+            embed_parent: 0,
+            force_x11: false,
+            backend_text: "Failed".to_string(),
+            shared_arc: GuiSharedState::new_test(),
+            host: bridge,
+        });
+        assert!(
+            outcome.is_err(),
+            "show fault {fault} must surface as an open error"
+        );
+        assert_eq!(
+            super::thread::TEST_SHOW_FAULT.load(AtomicOrdering::Acquire),
+            0,
+            "show fault {fault} must be consumed by the show attempt"
+        );
+        assert_eq!(
+            open_window_count(),
+            baseline,
+            "show fault {fault} must roll back only the failed generation"
+        );
+    }
+
+    close_window(sibling_gen);
+    assert_eq!(
+        open_window_count(),
+        0,
+        "closing the sibling must leave no registered window"
+    );
+}

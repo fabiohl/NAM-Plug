@@ -318,10 +318,12 @@ fn test_state_restore_with_missing_model_fails_and_keeps_old_dsp() {
 #[test]
 fn test_offline_realtime_restores_activation_precision() {
     use neural_amp_modeler_rs::common::params::ActivationPrecision;
+    use neural_amp_modeler_rs::math::activations::thread_local_activation_precision;
 
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
     // SAFETY: `extract_shared` returns a pointer into the live plugin instance owned by this integration test; the instance is kept alive and unmoved for the borrow, access is through atomics/interior-mutable locks, and no `&mut` to the shared state is live.
     let shared = unsafe { &*test_util::extract_shared(&mut plugin_instance) };
+    let slot_before = thread_local_activation_precision();
 
     let render_ext = plugin_instance
         .plugin_handle()
@@ -413,13 +415,14 @@ fn test_offline_realtime_restores_activation_precision() {
 
     plugin_instance.deactivate(started.stop_processing());
 
-    // Assertion: the internal activation precision at the DSP
-    // level (TLS) must be restored to Fast after offline->realtime transition.
-    let actual_mode = neural_amp_modeler_rs::math::activations::activation_precision();
+    // Assertion: the instance's precision is installed only for its own DSP
+    // blocks; the calling thread's slot must come back as it was. The processor-
+    // level Fast -> Offline -> Fast restoration is asserted by
+    // `offline_automation_preserves_standard_and_restores_user_choice`.
     assert_eq!(
-        actual_mode,
-        ActivationPrecision::Fast,
-        "activation precision must be Fast after offline->realtime cycle (was set to Fast before offline). Got {actual_mode:?}"
+        thread_local_activation_precision(),
+        slot_before,
+        "instance activation precision must not leak into the calling thread's slot"
     );
 }
 

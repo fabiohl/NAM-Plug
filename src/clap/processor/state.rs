@@ -432,6 +432,10 @@ pub struct NamClapProcessor<'a> {
     pub(crate) min_frames_count: usize,
     /// Host audio sample rate, captured in activate() for RT-budget scaling.
     pub(crate) sample_rate: f64,
+    /// Set when the host rate exceeds `MAX_DSP_SAMPLE_RATE`: the DSP is built at the
+    /// clamped rate, so every block is routed through the latency-compensated dry
+    /// path instead of running the engine against a mismatched stream.
+    pub(crate) rate_passthrough: bool,
     /// Last seen render mode for transition detection (0 = Realtime, 1 = Offline).
     pub(crate) last_render_mode: u32,
     /// Immutable snapshot of activation precision captured when entering

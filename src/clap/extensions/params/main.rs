@@ -10,8 +10,8 @@ use super::{
     PARAM_GATE_PROFILE, PARAM_GATE_THRESH, PARAM_INPUT_CALIBRATION_LEVEL, PARAM_INPUT_GAIN,
     PARAM_IR_LEVEL_POLICY, PARAM_OUTPUT_GAIN, PARAM_OUTPUT_LIMIT, PARAM_OUTPUT_MODE,
     PARAM_OVERSAMPLE, PARAM_SLIM_OVERRIDE, bypass_bool_to_u32, bypass_f32_to_bool,
-    output_limit_from_u8, output_limit_label, output_limit_to_u8, sanitize_param_value,
-    sanitize_param_value_f64,
+    narrow_param_f64, output_limit_from_u8, output_limit_label, output_limit_to_u8,
+    sanitize_param_value, sanitize_param_value_f64,
 };
 use crate::clap::extensions::calibration::{CalibrationConfig, OutputMode};
 use crate::clap::extensions::gate_mode::GateMode;
@@ -425,7 +425,7 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                 continue;
             };
             let id = clap_id.get();
-            let raw_val = param_event.value() as f32;
+            let raw_val = narrow_param_f64(param_event.value());
             let val = sanitize_param_value(id, raw_val);
 
             match id {
