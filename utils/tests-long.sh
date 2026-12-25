@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # tests-long.sh — suíte longa de auditoria, certificação e provas de artefato. Classe B.
 # Uso: utils/tests-long.sh [--strict] [--only <fase>[,<fase>]] [--artifact] [-h|--help]
-# Orçamento: 605         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap; +11: GAP fail-closed e --nocapture na fase gui; +10: GAP externo e status SKIP_CAPABILITY por fase com gap
+# Orçamento: 608         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap; +11: GAP fail-closed e --nocapture na fase gui; +10: GAP externo e status SKIP_CAPABILITY por fase com gap; +3: xvfb-run no --lib de heap-audit para exercitar rollback de show()
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -o pipefail
 
@@ -466,7 +466,7 @@ run_feature_test() {
     sublog="$LOG_DIR/long-${prefix}-${tname##*::}.log"
     LAST_SUBLOG="$sublog"
     echo "--- Running ${label}: $* ---" >> "$plog"
-    if ! timeout --kill-after=30 "$to" cargo test --locked --features testing,heap-audit --profile release-nolto "$@" < /dev/null 2>&1 | tee "$sublog" >> "$plog"; then
+    if ! timeout --kill-after=30 "$to" "${heap_wrap[@]}" cargo test --locked --features testing,heap-audit --profile release-nolto "$@" < /dev/null 2>&1 | tee "$sublog" >> "$plog"; then
         rc=1
     fi
     if [ "$rc" -ne 0 ] || ! ran_tests "$sublog"; then
@@ -481,10 +481,12 @@ if should_run "heap-audit"; then
     t_start=$SECONDS; phase "heap-audit"
     plog="$LOG_DIR/long-heap-audit.log"; : > "$plog"
     # timeout: pior comando ~215s (build heap-audit + soak); 2x p100 ≈ 500s
-    heap_rc=0; heap_cases=0; heap_gaps=""; heap_to=${NAM_PHASE_TIMEOUT_S:-500}
+    heap_rc=0; heap_cases=0; heap_gaps=""; heap_to=${NAM_PHASE_TIMEOUT_S:-500}; heap_wrap=()
     run_heap_test() { run_feature_test heap "heap/RT test" heap_rc "$heap_to" "$@"; }
-
+    # Supply a headless X11 display for --lib when DISPLAY is unset so GUI rollback tests execute instead of returning early.
+    if [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then heap_wrap=(env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe xvfb-run -a --server-args="-screen 0 1280x800x24"); fi
     if run_heap_test --lib --no-fail-fast -- --nocapture; then heap_cases=$((heap_cases + $(sub_passed "$LAST_SUBLOG"))); fi
+    heap_wrap=()
     if run_heap_test --lib test_gc_stress_1000_swaps -- --ignored; then heap_cases=$((heap_cases + 1)); fi
     if run_heap_test --lib test_gc_drain_on_destroy_no_leak -- --ignored; then heap_cases=$((heap_cases + 1)); fi
     if run_heap_test --lib test_teardown_drains_rt_parking_lot_off_rt -- --ignored; then heap_cases=$((heap_cases + 1)); fi

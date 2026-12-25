@@ -19,6 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use nam_plug::receipt::build::resolve_engine_identity;
 use neural_amp_modeler_rs::math::common::SIMD_MATH;
 use neural_amp_modeler_rs::testing::qa::criterion::parse_criterion_median_ns;
 use neural_amp_modeler_rs::testing::qa::env::{EnvProbe, HardwareClass};
@@ -85,6 +86,10 @@ struct ContractProvenance {
     engine_backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     avx512_feature_active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine_dirty: Option<bool>,
 }
 
 /// Resolves the effective contract hardware class, mapping AVX-512 silicon
@@ -342,7 +347,17 @@ fn run_check(contract_path: &Path, env_probe: &EnvProbe) -> ExitCode {
 
 fn run_save(contract_path: &Path, env_probe: &EnvProbe) -> ExitCode {
     if env_probe.git_dirty {
-        eprintln!("CONTRACT: WARN git_dirty=true while saving performance contract");
+        eprintln!(
+            "CONTRACT: REFUSED git_dirty=true; commit or stash the tree before --save (no contract written)"
+        );
+        return ExitCode::from(2);
+    }
+    let engine_id = resolve_engine_identity(Path::new("."));
+    if engine_id.resolved_dirty == Some(true) {
+        eprintln!(
+            "CONTRACT: REFUSED engine_dirty=true; commit or stash NeuralAmpModeler-rs before --save (no contract written)"
+        );
+        return ExitCode::from(2);
     }
     if env_probe.frequency_governor != "performance" {
         eprintln!(
@@ -391,6 +406,8 @@ fn run_save(contract_path: &Path, env_probe: &EnvProbe) -> ExitCode {
             frequency_governor: env_probe.frequency_governor.clone(),
             engine_backend: Some(SIMD_MATH.name.to_string()),
             avx512_feature_active: Some(SIMD_MATH.is_avx512),
+            engine_commit: engine_id.resolved_commit,
+            engine_dirty: engine_id.resolved_dirty,
         },
         envelopes: ContractEnvelopes {
             latency_mult: DEFAULT_LATENCY_MULT,
