@@ -327,8 +327,10 @@ mod tests {
         let mut process_mono = false;
         let active_channel_count = AtomicU32::new(0);
 
-        let mut in_ptrs = [shared_l.as_mut_ptr(), shared_r.as_mut_ptr()];
-        let mut out_ptrs = [shared_l.as_mut_ptr(), shared_r.as_mut_ptr()];
+        let ptr_l = shared_l.as_mut_ptr();
+        let ptr_r = shared_r.as_mut_ptr();
+        let mut in_ptrs = [ptr_l, ptr_r];
+        let mut out_ptrs = [ptr_l, ptr_r];
 
         let raw_inputs = [clap_sys::audio_buffer::clap_audio_buffer {
             data32: in_ptrs.as_mut_ptr(),

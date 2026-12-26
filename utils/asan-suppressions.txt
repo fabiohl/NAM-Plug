@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
+# Surgical AddressSanitizer suppressions for external system C libraries.
+
+# libxkbcommon 1.13.1 get_aliases -> atom_intern -> strndup triggers a false
+# positive heap-buffer-overflow under ASan strict_string_checks=1.
+interceptor_via_lib:libxkbcommon

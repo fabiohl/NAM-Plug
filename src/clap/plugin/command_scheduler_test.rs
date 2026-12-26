@@ -629,6 +629,7 @@ fn restore_txn_atomic_delivery_capacity_2() {
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
+#[cfg_attr(miri, ignore = "MirroredBuffer allocation is not supported under Miri")]
 fn structural_classification_light_vs_heavy() {
     // Light: atomic parameter updates drain freely (no budget).
     let light = ClapParamPayload::Params(RtProcessingParams::default());

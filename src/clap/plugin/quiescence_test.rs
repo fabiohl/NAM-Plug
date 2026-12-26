@@ -90,7 +90,8 @@ fn test_quiescence_stalled_dispatch() {
     let outcome = handle.join().expect("join failed");
     match outcome {
         QuiescenceOutcome::StalledWait(dur) => {
-            assert!(dur >= Duration::from_millis(40), "elapsed was {dur:?}");
+            let min = if cfg!(miri) { 15 } else { 40 };
+            assert!(dur >= Duration::from_millis(min), "elapsed was {dur:?}");
         }
         QuiescenceOutcome::Clean => {
             panic!("Expected StalledWait since the guard was held longer than the grace period");

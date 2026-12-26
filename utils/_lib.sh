@@ -135,3 +135,16 @@ finish() {
   printf '%s\n' "$line"
   [ "$s" != FAIL ] && [ "$e" -eq 0 ]
 }
+
+# require_nightly [rust-src|<cargo-subcmd>...]: fail-closed nightly check (exit 2 on missing).
+require_nightly() {
+  local comp
+  command -v rustup >/dev/null 2>&1 || { echo "ERROR: rustup not found" >&2; return 2; }
+  rustup toolchain list 2>/dev/null | grep '^nightly' >/dev/null || { echo "ERROR: no nightly toolchain installed" >&2; return 2; }
+  for comp in "$@"; do
+    case "$comp" in
+      rust-src) rustup component list --installed --toolchain nightly 2>/dev/null | grep -x 'rust-src' >/dev/null || { echo "ERROR: rust-src component missing on nightly" >&2; return 2; } ;;
+      *) cargo +nightly "$comp" --version >/dev/null 2>&1 || { echo "ERROR: $comp missing on nightly" >&2; return 2; } ;;
+    esac
+  done
+}

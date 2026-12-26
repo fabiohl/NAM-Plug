@@ -685,6 +685,7 @@ fn test_diagnostic_bundle_exposes_retired_box_discarded_total() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "MirroredBuffer allocation is not supported under Miri")]
 fn test_preinject_rt_status_attaches_canonical_instance() {
     use crate::clap::plugin::shared::preinject_rt_status;
     use neural_amp_modeler_rs::common::spsc::RtStatusFlags;

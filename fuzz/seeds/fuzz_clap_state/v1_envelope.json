@@ -1,0 +1,1 @@
+{"version":1,"params":{"input_gain_db":2.5,"output_gain_db":-3.0,"gate_threshold_db":-40.0,"model_path":null,"bypass":true},"ir_level_policy":"peak-normalized"}

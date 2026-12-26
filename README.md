@@ -393,7 +393,7 @@ The `./utils/` suite automates formatting, static analysis, parity verification,
 | [`utils/ab-opt-ceremony.sh`](utils/ab-opt-ceremony.sh)     | **A/B Optimization Ceremony:** Empirical performance comparison (`plain` vs. `pgo` vs. `pgo+bolt`) on an isolated core prior to canonical build.                                                                  |
 | [`utils/build-release.sh`](utils/build-release.sh)         | **Release Pipeline & Certification:** Compiles release artifacts (`target/dist/`), packages bundles, and certifies canonical receipts (`--certify`).                                                              |
 | [`utils/verify_rt_codegen.sh`](utils/verify_rt_codegen.sh) | **Static Codegen Guard:** Disassembles the CLAP `.so` and asserts zero `malloc`/`free`, zero `div`/`idiv`, and bounded TLS access.                                                                                |
-| [`utils/miri-audit.sh`](utils/miri-audit.sh)               | **Optional UB/Aliasing Audit:** Runs `cargo +nightly miri` over `retired_box`, `GuiHostBridge`, and `quiescence` teardown protocols.                                                                              |
+| [`utils/dynamic-audit.sh`](utils/dynamic-audit.sh)         | **Dynamic Safety Audit (opt-in, nightly):** Runs Miri, ASan, TSan, and `cargo-fuzz` libFuzzer targets (`--only`, `--fuzz-seconds`).                                                                               |
 | [`utils/mod-update.sh`](utils/mod-update.sh)               | **Dependency Maintenance:** Manual toolchain and Cargo dependency upgrade utility.                                                                                                                                |
 
 ### Script Contract & Release Chain

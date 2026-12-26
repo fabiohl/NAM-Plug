@@ -3,4 +3,5 @@
 
 //! Test-only support compiled with the `testing` feature.
 
+pub mod fuzz_hooks;
 pub mod reference_parity;
