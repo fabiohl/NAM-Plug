@@ -241,7 +241,15 @@ fn test_show_failure_rolls_back_only_the_failed_generation() {
         "sibling generation must be the only registered window"
     );
 
+    struct ResetShowFault;
+    impl Drop for ResetShowFault {
+        fn drop(&mut self) {
+            super::thread::TEST_SHOW_FAULT.store(0, AtomicOrdering::Release);
+        }
+    }
+
     for fault in [1u8, 2u8] {
+        let _reset_fault = ResetShowFault;
         super::thread::TEST_SHOW_FAULT.store(fault, AtomicOrdering::Release);
         let failed_gen = next_window_gen_id();
         let outcome = open_window(GuiWindowJob {
@@ -252,9 +260,10 @@ fn test_show_failure_rolls_back_only_the_failed_generation() {
             shared_arc: GuiSharedState::new_test(),
             host: bridge,
         });
-        assert!(
-            outcome.is_err(),
-            "show fault {fault} must surface as an open error"
+        assert_eq!(
+            outcome.err(),
+            Some("Failed to show Slint window"),
+            "show fault {fault} must fail inside show_registered_window()"
         );
         assert_eq!(
             super::thread::TEST_SHOW_FAULT.load(AtomicOrdering::Acquire),

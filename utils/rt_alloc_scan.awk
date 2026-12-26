@@ -95,17 +95,23 @@ BEGIN {
     patterns[33] = "inject_rt_status\\("
     N = 33
     matches = ""
+    saw_cmd_sched = 0
+    cmd_sched_anchor_found = 0
+    for (i = 1; i < ARGC; i++) {
+        if (ARGV[i] ~ /plugin\/command_scheduler\.rs$/) {
+            saw_cmd_sched = 1
+        }
+    }
 }
 
 # Returns `line` with string literals, line comments and block comments
 # replaced by blanks so brace counting is not corrupted by `{`/`}` inside
 # format strings, doc comments, etc.
-function stripped(line,    out, i, n, c, in_str, in_line_cm, in_block_cm) {
+function stripped(line,    out, i, n, c, in_str, in_line_cm) {
     out = ""
     n = length(line)
     in_str = 0
     in_line_cm = 0
-    in_block_cm = 0
     for (i = 1; i <= n; i++) {
         c = substr(line, i, 1)
         if (in_block_cm) {
@@ -193,6 +199,7 @@ FNR == 1 {
     pending_test = 0
     region_depth = 0
     seen_open = 0
+    in_block_cm = 0
     cmd_rt_started = 0
 }
 
@@ -276,6 +283,7 @@ FNR == 1 {
     if (skipping == 0 && FILENAME ~ /plugin\/command_scheduler\.rs$/ && !cmd_rt_started) {
         if ($0 ~ /^impl<'a> CommandConsumer<'a> \{/) {
             cmd_rt_started = 1
+            cmd_sched_anchor_found = 1
         } else {
             next
         }
@@ -293,6 +301,10 @@ FNR == 1 {
 }
 
 END {
+    if (saw_cmd_sched && !cmd_sched_anchor_found) {
+        print "rt_alloc_scan.awk: ERROR: anchor `impl<'a> CommandConsumer<'a> {` not found in command_scheduler.rs (fail-closed)" > "/dev/stderr"
+        exit 1
+    }
     if (matches != "") {
         printf "%s", matches
         exit 1
