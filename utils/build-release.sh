@@ -219,13 +219,11 @@ fi
 phase "env_verify"
 ENV_LOG="$LOG_DIR/build-release-env_verify.log"
 {
-    command -v rustc >/dev/null || { echo "rustc missing"; exit 1; }
     command -v cargo >/dev/null || { echo "cargo missing"; exit 1; }
     command -v nm >/dev/null || { echo "nm missing"; exit 1; }
     command -v readelf >/dev/null || { echo "readelf missing"; exit 1; }
     command -v strip >/dev/null || { echo "strip missing"; exit 1; }
 
-    rustc --version
     cargo --version
 } 2>&1 | tee "$ENV_LOG"
 
@@ -265,28 +263,47 @@ fi
 export CARGO_PROFILE_DIST_STRIP="false"
 export CARGO_PROFILE_BENCH_STRIP="false"
 
-# Parse .cargo/config.toml rustflags using POSIX awk
-CONFIG_RUSTFLAGS=$(awk -F'"' '/^  "-C/ || /^  "-Wl/ || /^  "-/ {if ($2 != "") printf "%s ", $2}' .cargo/config.toml 2>/dev/null || true)
-if [ -z "${CONFIG_RUSTFLAGS:-}" ]; then
-    FAILS+=("rustflags")
-    emit "PHASE: env_verify FAIL cannot extract rustflags from .cargo/config.toml"
+# Pre-build plug_long_receipt tool in dev profile (reused by build-env-audit,
+# capture-compile, tests-long.sh and --certify)
+if ! cargo build --locked --features testing --bin plug_long_receipt >> "$ENV_LOG" 2>&1; then
+    FAILS+=("env_verify")
+    emit "PHASE: env_verify FAIL rc=1 log=$ENV_LOG (failed to build plug_long_receipt)"
+    finish
+    die "cannot build the typed receipt tool (plug_long_receipt)"
+fi
+RECEIPT_BIN="${CARGO_TARGET_DIR:-$PROJECT_DIR/target}/debug/plug_long_receipt"
+
+# Audit build environment & Cargo configs before any artifact compilation.
+# Fails closed on conflicting CARGO_ENCODED_RUSTFLAGS, unprovable wrappers,
+# profile/target-linker overrides, or unparseable external Cargo configs.
+EFFECTIVE_RUSTC=""
+RUST_HOST=""
+CONFIG_RUSTFLAGS=""
+if ! AUDIT_OUT=$("$RECEIPT_BIN" build-env-audit --project-dir "$PROJECT_DIR" 2>>"$ENV_LOG"); then
+    FAILS+=("env_verify")
+    emit "PHASE: env_verify FAIL rc=1 log=$ENV_LOG (build environment audit rejected)"
     finish
     exit 1
 fi
-# The awk extraction above is scope-blind: it also collects `-Ctarget-cpu=x86-64-v3`, which
-# `.cargo/config.toml` scopes to `cfg(target_arch = "x86_64")`. On a non-x86_64 host an explicit
-# `-Ctarget-cpu` discards the default target features (NEON) and crashes LLVM scheduling-model
-# lookups under PGO instrumentation, so the CPU selection is dropped here.
-RUST_HOST="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
-case "$RUST_HOST" in
-    x86_64-*) ;;
-    *) CONFIG_RUSTFLAGS="$(printf '%s' "$CONFIG_RUSTFLAGS" | tr ' ' '\n' | grep -v '^-Ctarget-cpu=' | tr '\n' ' ' || true)" ;;
-esac
+printf '%s\n' "$AUDIT_OUT" >> "$ENV_LOG"
+while IFS='=' read -r k v; do
+    case "$k" in
+        RUSTC_BIN) EFFECTIVE_RUSTC="$v" ;;
+        RUSTC_HOST) RUST_HOST="$v" ;;
+        CONFIG_RUSTFLAGS) CONFIG_RUSTFLAGS="$v" ;;
+    esac
+done <<< "$AUDIT_OUT"
+if [ -z "$EFFECTIVE_RUSTC" ] || [ -z "$CONFIG_RUSTFLAGS" ]; then
+    FAILS+=("env_verify")
+    emit "PHASE: env_verify FAIL rc=1 log=$ENV_LOG (incomplete build-env-audit output)"
+    finish
+    exit 1
+fi
 ORIG_RUSTFLAGS="${RUSTFLAGS:-}"
 BASE_RUSTFLAGS="$CONFIG_RUSTFLAGS $ORIG_RUSTFLAGS"
 
-# Toolchain detection for PGO & BOLT
-RUST_SYSROOT="$(rustc --print sysroot 2>/dev/null || echo "")"
+# Toolchain detection for PGO & BOLT (using the audited effective compiler)
+RUST_SYSROOT="$("$EFFECTIVE_RUSTC" --print sysroot 2>/dev/null || echo "")"
 LLVM_PROFDATA=""
 if [ -n "$RUST_SYSROOT" ] && [ -x "$RUST_SYSROOT/lib/rustlib/$RUST_HOST/bin/llvm-profdata" ]; then
     LLVM_PROFDATA="$RUST_SYSROOT/lib/rustlib/$RUST_HOST/bin/llvm-profdata"
@@ -327,15 +344,6 @@ for candidate in llvm-objdump objdump; do
         break
     fi
 done
-
-# Pre-build plug_long_receipt tool in dev profile (reused by tests-long.sh and --certify)
-if ! cargo build --locked --features testing --bin plug_long_receipt >> "$ENV_LOG" 2>&1; then
-    FAILS+=("env_verify")
-    emit "PHASE: env_verify FAIL rc=1 log=$ENV_LOG (failed to build plug_long_receipt)"
-    finish
-    die "cannot build the typed receipt tool (plug_long_receipt)"
-fi
-RECEIPT_BIN="${CARGO_TARGET_DIR:-$PROJECT_DIR/target}/debug/plug_long_receipt"
 
 CEREMONY_RECEIPT="$LOG_DIR/ab-opt-ceremony-receipt.json"
 CEREMONY_PREFLIGHT_VERDICT=""
@@ -443,24 +451,51 @@ fi
 # -----------------------------------------------------------------------------
 phase "compile_clap"
 COMPILE_LOG="$LOG_DIR/build-release-compile_clap.log"
+COMPILE_PROVENANCE_JSON="$LOG_DIR/build-release-compile-provenance.json"
 PGO_CLAP_TARGET_DIR="$PGO_TARGET_DIR"
+rm -f "$COMPILE_PROVENANCE_JSON"
 
-CLAP_BUILD_RUSTFLAGS="$BASE_RUSTFLAGS -Clink-arg=-Wl,-soname,nam_plug.clap"
+CAPTURE_ARGS=(
+    "capture-compile"
+    "--project-dir" "$PROJECT_DIR"
+    "--target-dir" "$PGO_CLAP_TARGET_DIR"
+    "--profile" "dist"
+    "--soname" "nam_plug.clap"
+    "--out" "$COMPILE_PROVENANCE_JSON"
+)
 if [ "${CEREMONY_PREFLIGHT_VERDICT:-}" = "PGO+BOLT" ]; then
-    CLAP_BUILD_RUSTFLAGS="$CLAP_BUILD_RUSTFLAGS -Clink-arg=-Wl,-q"
+    CAPTURE_ARGS+=("--bolt-relocs")
 fi
 if [ "$PGO_STATUS" = "applied" ] && [ -s "$MERGED_PROFILE" ]; then
-    CLAP_BUILD_RUSTFLAGS="$CLAP_BUILD_RUSTFLAGS -Cprofile-use=$MERGED_PROFILE"
+    CAPTURE_ARGS+=("--pgo-profile" "$MERGED_PROFILE")
 fi
 
-{
-    echo "Compiling CLAP library..."
-    RUSTFLAGS="$CLAP_BUILD_RUSTFLAGS" cargo build --locked --profile dist --target-dir "$PGO_CLAP_TARGET_DIR" --lib
-} 2>&1 | tee "$COMPILE_LOG"
-RC=${PIPESTATUS[0]}
+echo "Compiling CLAP library with rustc invocation capture..." > "$COMPILE_LOG"
+set +e
+CAPTURE_OUT=$("$RECEIPT_BIN" "${CAPTURE_ARGS[@]}" 2>>"$COMPILE_LOG")
+RC=$?
+set -e
+printf '%s\n' "$CAPTURE_OUT" >> "$COMPILE_LOG"
 
-COMPILED_SO="$PGO_CLAP_TARGET_DIR/dist/libnam_plug.so"
-if [ "$RC" -eq 0 ] && [ -f "$COMPILED_SO" ]; then
+COMPILED_SO=""
+PROVENANCE_GAP=""
+while IFS='=' read -r k v; do
+    case "$k" in
+        COMPILED_SO) COMPILED_SO="$v" ;;
+        PROVENANCE_GAP) PROVENANCE_GAP="$v" ;;
+    esac
+done <<< "$CAPTURE_OUT"
+
+if [ "$RC" -eq 0 ] && [ -n "$COMPILED_SO" ] && [ -f "$COMPILED_SO" ] && [ -s "$COMPILE_PROVENANCE_JSON" ]; then
+    if [ -n "$PROVENANCE_GAP" ]; then
+        if [ "$DO_STRICT" -eq 1 ]; then
+            FAILS+=("compile_clap")
+            emit "PHASE: compile_clap FAIL rc=1 log=$COMPILE_LOG ($PROVENANCE_GAP)"
+            finish
+            exit 1
+        fi
+        gap "$PROVENANCE_GAP"
+    fi
     emit "PHASE: compile_clap PASS log=$COMPILE_LOG"
 else
     FAILS+=("compile_clap")
@@ -801,8 +836,8 @@ RECEIPT_ARGS=(
     "--git-branch" "$GIT_BRANCH"
     "--git-dirty" "$GIT_DIRTY"
     "--cargo-lock" "Cargo.lock"
-    "--rustc-version" "$(rustc --version 2>/dev/null || echo 'unknown')"
-    "--rustflags" "$CLAP_BUILD_RUSTFLAGS"
+    "--compile-provenance" "$COMPILE_PROVENANCE_JSON"
+    "--compiled-so" "$COMPILED_SO"
     "--pgo-status" "$PGO_STATUS"
     "--bolt-status" "$BOLT_STATUS"
 )

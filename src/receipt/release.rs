@@ -626,6 +626,13 @@ pub fn evaluate_certification(
                     rustc_version: "unknown".to_string(),
                     rustflags: String::new(),
                     run_id: None,
+                    rustc_vv: None,
+                    cargo_version: None,
+                    target: None,
+                    profile: None,
+                    features: None,
+                    rustc_path: None,
+                    rustc_invocation_observed: None,
                 },
                 EngineProvenance {
                     dependency_type: "unknown".to_string(),

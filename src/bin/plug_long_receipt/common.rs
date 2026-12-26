@@ -12,7 +12,7 @@ use nam_plug::receipt::long_artifact::{ARTIFACT_EXERCISED_KEY, ARTIFACT_PATH_KEY
 
 pub(crate) const DEFAULT_OUT: &str = "target/logs/long-audit-receipt.jsonl";
 
-const VALUE_LESS_FLAGS: &[&str] = &["strict", "package", "install", "certify"];
+const VALUE_LESS_FLAGS: &[&str] = &["strict", "package", "install", "certify", "bolt-relocs"];
 
 pub(crate) fn parse_flags(
     args: &[String],

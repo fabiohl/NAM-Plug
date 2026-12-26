@@ -164,6 +164,27 @@ pub struct PerfCertificationReport {
     /// Relative p50 comparison against a `--reference` report, when supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_check: Option<ReferenceCheck>,
+    /// Build provenance loaded from the artifact's `build-receipt.json` when
+    /// present and SHA-matched to `clap_artifact_sha256`. Never synthesized
+    /// from the runtime environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_provenance: Option<ArtifactBuildProvenance>,
+}
+
+/// Typed build provenance bound to a specific `.clap` binary by SHA-256.
+/// Reuses `nam_plug::receipt::build`'s existing receipt structures without
+/// introducing a parallel provenance schema.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactBuildProvenance {
+    pub receipt_path: String,
+    pub receipt_sha256: String,
+    pub artifact_sha256: String,
+    pub provenance: nam_plug::receipt::build::BuildProvenance,
+    pub engine_provenance: nam_plug::receipt::build::EngineProvenance,
+    pub pgo_applied: bool,
+    pub bolt_applied: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipt_gaps: Vec<String>,
 }
 
 /// Host context captured at measurement time.

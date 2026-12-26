@@ -14,6 +14,7 @@ use nam_plug::receipt::build::{
 use neural_amp_modeler_rs::testing::receipt::now_iso8601;
 
 use crate::common::{die_usage, parse_flags, required, write_file};
+use crate::compile_provenance::load_compile_provenance;
 
 pub(crate) fn cmd_pgo_check(args: &[String]) {
     let flags = match parse_flags(args) {
@@ -119,11 +120,32 @@ pub(crate) fn cmd_build_receipt(args: &[String]) {
         .get("cargo-lock")
         .cloned()
         .unwrap_or_else(|| "Cargo.lock".to_string());
-    let rustc_version = flags
+    let mut rustc_version = flags
         .get("rustc-version")
         .cloned()
         .unwrap_or_else(|| "unknown".to_string());
-    let rustflags = flags.get("rustflags").cloned().unwrap_or_default();
+    // Never invoke rustc/cargo from the receipt emitter environment: omitted
+    // fields stay `None` so an unrecorded build cannot be attested retroactively.
+    let mut rustc_vv = flags
+        .get("rustc-vv")
+        .and_then(|v| BuildProvenance::normalize_recorded(v));
+    let mut cargo_version = flags
+        .get("cargo-version")
+        .and_then(|v| BuildProvenance::normalize_recorded(v));
+    let mut target = flags
+        .get("target")
+        .and_then(|v| BuildProvenance::normalize_recorded(v));
+    let mut profile = flags
+        .get("profile")
+        .and_then(|v| BuildProvenance::normalize_recorded(v));
+    let mut features = flags
+        .get("features")
+        .and_then(|v| BuildProvenance::parse_features(v));
+    let mut rustflags = flags.get("rustflags").cloned().unwrap_or_default();
+    let compile_provenance_path = flags.get("compile-provenance").cloned();
+    let compiled_so_path = flags.get("compiled-so").cloned();
+    let mut rustc_path: Option<String> = None;
+    let mut rustc_invocation_observed: Option<bool> = None;
     let pgo_status = flags
         .get("pgo-status")
         .cloned()
@@ -163,6 +185,74 @@ pub(crate) fn cmd_build_receipt(args: &[String]) {
             if !item.is_empty() {
                 gaps.push(item.to_string());
             }
+        }
+    }
+
+    if let Some(cp_path_str) = compile_provenance_path.as_deref() {
+        let cp = match load_compile_provenance(Path::new(cp_path_str)) {
+            Ok(cp) => cp,
+            Err(e) => {
+                eprintln!("build-receipt: {e}");
+                exit(1);
+            }
+        };
+        let compiled_path_str = compiled_so_path
+            .as_deref()
+            .or(cp.artifact_path.as_deref())
+            .ok_or("missing --compiled-so path for compile provenance check");
+        let compiled_path_str = match compiled_path_str {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("build-receipt: {e}");
+                exit(1);
+            }
+        };
+        let actual_compiled_sha = match hash_file(Path::new(compiled_path_str)) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!(
+                    "build-receipt: failed to hash compiled library {compiled_path_str}: {e}"
+                );
+                exit(1);
+            }
+        };
+        if cp.artifact_sha256.as_deref() != Some(actual_compiled_sha.as_str()) {
+            eprintln!(
+                "build-receipt: compile provenance sha256 ({:?}) != compiled library ({actual_compiled_sha})",
+                cp.artifact_sha256
+            );
+            exit(1);
+        }
+        if cp.observed {
+            if cp.observed_so_sha256.as_deref() != Some(actual_compiled_sha.as_str()) {
+                eprintln!(
+                    "build-receipt: observed rustc output sha256 ({:?}) != compiled library ({actual_compiled_sha})",
+                    cp.observed_so_sha256
+                );
+                exit(1);
+            }
+            rustc_path = cp.rustc_path;
+            rustc_version = cp.rustc_version.unwrap_or_else(|| "unknown".to_string());
+            rustc_vv = cp.rustc_vv;
+            cargo_version = cp.cargo_version;
+            target = cp.target;
+            profile = cp.profile;
+            features = cp.features;
+            rustflags = cp.rustflags.unwrap_or_default();
+            rustc_invocation_observed = Some(true);
+        } else {
+            gaps.push(cp.gap.unwrap_or_else(|| {
+                "provenance_unverified:rustc_invocation_not_observed".to_string()
+            }));
+            rustc_path = None;
+            rustc_version = "unknown".to_string();
+            rustc_vv = None;
+            cargo_version = cp.cargo_version;
+            target = None;
+            profile = cp.profile;
+            features = None;
+            rustflags = "unknown".to_string();
+            rustc_invocation_observed = Some(false);
         }
     }
 
@@ -299,6 +389,13 @@ pub(crate) fn cmd_build_receipt(args: &[String]) {
             rustc_version,
             rustflags,
             run_id,
+            rustc_vv,
+            cargo_version,
+            target,
+            profile,
+            features,
+            rustc_path,
+            rustc_invocation_observed,
         },
         engine_provenance,
         optimizations: BuildOptimizations {

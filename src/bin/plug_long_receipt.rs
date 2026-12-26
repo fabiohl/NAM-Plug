@@ -35,6 +35,8 @@
 mod build_commands;
 #[path = "plug_long_receipt/common.rs"]
 mod common;
+#[path = "plug_long_receipt/compile_provenance.rs"]
+mod compile_provenance;
 #[path = "plug_long_receipt/phase_commands.rs"]
 mod phase_commands;
 #[path = "plug_long_receipt/release_commands.rs"]
@@ -49,6 +51,9 @@ use crate::build_commands::{
     cmd_build_receipt, cmd_build_status, cmd_ceremony_proof, cmd_pgo_check,
 };
 use crate::common::DEFAULT_OUT;
+use crate::compile_provenance::{
+    cmd_build_env_audit, cmd_capture_compile, maybe_run_as_rustc_wrapper,
+};
 use crate::phase_commands::{
     cmd_append, cmd_artifact_status, cmd_summary, cmd_validate, cmd_validate_clap_validator,
     cmd_verify_artifact,
@@ -61,6 +66,7 @@ use crate::release_commands::{
 pub const PLUG_LONG_ROSTER: [&str; 7] = LONG_ROSTER;
 
 fn main() {
+    maybe_run_as_rustc_wrapper();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         print_help();
@@ -73,6 +79,8 @@ fn main() {
         "verify-artifact" => cmd_verify_artifact(&args[1..]),
         "artifact-status" => cmd_artifact_status(&args[1..]),
         "validate-clap-validator" => cmd_validate_clap_validator(&args[1..]),
+        "build-env-audit" => cmd_build_env_audit(&args[1..]),
+        "capture-compile" => cmd_capture_compile(&args[1..]),
         "build-receipt" => cmd_build_receipt(&args[1..]),
         "build-status" => cmd_build_status(&args[1..]),
         "smoke-load" => cmd_smoke_load(&args[1..]),
@@ -107,6 +115,10 @@ fn print_help() {
     println!("  plug_long_receipt verify-artifact --out <file> --artifact <path>");
     println!("  plug_long_receipt artifact-status --out <file> --expected-sha256 <hex>");
     println!("  plug_long_receipt validate-clap-validator --path <report.json>");
+    println!("  plug_long_receipt build-env-audit [--project-dir <dir>]");
+    println!(
+        "  plug_long_receipt capture-compile --target-dir <dir> --out <file> [--project-dir <dir>] [--profile <name>] [--soname <name>] [--bolt-relocs] [--pgo-profile <path>]"
+    );
     println!("  plug_long_receipt build-receipt [--out <file>] [--artifact <path>] [options...]");
     println!("  plug_long_receipt build-status --receipt <file> [--run-id <id>]");
     println!("  plug_long_receipt pgo-check --receipt <file> [--log <file>]");

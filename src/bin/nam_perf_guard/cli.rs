@@ -3,17 +3,19 @@
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use super::host::sha256_of;
 use super::measure::measure_scenario_with;
+use super::provenance::{compare_build_provenance, parse_allow_diff, resolve_side_provenance};
 use super::reference::{ReferenceSelection, select_reference_bytes};
 use super::scenarios::scenario_configs;
 use super::types::{
-    PerfCertificationReport, SMOKE_MEASUREMENT_CYCLES, SMOKE_WARMUP_CYCLES, ScenarioPerfMetrics,
+    ArtifactBuildProvenance, PerfCertificationReport, SMOKE_MEASUREMENT_CYCLES,
+    SMOKE_WARMUP_CYCLES, ScenarioPerfMetrics,
 };
 
 pub(crate) fn usage() -> ! {
@@ -26,7 +28,8 @@ pub(crate) fn usage() -> ! {
          nam_perf_guard select-reference --clap <path-to-.clap> --reference <reference.json> \
          [--candidate <previous-report.json>]\n  \
          nam_perf_guard compare --clap-a <a.clap> --report-a <a.json> --clap-b <b.clap> --report-b <b.json> \
-         [--out <comparison.json>]\n  \
+         [--build-receipt-a <a-build-receipt.json>] [--build-receipt-b <b-build-receipt.json>] \
+         [--allow-diff <field[,field...]>] [--out <comparison.json>]\n  \
          nam_perf_guard contract (--check|--save) [<contract.json>]"
     );
     std::process::exit(1);
@@ -246,6 +249,8 @@ pub(crate) struct CompareSide {
     clap_sha256: String,
     report_path: String,
     report_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build_provenance: Option<ArtifactBuildProvenance>,
 }
 
 #[derive(Serialize)]
@@ -269,6 +274,8 @@ pub(crate) struct CompareReport {
     status: &'static str,
     failures: Vec<String>,
     gaps: Vec<String>,
+    declared_diffs: Vec<String>,
+    observed_build_diffs: Vec<String>,
     a: CompareSide,
     b: CompareSide,
     scenarios: Vec<ComparedScenario>,
@@ -278,6 +285,7 @@ pub(crate) fn load_compare_side(
     label: &str,
     clap: &Path,
     report: &Path,
+    explicit_build_receipt: Option<&Path>,
 ) -> Result<(CompareSide, PerfCertificationReport), String> {
     let clap_sha256 = sha256_of(clap).map_err(|e| format!("{label}: cannot hash artifact: {e}"))?;
     let bytes = fs::read(report)
@@ -297,11 +305,19 @@ pub(crate) fn load_compare_side(
     if parsed.overall_status == "FAIL" {
         return Err(format!("report_status_failed:{label}"));
     }
+    let build_provenance = resolve_side_provenance(
+        label,
+        clap,
+        &clap_sha256,
+        parsed.build_provenance.as_ref(),
+        explicit_build_receipt,
+    )?;
     let side = CompareSide {
         clap_path: clap.display().to_string(),
         clap_sha256,
         report_path: report.display().to_string(),
         report_sha256,
+        build_provenance,
     };
     Ok((side, parsed))
 }
@@ -428,33 +444,49 @@ pub(crate) fn compare_hosts(
 }
 
 /// Paired A/B comparison of two shipped `.clap` artifacts. Each artifact is
-/// checked against its own report (exact SHA-256). The output is a comparison,
-/// never a certification or a reference promotion: `certify` and
-/// `select-reference` keep their same-artifact identity rule.
+/// checked against its own report (exact SHA-256) and, when present, its
+/// build provenance receipt (`build-receipt.json` embedded in the report,
+/// passed via `--build-receipt-{a,b}`, or discovered beside the artifact).
+/// The output is a comparison, never a certification or a reference promotion:
+/// `certify` and `select-reference` keep their same-artifact identity rule.
 ///
-/// Exit codes: 0 `COMPARABLE`, 3 `GAP` (incomparable, missing statistics or
-/// unrecorded provenance; ratios are informative only), 1 `FAIL` (identity,
-/// status or I/O failure).
+/// Exit codes: 0 `COMPARABLE` (complete provenance and matching invariants
+/// except declared `--allow-diff` entries), 3 `GAP` (missing/incomplete/dirty
+/// provenance, undeclared build mismatch, incomparable host/scenarios or same
+/// artifact; ratios are informative only), 1 `FAIL` (artifact/receipt identity
+/// mismatch, invalid schema, failed report or I/O failure).
 pub(crate) fn run_compare(args: &[String]) -> ExitCode {
     let mut paths: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut out_path: Option<PathBuf> = None;
+    let mut allowed_diffs: BTreeSet<String> = BTreeSet::new();
     let mut i = 1;
     while i < args.len() {
         let flag = args[i].as_str();
-        let value = match flag {
-            "--clap-a" | "--report-a" | "--clap-b" | "--report-b" | "--out" => {
+        match flag {
+            "--clap-a" | "--report-a" | "--clap-b" | "--report-b" | "--build-receipt-a"
+            | "--build-receipt-b" | "--out" => {
                 i += 1;
                 if i >= args.len() {
                     usage();
                 }
-                PathBuf::from(&args[i])
+                let value = PathBuf::from(&args[i]);
+                if flag == "--out" {
+                    out_path = Some(value);
+                } else {
+                    paths.insert(flag.trim_start_matches("--").to_string(), value);
+                }
+            }
+            "--allow-diff" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                if let Err(err) = parse_allow_diff(&args[i], &mut allowed_diffs) {
+                    eprintln!("❌ FATAL: {err}");
+                    return ExitCode::from(1);
+                }
             }
             _ => usage(),
-        };
-        if flag == "--out" {
-            out_path = Some(value);
-        } else {
-            paths.insert(flag.trim_start_matches("--").to_string(), value);
         }
         i += 1;
     }
@@ -465,10 +497,12 @@ pub(crate) fn run_compare(args: &[String]) -> ExitCode {
         get("clap-b"),
         get("report-b"),
     );
+    let receipt_a = paths.get("build-receipt-a").map(PathBuf::as_path);
+    let receipt_b = paths.get("build-receipt-b").map(PathBuf::as_path);
 
     let mut failures = Vec::new();
-    let side_a = load_compare_side("a", &clap_a, &report_a);
-    let side_b = load_compare_side("b", &clap_b, &report_b);
+    let side_a = load_compare_side("a", &clap_a, &report_a, receipt_a);
+    let side_b = load_compare_side("b", &clap_b, &report_b, receipt_b);
     let (sa, ra, sb, rb) = match (side_a, side_b) {
         (Ok((sa, ra)), Ok((sb, rb))) => (sa, ra, sb, rb),
         (ea, eb) => {
@@ -479,12 +513,19 @@ pub(crate) fn run_compare(args: &[String]) -> ExitCode {
     };
 
     let mut gaps = Vec::new();
+    let mut observed_build_diffs = Vec::new();
     if sa.clap_sha256 == sb.clap_sha256 {
         gaps.push("same_artifact".to_string());
     }
     let scenarios = compare_scenarios(&ra, &rb, &mut gaps);
     compare_hosts(&ra, &rb, &mut gaps);
-    gaps.push("toolchain_profile_not_recorded".to_string());
+    compare_build_provenance(
+        sa.build_provenance.as_ref(),
+        sb.build_provenance.as_ref(),
+        &allowed_diffs,
+        &mut observed_build_diffs,
+        &mut gaps,
+    );
 
     let status = if !failures.is_empty() {
         "FAIL"
@@ -493,12 +534,15 @@ pub(crate) fn run_compare(args: &[String]) -> ExitCode {
     } else {
         "COMPARABLE"
     };
+    let declared_diffs: Vec<String> = allowed_diffs.into_iter().collect();
     let report = CompareReport {
-        schema_version: "1.0",
+        schema_version: "1.1",
         scope: "comparison_only_not_certification",
         status,
         failures,
         gaps,
+        declared_diffs,
+        observed_build_diffs,
         a: sa,
         b: sb,
         scenarios,
@@ -530,8 +574,22 @@ pub(crate) fn run_compare(args: &[String]) -> ExitCode {
         }
     }
     println!(
-        "COMPARE: status={status} gaps={} scope={}",
-        report.gaps.join(","),
+        "COMPARE: status={status} gaps={} declared_diffs={} observed_build_diffs={} scope={}",
+        if report.gaps.is_empty() {
+            "none".to_string()
+        } else {
+            report.gaps.join(",")
+        },
+        if report.declared_diffs.is_empty() {
+            "none".to_string()
+        } else {
+            report.declared_diffs.join(",")
+        },
+        if report.observed_build_diffs.is_empty() {
+            "none".to_string()
+        } else {
+            report.observed_build_diffs.join(",")
+        },
         report.scope
     );
     match status {

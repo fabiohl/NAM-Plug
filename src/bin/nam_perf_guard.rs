@@ -42,6 +42,8 @@ mod host;
 mod measure;
 #[path = "nam_perf_guard/probe.rs"]
 mod probe;
+#[path = "nam_perf_guard/provenance.rs"]
+mod provenance;
 #[path = "nam_perf_guard/reference.rs"]
 mod reference;
 #[path = "nam_perf_guard/scenarios.rs"]
@@ -62,6 +64,7 @@ use self::host::*;
 use self::measure::*;
 #[cfg(test)]
 use self::probe::{evaluate_probe_output, fill_probe_signal};
+use self::provenance::{discover_sidecar_receipt, load_verified_build_receipt};
 use self::reference::*;
 use self::scenarios::*;
 use self::time::*;
@@ -180,6 +183,18 @@ fn main() -> ExitCode {
             eprintln!("❌ FATAL: Failed to hash CLAP artifact: {err}");
             return ExitCode::from(1);
         }
+    };
+    let build_provenance = match discover_sidecar_receipt(&clap_target) {
+        Some(receipt_path) => {
+            match load_verified_build_receipt("certify", &receipt_path, &clap_sha) {
+                Ok(prov) => Some(prov),
+                Err(err) => {
+                    eprintln!("❌ FATAL: {err}");
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        None => None,
     };
 
     println!("========================================================================");
@@ -431,6 +446,7 @@ fn main() -> ExitCode {
         scenarios: results,
         host,
         reference_check,
+        build_provenance,
     };
 
     let target_out =

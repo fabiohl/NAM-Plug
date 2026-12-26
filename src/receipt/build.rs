@@ -45,6 +45,62 @@ pub struct BuildProvenance {
     pub rustflags: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// Full output of `rustc -Vv` captured at build time (normalized LF, trimmed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rustc_vv: Option<String>,
+    /// Output of `cargo -Vv` (or `cargo --version`) captured at build time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cargo_version: Option<String>,
+    /// Cargo target triple compiled for this artifact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Cargo profile used to compile this artifact (e.g. `dist`, `release`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Sorted, deduplicated list of explicit Cargo features enabled for this artifact.
+    /// `Some([])` means an empty feature set was explicitly recorded; `None` means unrecorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<String>>,
+    /// Canonical path of the `rustc` binary actually invoked by Cargo when observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rustc_path: Option<String>,
+    /// `Some(true)` only when compiler, target, profile, features, and flags were
+    /// directly observed from Cargo's `rustc` invocation under an audited build
+    /// environment. Legacy or unverified receipts stay `None`/`Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rustc_invocation_observed: Option<bool>,
+}
+
+impl BuildProvenance {
+    /// Parses a comma-separated feature list into a canonical sorted, deduplicated vector.
+    /// Returns `None` when the raw marker explicitly says `unknown`.
+    pub fn parse_features(raw: &str) -> Option<Vec<String>> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("unknown") {
+            return None;
+        }
+        let mut features: Vec<String> = trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map(str::to_string)
+            .collect();
+        features.sort();
+        features.dedup();
+        Some(features)
+    }
+
+    /// Normalizes a captured provenance string (CRLF -> LF, trimmed).
+    /// Empty strings and `"unknown"` return `None` so missing data never looks recorded.
+    pub fn normalize_recorded(raw: &str) -> Option<String> {
+        let normalized = raw.replace("\r\n", "\n");
+        let trimmed = normalized.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown") {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
