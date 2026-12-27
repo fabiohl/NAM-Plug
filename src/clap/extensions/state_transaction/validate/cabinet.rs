@@ -21,7 +21,7 @@ pub(crate) fn load_cabsim_from_verified_bytes(
     _host_rate: u32,
     sys: &neural_amp_modeler_rs::common::diagnostics::SystemSnapshot,
     path_for_log: &Path,
-) -> Result<Box<CabSimLoadedIr>, Box<NamDiagnostic>> {
+) -> Result<CabSimLoadedIr, Box<NamDiagnostic>> {
     CabSimLoadedIr::load_from_memory(
         data,
         0,
