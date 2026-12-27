@@ -208,7 +208,7 @@ mod tests {
         //    rejects it (honestly, at create-time) when DISPLAY is
         //    unset (e.g. headless CI).
         {
-            let has_display = std::env::var_os("DISPLAY").is_some();
+            let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
             let created = gui_ext.create(
                 &handle,
                 GuiConfiguration {
@@ -435,7 +435,7 @@ mod tests {
     #[ignore = "requires dedicated X11 display server and mutates process environment"]
     fn gui_x11_headless_floating_window_lifecycle() {
         assert!(
-            std::env::var("DISPLAY").is_ok(),
+            std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()),
             "DISPLAY environment variable not set. \
              Start Xvfb first: Xvfb :99 -screen 0 1024x768x24 &; export DISPLAY=:99"
         );
@@ -512,7 +512,7 @@ mod tests {
     #[ignore = "requires dedicated X11 display server connection"]
     fn gui_x11_headless_clipboard_works() {
         assert!(
-            std::env::var("DISPLAY").is_ok(),
+            std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()),
             "DISPLAY environment variable not set. \
              Start Xvfb first: Xvfb :99 -screen 0 1024x768x24 &; export DISPLAY=:99"
         );

@@ -569,7 +569,7 @@ fn gui_lifecycle_reopen_after_user_closed_returns_ok() {
 #[ignore = "requires a dedicated X11 display server (Xvfb) and mutates process env"]
 fn gui_x11_lifecycle_hide_after_show_with_real_window() {
     assert!(
-        std::env::var("DISPLAY").is_ok(),
+        std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()),
         "DISPLAY not set; start Xvfb before running this test"
     );
     // SAFETY: setting these process-wide variables is confined to this ignored,
@@ -638,7 +638,7 @@ fn gui_x11_lifecycle_hide_after_show_with_real_window() {
 fn gui_x11_embedded_open_close_cycles_no_leak() {
     use x11rb::protocol::xproto::ConnectionExt as _;
     assert!(
-        std::env::var("DISPLAY").is_ok(),
+        std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()),
         "DISPLAY not set; start Xvfb before running this test"
     );
     // SAFETY: settings confined to this ignored display-only test.

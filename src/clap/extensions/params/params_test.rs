@@ -179,9 +179,9 @@ fn test_four_enum_parameters_flags_and_distinct_text_in_domain() {
     }
 }
 
-/// T-D.1 (c): Não-regressão de parâmetros — snapshot completo dos 9 parâmetros (IDs 0–8),
-/// `count() == 9`, min/max/default e `get_value` inalterados.
-/// `Active Model` (ID 4) continua estritamente `IS_READONLY` (sem `IS_ENUM`, sem `IS_STEPPED`).
+/// Parameter non-regression snapshot: verifies all 19 parameters (IDs 0–18),
+/// `count() == 19`, unchanged min/max/default ranges and `get_value`, and that
+/// `Active Model` (ID 4) stays strictly `IS_READONLY` (without `IS_ENUM` or `IS_STEPPED`).
 #[test]
 fn test_parameters_non_regression_snapshot() {
     let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
