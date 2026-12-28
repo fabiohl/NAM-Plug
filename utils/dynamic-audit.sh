@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # dynamic-audit.sh — Out-of-band Miri, ASan, TSan and Fuzz dynamic audit. Classe D.
 # Uso: utils/dynamic-audit.sh [--only <fase[,…]>] [--fuzz-seconds <n>]
-# Orçamento: 235  # +35: assert_miri_many_seeds, llvm-symbolizer, asan-suppressions, asan-build-lib, tsan-processor note
+# Orçamento: 245  # +45: assert_miri_many_seeds, llvm-symbolizer, asan-suppressions, asan-build-lib, ignored GC stress targets
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -eEuo pipefail
 cd "$(dirname "$0")/.."
@@ -57,8 +57,8 @@ ARCH_FLAGS=""
 [ "$HOST_ARCH" = "x86_64" ] && ARCH_FLAGS="-Ctarget-cpu=x86-64-v3"
 SYM_BIN="$(command -v llvm-symbolizer || command -v llvm-symbolizer-22 || command -v llvm-symbolizer-21 || command -v llvm-symbolizer-20 || command -v llvm-symbolizer-19 || command -v llvm-symbolizer-18 || true)"
 XVFB_PREFIX=()
-if [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
-  XVFB_PREFIX=(xvfb-run -a)
+if [ "${NAM_GUI_DEDICATED_X11:-0}" != "1" ] && command -v xvfb-run >/dev/null 2>&1; then
+  XVFB_PREFIX=(env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe xvfb-run -a --server-args="-screen 0 1280x800x24")
 fi
 
 fail_closed() {
@@ -146,7 +146,7 @@ phase_asan() {
   require_nightly rust-src || fail_closed $? "asan-preflight" "missing nightly/rust-src"
   local host_triple asan_flags asan_opts
   host_triple="$(rustc +nightly -vV | sed -n 's/^host: //p')"
-  asan_flags="${ARCH_FLAGS:+$ARCH_FLAGS }-Zsanitizer=address -Copt-level=1 -Cdebuginfo=1 -Cforce-frame-pointers=yes -Clink-arg=-Wl,--export-dynamic"
+  asan_flags="${ARCH_FLAGS:+$ARCH_FLAGS }-Zsanitizer=address -Copt-level=1 -Cdebug-assertions=on -Cdebuginfo=1 -Cforce-frame-pointers=yes -Clink-arg=-Wl,--export-dynamic"
   asan_opts="detect_leaks=0:detect_stack_use_after_return=1:strict_string_checks=1:halt_on_error=1:abort_on_error=1"
   [ -f "$PWD/utils/asan-suppressions.txt" ] && asan_opts="${asan_opts}:suppressions=$PWD/utils/asan-suppressions.txt"
   export CARGO_TARGET_DIR="$PWD/target/dynamic-audit/asan"
@@ -160,6 +160,13 @@ phase_asan() {
     ${SYM_BIN:+ASAN_SYMBOLIZER_PATH="$SYM_BIN"} \
     ${XVFB_PREFIX[@]+"${XVFB_PREFIX[@]}"} cargo +nightly test --locked -Zbuild-std \
       --target "$host_triple" --lib --tests --features testing --no-fail-fast
+  run_logged_phase "asan-gc-stress" 3 env \
+    CARGO_BUILD_WARNINGS=allow RUSTFLAGS="$asan_flags" ASAN_OPTIONS="$asan_opts" \
+    CLAP_PLUGIN_UNDER_TEST="$asan_so" \
+    ${SYM_BIN:+ASAN_SYMBOLIZER_PATH="$SYM_BIN"} \
+    ${XVFB_PREFIX[@]+"${XVFB_PREFIX[@]}"} cargo +nightly test --locked -Zbuild-std \
+      --target "$host_triple" --lib clap::processor::tests::processor_gc_stress_test --features testing \
+      --no-fail-fast -- --include-ignored
 }
 
 phase_tsan() {
@@ -168,7 +175,7 @@ phase_tsan() {
   require_nightly rust-src || fail_closed $? "tsan-preflight" "missing nightly/rust-src"
   local host_triple tsan_flags tsan_opts
   host_triple="$(rustc +nightly -vV | sed -n 's/^host: //p')"
-  tsan_flags="${ARCH_FLAGS:+$ARCH_FLAGS }-Zsanitizer=thread -Copt-level=1 -Cdebuginfo=1 -Cforce-frame-pointers=yes"
+  tsan_flags="${ARCH_FLAGS:+$ARCH_FLAGS }-Zsanitizer=thread -Copt-level=1 -Cdebug-assertions=on -Cdebuginfo=1 -Cforce-frame-pointers=yes"
   tsan_opts="halt_on_error=1:second_deadlock_stack=1:history_size=7"
   [ -f "$PWD/utils/tsan-suppressions.txt" ] && tsan_opts="${tsan_opts}:suppressions=$PWD/utils/tsan-suppressions.txt"
   export CARGO_TARGET_DIR="$PWD/target/dynamic-audit/tsan"
@@ -182,9 +189,10 @@ phase_tsan() {
   }
   run_tsan_target "tsan-plugin"         82  --lib clap::plugin
   run_tsan_target "tsan-gui"            30  --lib clap::gui
-  # test_two_phase_reset_containment_parity_and_convergence checks a wall-clock
-  # prewarm step budget that shifts under ~10x TSan slowdown (covered by ASan).
-  run_tsan_target "tsan-processor"      340 --lib clap::processor -- --test-threads=1 --skip test_two_phase_reset_containment_parity_and_convergence
+  # `-Cdebug-assertions=on` keeps `prewarm_static = true` so reset convergence
+  # counts remain deterministic even under ~10x TSan slowdown.
+  run_tsan_target "tsan-processor"      340 --lib clap::processor -- --test-threads=1
+  run_tsan_target "tsan-processor-gc"   3   --lib clap::processor::tests::processor_gc_stress_test -- --include-ignored
   run_tsan_target "tsan-quiescence"     1   --test clap_quiescence_test
   run_tsan_target "tsan-e0-containment" 6   --test clap_e0_containment_test
   run_tsan_target "tsan-cabinet-slot"   4   --test cabinet_slot_and_bypass_test
@@ -200,6 +208,7 @@ phase_fuzz() {
   PHASE_NAME="fuzz-preflight"
   require_nightly fuzz rust-src || fail_closed $? "fuzz-preflight" "missing nightly/fuzz/rust-src"
   [ -f "fuzz/Cargo.toml" ] || fail_closed 2 "fuzz-preflight" "missing fuzz/Cargo.toml"
+  unset CARGO_TARGET_DIR
   local spec t dict_file seed_dir log pst rc trc
   for spec in fuzz_clap_state:clap_state.dict fuzz_cab_nam:cab_nam.dict fuzz_param_events:; do
     t="${spec%%:*}"; dict_file="${spec#*:}"

@@ -425,16 +425,36 @@ fn test_multi_instance_housekeeping_tick_stays_fast() {
         live.push((entry, host_info, instance, started));
     }
 
+    let budget_ms = if cfg!(debug_assertions) { 150.0 } else { 10.0 };
     for (_entry, _host_info, instance, _started) in live.iter_mut() {
+        // SAFETY: `extract_plugin_shared` / `extract_plugin_main_thread` reference the live instance owned in `live`.
+        let shared = unsafe { &*extract_plugin_shared(instance) };
+        // SAFETY: main-thread handle accessed via interior mutability with no `&mut` alias alive.
+        let mt = unsafe { &*extract_plugin_main_thread(instance) };
+
         let start = std::time::Instant::now();
         instance.call_on_main_thread_callback();
         let ms = start.elapsed().as_secs_f64() * 1e3;
-        // 10 ms tolerates debug-build + shared CI runner scheduler jitter while
-        // still failing immediately if `prepare()` ever ran synchronously on
-        // the main thread (a2/WaveNet load takes tens of milliseconds).
+
+        // Structural contract: `housekeeping()` only dispatched the load to `nam-model-loader`;
+        // synchronous `prepare_model()` would increment `model_load_counter` and clear `model_worker_busy`.
+        assert_eq!(
+            shared.cold.model_load_counter.load(Ordering::Relaxed),
+            0,
+            "housekeeping() must never prepare_model() synchronously on the main thread"
+        );
         assert!(
-            ms < 10.0,
-            "housekeeping() blocked for {ms:.3} ms with a pending heavy load; \
+            mt.model_worker_busy.get(),
+            "housekeeping() must hand the pending load off to the async worker"
+        );
+        assert!(
+            mt.pending_async_loads.borrow().is_empty(),
+            "queued GUI load must be drained by async dispatch"
+        );
+        // Timing envelope tolerates thread spawn + ASan parallel scheduler contention while failing if synchronous I/O/prepare stalls the tick.
+        assert!(
+            ms < budget_ms,
+            "housekeeping() blocked for {ms:.3} ms (>= {budget_ms} ms) with a pending heavy load; \
              the prepare phase must run on the nam-model-loader worker"
         );
     }

@@ -54,6 +54,8 @@ impl<'a> NamClapMainThread<'a> {
 
         // Publish the process-global crash telemetry using
         // `try_write` so this main-thread path never blocks on a panic report.
+        #[cfg(test)]
+        let _active_telem_guard = crate::clap::test_util::lock_active_telemetry_shared();
         if let Ok(mut active_name) =
             neural_amp_modeler_rs::common::diagnostics::ACTIVE_MODEL_NAME.try_write()
         {
@@ -67,6 +69,8 @@ impl<'a> NamClapMainThread<'a> {
         }
         neural_amp_modeler_rs::common::diagnostics::ACTIVE_SAMPLE_RATE
             .store(metadata.sample_rate, Ordering::Relaxed);
+        #[cfg(test)]
+        drop(_active_telem_guard);
 
         *lock_cold(&self.shared.cold.ui_model_metadata, "ui_model_metadata") = Some(metadata);
         *lock_cold(&self.shared.cold.ui_model_info, "ui_model_info") = Some(model_info);

@@ -20,7 +20,13 @@ use super::thread::drain_jobs_on_gui_thread;
 /// documented in `docs/testing.md`.
 pub(crate) const OPEN_WINDOW_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Bounded wait for `CloseWindow` acknowledgement or worker shutdown join.
+/// Bounded wait for `CloseWindow` acknowledgement on the single GUI worker
+/// thread, matching `OPEN_WINDOW_TIMEOUT` so a teardown queued right behind a
+/// first FemtoVG/GL draw does not time out prematurely under heavy load.
+pub(crate) const CLOSE_WINDOW_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bounded wait for worker shutdown join on plugin unload.
+#[cfg(not(test))]
 pub(crate) const TEARDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Monotonic identifier assigned to each window generation across the process.

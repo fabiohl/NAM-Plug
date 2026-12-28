@@ -160,11 +160,11 @@ pub(crate) fn close_window(gen_id: WindowGenId) {
     {
         return;
     }
-    if rx.recv_timeout(TEARDOWN_JOIN_TIMEOUT).is_err() {
+    if rx.recv_timeout(CLOSE_WINDOW_TIMEOUT).is_err() {
         log::warn!(
             "NAM-Plug: CloseWindow({gen_id:?}) timed out after {:?} \
              (alive_fence guards any residual callbacks)",
-            TEARDOWN_JOIN_TIMEOUT
+            CLOSE_WINDOW_TIMEOUT
         );
     }
 }

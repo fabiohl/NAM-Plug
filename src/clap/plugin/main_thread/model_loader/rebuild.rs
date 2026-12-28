@@ -202,10 +202,20 @@ fn resolve_rebuild_factor(
                 build: None,
             };
         }
-        log::warn!(
-            "NAM-Plug: SRI oversampling bank skipped — no retained model data; \
-             falling back to the half-band oversampler"
-        );
+        let has_loaded_model =
+            crate::clap::plugin::lock::lock_cold(&cold.ui_model_info, "ui_model_info").is_some();
+        if has_loaded_model {
+            log::warn!(
+                "NAM-Plug: SRI oversampling bank skipped — no retained model data; \
+                 falling back to the half-band oversampler"
+            );
+        } else {
+            log::debug!(
+                "NAM-Plug: SRI oversampling bank deferred — no model loaded; \
+                 keeping requested factor {}",
+                requested.to_f32()
+            );
+        }
         return RebuildFactorResolution {
             factor: requested,
             build: None,

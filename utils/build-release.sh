@@ -272,6 +272,13 @@ if ! cargo build --locked --features testing --bin plug_long_receipt >> "$ENV_LO
     die "cannot build the typed receipt tool (plug_long_receipt)"
 fi
 RECEIPT_BIN="${CARGO_TARGET_DIR:-$PROJECT_DIR/target}/debug/plug_long_receipt"
+if [ "$DO_STRICT" -eq 1 ] && ! "$RECEIPT_BIN" engine-check --strict >> "$ENV_LOG" 2>&1; then
+    echo "ERROR: --strict rejected unpinned or dirty engine provenance (see $ENV_LOG)" >&2
+    FAILS+=("env_verify")
+    emit "PHASE: env_verify FAIL rc=1 log=$ENV_LOG (unpinned or dirty engine)"
+    finish
+    exit 1
+fi
 
 # Audit build environment & Cargo configs before any artifact compilation.
 # Fails closed on conflicting CARGO_ENCODED_RUSTFLAGS, unprovable wrappers,
@@ -878,7 +885,7 @@ if [ "$RC" -eq 0 ] && [ "$TRC" -eq 0 ]; then
     printf '%s\n' "$NAM_RUN_ID" > "$LOG_DIR/build-run-id"
     if [ -f "$BUILD_RECEIPT" ]; then
         if ! status_output=$("$RECEIPT_BIN" build-status --receipt "$BUILD_RECEIPT" --run-id "$NAM_RUN_ID" 2>>"$RECEIPT_LOG"); then
-            rm -f "$BUILD_RECEIPT"
+            rm -f "$BUILD_RECEIPT" "$CLAP_TARGET" "$CLAP_SHA_FILE" "${TARBALL_PATH:-}" "${FLATPAK_PATH:-}" "${FLATPAK_COMPAT_PATH:-}"
             FAILS+=("build_receipt")
             emit "PHASE: build_receipt FAIL rc=1 log=$RECEIPT_LOG"
             finish
@@ -896,7 +903,7 @@ if [ "$RC" -eq 0 ] && [ "$TRC" -eq 0 ]; then
     emit "PHASE: build_receipt PASS log=$RECEIPT_LOG"
 else
     [ "$RC" -eq 0 ] && RC="$TRC"
-    rm -f "$BUILD_RECEIPT"
+    rm -f "$BUILD_RECEIPT" "$CLAP_TARGET" "$CLAP_SHA_FILE" "${TARBALL_PATH:-}" "${FLATPAK_PATH:-}" "${FLATPAK_COMPAT_PATH:-}"
     FAILS+=("build_receipt")
     emit "PHASE: build_receipt FAIL rc=$RC log=$RECEIPT_LOG"
     finish

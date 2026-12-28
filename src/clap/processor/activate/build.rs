@@ -989,8 +989,12 @@ impl<'a> NamClapProcessor<'a> {
                 .current_latency
                 .store(initial_latency, Ordering::Relaxed);
             shared.cold.sample_rate.store(host_rate, Ordering::Relaxed);
+            #[cfg(test)]
+            let _active_telem_guard = crate::clap::test_util::lock_active_telemetry_shared();
             neural_amp_modeler_rs::common::diagnostics::ACTIVE_SAMPLE_RATE
                 .store(host_rate, Ordering::Relaxed);
+            #[cfg(test)]
+            drop(_active_telem_guard);
             shared
                 .cold
                 .buffer_size

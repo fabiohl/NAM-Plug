@@ -326,6 +326,64 @@ pub fn load_plugin_state(instance: &mut PluginInstance<TestHost>, params: &Proce
 /// concurrent log-flooding tests from evicting or filtering assertions.
 pub static TEST_LOGGER_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Serializes unit tests that inspect the process-global `ACTIVE_MODEL_*` /
+/// `ACTIVE_SAMPLE_RATE` crash telemetry against concurrent `load_model` / `activate`
+/// calls without serializing normal parallel test runs (shared readers run concurrently;
+/// only the exclusive asserting test takes a write lock and bypasses its own read guard).
+#[cfg(test)]
+static ACTIVE_TELEMETRY_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+#[cfg(test)]
+static NEXT_TELEM_THREAD_TAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+#[cfg(test)]
+static EXCLUSIVE_TELEM_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+fn telemetry_thread_tag() -> u64 {
+    std::thread_local! {
+        static TAG: u64 = NEXT_TELEM_THREAD_TAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    TAG.with(|&tag| tag)
+}
+
+/// Shared read guard acquired around test-time writes to `ACTIVE_MODEL_*` / `ACTIVE_SAMPLE_RATE`.
+#[cfg(test)]
+pub(crate) fn lock_active_telemetry_shared() -> Option<std::sync::RwLockReadGuard<'static, ()>> {
+    if EXCLUSIVE_TELEM_OWNER.load(std::sync::atomic::Ordering::Acquire) == telemetry_thread_tag() {
+        return None;
+    }
+    Some(
+        ACTIVE_TELEMETRY_GATE
+            .read()
+            .unwrap_or_else(|e| e.into_inner()),
+    )
+}
+
+/// Exclusive write guard for tests asserting process-global `ACTIVE_MODEL_*` state.
+#[cfg(test)]
+pub(crate) struct ActiveTelemetryExclusiveGuard {
+    _write_guard: std::sync::RwLockWriteGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl ActiveTelemetryExclusiveGuard {
+    pub(crate) fn acquire() -> Self {
+        let write_guard = ACTIVE_TELEMETRY_GATE
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        EXCLUSIVE_TELEM_OWNER.store(telemetry_thread_tag(), std::sync::atomic::Ordering::Release);
+        Self {
+            _write_guard: write_guard,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for ActiveTelemetryExclusiveGuard {
+    fn drop(&mut self) {
+        EXCLUSIVE_TELEM_OWNER.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Snapshots the global `LogBuffer` and asserts it contains a message
 /// matching `expected`. Returns the full snapshot for further inspection.
 pub fn assert_log_buffer_contains(expected: &str) {

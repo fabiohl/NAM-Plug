@@ -83,6 +83,8 @@ impl<'a> NamClapMainThread<'a> {
             .store(0, Ordering::Relaxed);
 
         // Clear the process-global crash telemetry for the now-empty slot.
+        #[cfg(test)]
+        let _active_telem_guard = crate::clap::test_util::lock_active_telemetry_shared();
         if let Ok(mut active_name) =
             neural_amp_modeler_rs::common::diagnostics::ACTIVE_MODEL_NAME.try_write()
         {
@@ -94,6 +96,8 @@ impl<'a> NamClapMainThread<'a> {
             *active_info = None;
         }
         neural_amp_modeler_rs::common::diagnostics::ACTIVE_SAMPLE_RATE.store(0, Ordering::Relaxed);
+        #[cfg(test)]
+        drop(_active_telem_guard);
 
         if buffer_size > 0 {
             let new_resampler = Box::new(NamResampler::new(host_rate, host_rate).map_err(|e| {

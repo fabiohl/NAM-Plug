@@ -550,6 +550,7 @@ fn test_overload_warning_uses_peak_when_ewma_decayed_to_zero() {
 // telemetry consumed by the crash report.
 #[test]
 fn test_successful_load_publishes_active_model_telemetry() {
+    let _active_exclusive = crate::clap::test_util::ActiveTelemetryExclusiveGuard::acquire();
     let _guard = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
 
     use crate::clap::host_harness::{self, extract_plugin_main_thread};

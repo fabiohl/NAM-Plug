@@ -132,7 +132,11 @@ required-features = ["testing"]
 
 [features]
 default = []
-testing = ["NeuralAmpModeler-rs/testing", "dep:clack-host", "clack-extensions/clack-host"]
+testing = [
+    "NeuralAmpModeler-rs/testing",
+    "dep:clack-host",
+    "clack-extensions/clack-host",
+]
 heap-audit = ["NeuralAmpModeler-rs/heap-audit"]
 # Display-server lifecycle tests. Off by default so the catch-all long phase
 # never executes them without a dedicated Xvfb; the `gui` long phase enables it.
@@ -190,6 +194,3 @@ undocumented_unsafe_blocks = "warn"
 [package.metadata.docs.rs]
 features = ["testing"]
 rustdoc-args = ["--cfg", "docsrs"]
-
-[patch.crates-io]
-NeuralAmpModeler-rs = { path = "../NeuralAmpModeler-rs" }

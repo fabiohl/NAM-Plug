@@ -126,17 +126,8 @@ mod tests {
         )
     }
 
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn ensure_isolated_crash_dir() {
-        if std::env::var_os("NAM_CRASH_DIR").is_none() {
-            let temp_dir = std::env::temp_dir().join("nam_plug_test_crashes");
-            let _ = std::fs::create_dir_all(&temp_dir);
-            // SAFETY: test-only env setup before any audio thread spawns.
-            unsafe {
-                std::env::set_var("NAM_CRASH_DIR", temp_dir.as_os_str());
-            }
-        }
-    }
+    // Panics on the test unwind path use thread-local suppression instead of
+    // mutating process-global `NAM_CRASH_DIR` without holding `TEST_MUTEX`.
 
     /// Unit no-op: a register already asserting FTZ/DAZ stays bit-identical through the guard.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -197,7 +188,8 @@ mod tests {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn test_ftz_daz_guard_restores_on_unwind() {
-        ensure_isolated_crash_dir();
+        let _suppress =
+            neural_amp_modeler_rs::common::panic_hook::suppress_panic_report_on_current_thread();
         let before = read_fp_ctrl();
         let cleared = before & !FP_DENORMAL_MASK;
         write_fp_ctrl(cleared);
@@ -280,7 +272,7 @@ mod tests {
         let _test_guard = crate::clap::processor::processor_poisoning_test::TEST_MUTEX
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        ensure_isolated_crash_dir();
+        crate::clap::processor::processor_poisoning_test::ensure_isolated_crash_dir();
         let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
         let shared_ptr = test_util::extract_shared(&mut instance);
         // SAFETY: `extract_plugin_shared`/`extract_shared` returns a pointer into the live plugin instance owned by this test; the instance is kept alive and unmoved for the borrow, access goes through atomics/interior-mutable fields, and no `&mut` to the same shared state is alive.

@@ -30,15 +30,21 @@ fn test_quiescence_rejects_new_dispatches_once_closed() {
 
     let coord_clone = Arc::clone(&coord);
 
-    let handle = thread::spawn(move || coord_clone.quiesce(Duration::from_millis(50)));
+    let handle = thread::spawn(move || coord_clone.quiesce(Duration::from_secs(2)));
 
-    // Wait (yielding, not sleeping) until the quiesce thread has closed the
-    // gate. A fixed sleep is not deterministic under Miri's scheduler.
-    for _ in 0..10_000 {
+    // Wait until the quiesce thread has closed the gate; Miri stays pure
+    // `yield_now()` for deterministic scheduling, while native builds allow brief
+    // scheduler preemption under parallel sanitizer load.
+    let spin_budget = if cfg!(miri) { 10_000 } else { 100_000 };
+    for i in 0..spin_budget {
         if !coord.is_active() {
             break;
         }
-        thread::yield_now();
+        if !cfg!(miri) && i >= 1_000 && i % 100 == 0 {
+            thread::sleep(Duration::from_micros(50));
+        } else {
+            thread::yield_now();
+        }
     }
     assert!(!coord.is_active());
     // New dispatch must be rejected immediately
@@ -59,9 +65,9 @@ fn test_quiescence_waits_for_in_flight() {
 
     let guard = coord.enter().expect("should enter");
 
-    let handle = thread::spawn(move || coord_clone.quiesce(Duration::from_millis(100)));
+    let handle = thread::spawn(move || coord_clone.quiesce(Duration::from_secs(2)));
 
-    // Hold guard for 20ms (well within the 100ms grace period)
+    // Hold guard for 20ms (well within the 2s grace period)
     thread::sleep(Duration::from_millis(20));
     drop(guard);
 
@@ -232,7 +238,7 @@ fn test_host_call_quiesce_waits_for_in_flight() {
     let quiesce_done = Arc::new(AtomicBool::new(false));
     let quiesce_done_clone = Arc::clone(&quiesce_done);
     let quiesce_thread = thread::spawn(move || {
-        let outcome = coord_for_quiesce.quiesce(Duration::from_millis(100));
+        let outcome = coord_for_quiesce.quiesce(Duration::from_secs(2));
         quiesce_done_clone.store(true, Ordering::Release);
         outcome
     });

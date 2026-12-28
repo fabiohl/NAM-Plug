@@ -167,6 +167,7 @@ fn wait_until_child_destroyed(
 #[test]
 #[ignore = "requires dedicated Xvfb: run utils/tests-long.sh --only gui"]
 fn gui_x11_lifecycle_embedded_set_parent_honest() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
     let gui_ext = plugin_instance
         .plugin_handle()
@@ -311,6 +312,7 @@ fn gui_x11_lifecycle_embedded_set_parent_honest() {
 /// `hide()` **must** return `Ok` so the window can actually be hidden.
 #[test]
 fn gui_lifecycle_hide_after_show_returns_ok() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
     let gui_ext = plugin_instance
         .plugin_handle()
@@ -384,6 +386,7 @@ fn gui_set_scale_rejects_invalid_and_keeps_last_valid() {
 /// FSM through the shared flag drained by `housekeeping()`.
 #[test]
 fn gui_lifecycle_user_closed_flag_drained_by_housekeeping() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
     let gui_ext = plugin_instance
         .plugin_handle()
@@ -437,6 +440,7 @@ fn gui_lifecycle_user_closed_flag_drained_by_housekeeping() {
 /// reconciles the signal before validating the transition.
 #[test]
 fn gui_lifecycle_pending_close_reconciled_before_show() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
     let gui_ext = plugin_instance
         .plugin_handle()
@@ -483,6 +487,7 @@ fn gui_lifecycle_pending_close_reconciled_before_show() {
 /// previous window must not leak into it.
 #[test]
 fn gui_lifecycle_destroy_clears_stale_close() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
     let gui_ext = plugin_instance
         .plugin_handle()
@@ -527,6 +532,7 @@ fn gui_lifecycle_destroy_clears_stale_close() {
 /// that delivers it is covered by `gui_lifecycle_user_closed_flag_drained_by_housekeeping`.
 #[test]
 fn gui_lifecycle_reopen_after_user_closed_returns_ok() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
     let gui_ext = plugin_instance
         .plugin_handle()
@@ -568,6 +574,7 @@ fn gui_lifecycle_reopen_after_user_closed_returns_ok() {
 #[test]
 #[ignore = "requires a dedicated X11 display server (Xvfb) and mutates process env"]
 fn gui_x11_lifecycle_hide_after_show_with_real_window() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     assert!(
         std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()),
         "DISPLAY not set; start Xvfb before running this test"
@@ -636,6 +643,7 @@ fn gui_x11_lifecycle_hide_after_show_with_real_window() {
 #[test]
 #[ignore = "requires a dedicated X11 display server (Xvfb/Xephyr) and mutates process env"]
 fn gui_x11_embedded_open_close_cycles_no_leak() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     use x11rb::protocol::xproto::ConnectionExt as _;
     assert!(
         std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()),
@@ -747,6 +755,7 @@ fn gui_x11_embedded_open_close_cycles_no_leak() {
 #[test]
 #[ignore = "requires dedicated Xvfb: run utils/tests-long.sh --only gui"]
 fn gui_x11_two_instances_open_and_close_independently() {
+    let _serial = crate::clap::gui::worker::lock_worker_window_test();
     let display_set = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
     let xdg_session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
     let dedicated_x11 = std::env::var("NAM_GUI_DEDICATED_X11").as_deref() == Ok("1");

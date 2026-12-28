@@ -48,7 +48,7 @@ use std::process::exit;
 use nam_plug::receipt::LONG_ROSTER;
 
 use crate::build_commands::{
-    cmd_build_receipt, cmd_build_status, cmd_ceremony_proof, cmd_pgo_check,
+    cmd_build_receipt, cmd_build_status, cmd_ceremony_proof, cmd_engine_check, cmd_pgo_check,
 };
 use crate::common::DEFAULT_OUT;
 use crate::compile_provenance::{
@@ -83,6 +83,7 @@ fn main() {
         "capture-compile" => cmd_capture_compile(&args[1..]),
         "build-receipt" => cmd_build_receipt(&args[1..]),
         "build-status" => cmd_build_status(&args[1..]),
+        "engine-check" => cmd_engine_check(&args[1..]),
         "smoke-load" => cmd_smoke_load(&args[1..]),
         "certify" => cmd_certify(&args[1..]),
         "verify-release" => cmd_verify_release(&args[1..]),
@@ -121,6 +122,7 @@ fn print_help() {
     );
     println!("  plug_long_receipt build-receipt [--out <file>] [--artifact <path>] [options...]");
     println!("  plug_long_receipt build-status --receipt <file> [--run-id <id>]");
+    println!("  plug_long_receipt engine-check [--cargo-lock <path>] [--strict]");
     println!("  plug_long_receipt pgo-check --receipt <file> [--log <file>]");
     println!(
         "  plug_long_receipt ceremony-proof --receipt <file> [--git-sha <sha>] [--cargo-lock-sha256 <sha>]"

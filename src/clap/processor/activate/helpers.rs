@@ -281,10 +281,23 @@ pub(super) fn resolve_sri_for_session(
     }
 
     let Some(model_data) = model_data else {
-        log::warn!(
-            "NAM-Plug: SRI oversampling bank skipped — no retained model data; \
-             falling back to the half-band oversampler"
-        );
+        // An unloaded plugin keeps the requested factor so a pre-load choice
+        // persists, without spamming a degradation warning when no model exists.
+        let has_loaded_model =
+            crate::clap::plugin::lock::lock_cold(&shared.cold.ui_model_info, "ui_model_info")
+                .is_some();
+        if has_loaded_model {
+            log::warn!(
+                "NAM-Plug: SRI oversampling bank skipped — no retained model data; \
+                 falling back to the half-band oversampler"
+            );
+        } else {
+            log::debug!(
+                "NAM-Plug: SRI oversampling bank deferred — no model loaded; \
+                 keeping requested factor {}",
+                requested.to_f32()
+            );
+        }
         return super::sri::resolve_effective_factor(None, requested, MAX_RESAMP_BUF, false);
     };
     // True Dual-Mono: the right-channel bank is only built when the loaded
