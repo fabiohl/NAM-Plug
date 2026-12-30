@@ -174,6 +174,8 @@ mod tests {
         mt.load_cabsim(&ir).expect("load decay IR");
 
         let mut started = perform_restart(&mut instance, started, &state, audio_config_48k());
+        // SAFETY: `instance` stays alive and unmoved for the rest of this test; `shared` is read strictly through atomics.
+        let shared = unsafe { &*extract_plugin_shared(&mut instance) };
 
         // Probe signal to measure output determinism pós-reset
         let silence = [0.0f32; BLOCK];
@@ -205,10 +207,20 @@ mod tests {
         // block repays the fresh timeline's flip block, so both timelines run
         // the probe over the exact same pipeline age and model state.
         started.reset();
-        for _ in 1..EXPECTED_CALLBACKS_TO_WET_LSTM {
-            let _ = process_block(&mut started, &probe, None);
+        // Drain until `prewarm_pending` clears (callback N processes `silence` wet).
+        // Using `silence` avoids feeding `probe` into the convergence callback if
+        // parallel preemption extends `ADAPTIVE_COST_ENABLED` past 24 callbacks.
+        let mut drained = 0usize;
+        while shared.rt_to_ui.prewarm_pending.load(Ordering::Relaxed)
+            && drained < EXPECTED_CALLBACKS_TO_WET_LSTM * 4
+        {
+            let _ = process_block(&mut started, &silence, None);
+            drained += 1;
         }
-        let _ = process_block(&mut started, &silence, None);
+        assert!(
+            !shared.rt_to_ui.prewarm_pending.load(Ordering::Relaxed),
+            "prewarm_pending did not clear after {drained} callbacks"
+        );
         let _ = process_block(&mut started, &silence, None);
         let ref_post_reset = process_block(&mut started, &probe, None);
 
@@ -231,10 +243,17 @@ mod tests {
             //    window: N-1 contained probes, the N-th (convergence) and one
             //    extra wet-silence callback mirror the fresh timeline's shape.
             started.reset();
-            for _ in 1..EXPECTED_CALLBACKS_TO_WET_LSTM {
-                let _ = process_block(&mut started, &probe, None);
+            let mut drained = 0usize;
+            while shared.rt_to_ui.prewarm_pending.load(Ordering::Relaxed)
+                && drained < EXPECTED_CALLBACKS_TO_WET_LSTM * 4
+            {
+                let _ = process_block(&mut started, &silence, None);
+                drained += 1;
             }
-            let _ = process_block(&mut started, &silence, None);
+            assert!(
+                !shared.rt_to_ui.prewarm_pending.load(Ordering::Relaxed),
+                "cycle {cycle}: prewarm_pending did not clear after {drained} callbacks"
+            );
             let _ = process_block(&mut started, &silence, None);
 
             // 3. Process the exact same probe (the aligned wet block).

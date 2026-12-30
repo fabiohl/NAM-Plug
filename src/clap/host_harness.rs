@@ -76,7 +76,10 @@ pub struct CompleteHostState {
 impl CompleteHostState {
     pub fn new() -> Self {
         Self {
-            events: Arc::new(Mutex::new(Vec::new())),
+            // Pre-allocate event log storage so CLAP `[audio-thread]` host
+            // notifications (e.g. `HostTail::changed()` from `check_tail_changed`)
+            // do not trigger a `Vec` reallocation inside `heap-audit` windows.
+            events: Arc::new(Mutex::new(Vec::with_capacity(256))),
             restart_requested: Arc::new(AtomicBool::new(false)),
             process_requested: Arc::new(AtomicBool::new(false)),
             callback_requested: Arc::new(AtomicBool::new(false)),
@@ -356,9 +359,34 @@ impl CompleteHostAudioProcessor {
 
 impl<'a> AudioProcessorHandler<'a> for CompleteHostAudioProcessor {}
 
+#[cfg(feature = "heap-audit")]
+struct PauseTrackingGuard(bool);
+
+#[cfg(feature = "heap-audit")]
+impl PauseTrackingGuard {
+    fn new() -> Self {
+        let prev = neural_amp_modeler_rs::common::alloc_audit::is_tracking_active();
+        neural_amp_modeler_rs::common::alloc_audit::set_tracking_active(false);
+        Self(prev)
+    }
+}
+
+#[cfg(feature = "heap-audit")]
+impl Drop for PauseTrackingGuard {
+    fn drop(&mut self) {
+        neural_amp_modeler_rs::common::alloc_audit::set_tracking_active(self.0);
+    }
+}
+
 impl HostTailImpl for CompleteHostAudioProcessor {
     fn changed(&mut self) {
         self.state.tail_changed_count.fetch_add(1, Ordering::SeqCst);
+        // `clap_host_tail::changed()` is legal on `[audio-thread]`; isolate
+        // the test harness's own `Vec<HostEvent>` bookkeeping from the plugin
+        // allocation audit (concurrent unscoped `NamLogger` records can fill
+        // any fixed pre-allocation and force a `Vec` growth here).
+        #[cfg(feature = "heap-audit")]
+        let _pause = PauseTrackingGuard::new();
         self.state.record(HostEvent::TailChanged);
     }
 }

@@ -13,6 +13,19 @@ mod tests {
     /// of env vars must be serialized to avoid interfering with parallel test threads.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    struct WaylandDisplayRestore(Option<std::ffi::OsString>);
+
+    impl Drop for WaylandDisplayRestore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                // SAFETY: caller holds `ENV_LOCK` for the full scope including drop.
+                Some(prev) => unsafe { std::env::set_var("WAYLAND_DISPLAY", prev) },
+                // SAFETY: caller holds `ENV_LOCK` for the full scope including drop.
+                None => unsafe { std::env::remove_var("WAYLAND_DISPLAY") },
+            }
+        }
+    }
+
     /// Verifies that `is_api_supported` accepts all valid configurations and rejects invalid ones.
     ///
     /// Valid:
@@ -28,6 +41,7 @@ mod tests {
     fn test_gui_is_api_supported_dual() {
         use clack_extensions::gui::{GuiApiType, GuiConfiguration, PluginGui};
 
+        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
         let gui_ext = plugin_instance
             .plugin_handle()
@@ -109,9 +123,10 @@ mod tests {
         use clack_extensions::gui::{GuiApiType, PluginGui};
 
         {
-            let _guard = ENV_LOCK.lock().unwrap();
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _restore = WaylandDisplayRestore(std::env::var_os("WAYLAND_DISPLAY"));
             // Ensure Wayland session is simulated.
-            // SAFETY: process-environment mutation is confined to this test and serialized by the test's env lock or single-threaded setup; no other thread reads or writes these variables concurrently.
+            // SAFETY: process-environment mutation is confined to this test and serialized by `ENV_LOCK`; `_restore` restores the prior value before `_guard` drops.
             unsafe { std::env::set_var("WAYLAND_DISPLAY", "wayland-0") };
 
             let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
@@ -142,9 +157,10 @@ mod tests {
         use clack_extensions::gui::{GuiApiType, PluginGui};
 
         {
-            let _guard = ENV_LOCK.lock().unwrap();
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _restore = WaylandDisplayRestore(std::env::var_os("WAYLAND_DISPLAY"));
             // Simulate pure X11 session.
-            // SAFETY: process-environment mutation is confined to this test and serialized by the test's env lock or single-threaded setup; no other thread reads or writes these variables concurrently.
+            // SAFETY: process-environment mutation is confined to this test and serialized by `ENV_LOCK`; `_restore` restores the prior value before `_guard` drops.
             unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
 
             let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
@@ -175,6 +191,7 @@ mod tests {
     fn test_gui_extension_x11() {
         use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiSize, PluginGui};
 
+        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
 
         let gui_ext = plugin_instance
