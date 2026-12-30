@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "schema_notes": "CLAP_Overhead/* targets batch 64 iterations per Criterion sample (batch_factor=64); CLAP_Events, CLAP_PluginPaths and CLAP_Anchor report per-invocation latency (batch_factor=1). Envelope: curr_us <= max(base_us * 1.1, base_us + 0.05 / batch_factor).",
+  "generated_at": "2026-12-30T03:30:25Z",
+  "bench_suite": "clap_bench",
+  "provenance": {
+    "git_commit": "e001418409de3202994b1df2a87d5ba35b4c223c",
+    "git_dirty": false,
+    "effective_isa": "aarch64 (NEON)",
+    "cpu_model": "ARM Neoverse-V2",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "host_triple": "aarch64-unknown-linux-gnu",
+    "cargo_profile": "bench",
+    "hardware_class": "aarch64_linux_server",
+    "frequency_governor": "unknown",
+    "engine_backend": "NEON (AVX2-compatible layer)",
+    "avx512_feature_active": false
+  },
+  "envelopes": {
+    "latency_mult": 1.1,
+    "latency_floor_us": 0.05
+  },
+  "benchmarks": [
+    {
+      "id": "CLAP_Overhead/Passthrough/16_samp",
+      "batch_factor": 64,
+      "median_latency_us": 0.4504383743344826
+    },
+    {
+      "id": "CLAP_Overhead/Passthrough/64_samp",
+      "batch_factor": 64,
+      "median_latency_us": 0.548283527893358
+    },
+    {
+      "id": "CLAP_Overhead/Passthrough/256_samp",
+      "batch_factor": 64,
+      "median_latency_us": 0.9604871937144887
+    },
+    {
+      "id": "CLAP_Overhead/Bypass/64_samp",
+      "batch_factor": 64,
+      "median_latency_us": 0.4228139988717464
+    },
+    {
+      "id": "CLAP_Overhead/CopyAndMeter_Current/mono_64_samp",
+      "batch_factor": 64,
+      "median_latency_us": 0.018458725045668065
+    },
+    {
+      "id": "CLAP_Overhead/CopyAndMeter_Current/stereo_64_samp",
+      "batch_factor": 64,
+      "median_latency_us": 0.028037061774350173
+    },
+    {
+      "id": "CLAP_Events/Passthrough/64_samp_16ev",
+      "batch_factor": 1,
+      "median_latency_us": 1.3212118936768533
+    },
+    {
+      "id": "CLAP_Events/Passthrough/64_samp_1per1ev",
+      "batch_factor": 1,
+      "median_latency_us": 2.7903709910143424
+    },
+    {
+      "id": "CLAP_Events/Passthrough/64_samp_1024ev",
+      "batch_factor": 1,
+      "median_latency_us": 29.743482876712328
+    },
+    {
+      "id": "CLAP_Events/Passthrough/256_samp_16ev",
+      "batch_factor": 1,
+      "median_latency_us": 2.690836788467848
+    },
+    {
+      "id": "CLAP_Events/Passthrough/256_samp_1per1ev",
+      "batch_factor": 1,
+      "median_latency_us": 10.455139453237953
+    },
+    {
+      "id": "CLAP_Events/Passthrough/256_samp_1024ev",
+      "batch_factor": 1,
+      "median_latency_us": 32.453921776183
+    },
+    {
+      "id": "CLAP_Events/LSTM_64_samp_16ev",
+      "batch_factor": 1,
+      "median_latency_us": 10.060447235957055
+    },
+    {
+      "id": "CLAP_Events/LSTM_64_samp_1per1ev",
+      "batch_factor": 1,
+      "median_latency_us": 11.566967617908407
+    },
+    {
+      "id": "CLAP_PluginPaths/Mono_vs_TrueDualMono/Mono_L_eq_R_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 0.5288490020492986
+    },
+    {
+      "id": "CLAP_PluginPaths/Mono_vs_TrueDualMono/DualMono_L_neq_R_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 0.5529053601597298
+    },
+    {
+      "id": "CLAP_PluginPaths/Bypass_Crossfade_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 9.467529044271489
+    },
+    {
+      "id": "CLAP_PluginPaths/CabBypass_Crossfade_WAV_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 12.264299444127708
+    },
+    {
+      "id": "CLAP_PluginPaths/CabBypass_Crossfade_NAM_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 13.859002595452596
+    },
+    {
+      "id": "CLAP_PluginPaths/RingOut_GateClosed_IR_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 108.96893686868688
+    },
+    {
+      "id": "CLAP_PluginPaths/SpscCommandDrain_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 3.220083880923935
+    },
+    {
+      "id": "CLAP_PluginPaths/PrewarmOrNanContainment_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 79.2636702710496
+    },
+    {
+      "id": "CLAP_Anchor/LSTM_TrueDualMono_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 9.34828445652174
+    },
+    {
+      "id": "CLAP_Anchor/WaveNet_A1_TrueDualMono_64_samp",
+      "batch_factor": 1,
+      "median_latency_us": 133.95551073232323
+    }
+  ]
+}
