@@ -488,21 +488,8 @@ def load_profile(args: argparse.Namespace) -> tuple[list[dict], tuple[str, ...]]
     return targets, sections
 
 
-def main() -> int:
-    """Filter, summarize and enforce gates on the dump; return exit code."""
-    args = parse_args()
-    if args.test_synthetic_violation and not args.full:
-        return run_synthetic_self_tests(args.arch)
-    targets, sections = load_profile(args)
-    try:
-        with open(args.full, "r", encoding="utf-8", errors="replace") as h:
-            lines = h.readlines()
-    except OSError as exc:
-        print(f"[FATAL] cannot read {args.full}: {exc}", file=sys.stderr)
-        return 1
-    arch = detect_arch(lines, args.arch)
-
-    # Partition dump into section blocks: (section_name, lines_in_section)
+def partition_sections(lines: list[str]) -> list[tuple[str, list[str]]]:
+    """Partition disassembly dump lines into `(section_name, lines)` blocks."""
     section_blocks: list[tuple[str, list[str]]] = []
     current_sec = ""
     current_lines: list[str] = []
@@ -517,132 +504,112 @@ def main() -> int:
             current_lines.append(raw)
     if current_lines or current_sec:
         section_blocks.append((current_sec, current_lines))
+    return section_blocks
 
-    primary_blocks = [
-        (sec, lns) for sec, lns in section_blocks if is_primary_section(sec, sections)
-    ]
-    bolt_org_blocks = [
-        (sec, lns) for sec, lns in section_blocks if is_bolt_org_section(sec, sections)
-    ]
 
-    kept: list[str] = []
-    matched: dict[tuple[str, str], dict] = {}
-    failures: list[str] = []
+def collect_target_pass(
+    blocks: list[tuple[str, list[str]]],
+    targets: list[dict],
+    is_fallback: bool,
+    primary_keys: set[tuple[str, str]],
+    kept: list[str],
+    matched: dict[tuple[str, str], dict],
+    failures: list[str],
+    arch: str,
+) -> None:
+    """Collect matching symbols across one section pass and classify them."""
+    symbol_chunks: dict[str, list[list[str]]] = {}
+    symbol_targets: dict[str, dict[str, dict]] = {}
 
-    def collect_pass(
-        blocks: list[tuple[str, list[str]]],
-        is_fallback: bool,
-        primary_keys: set[tuple[str, str]],
-    ) -> None:
-        symbol_chunks: dict[str, list[list[str]]] = {}
-        symbol_targets: dict[str, dict[str, dict]] = {}
+    def flush_chunk(sym: str | None, t_list: list[dict], body: list[str]) -> None:
+        if not sym or not t_list:
+            return
+        symbol_chunks.setdefault(sym, []).append(body)
+        tmap = symbol_targets.setdefault(sym, {})
+        for t in t_list:
+            tmap[t["id"]] = t
 
-        def flush_chunk(sym: str | None, t_list: list[dict], body: list[str]) -> None:
-            if not sym or not t_list:
-                return
-            symbol_chunks.setdefault(sym, []).append(body)
-            tmap = symbol_targets.setdefault(sym, {})
-            for t in t_list:
-                tmap[t["id"]] = t
-
-        for _sec_name, sec_lines in blocks:
-            cur_symbol: str | None = None
-            cur_targets: list[dict] = []
-            cur_body: list[str] = []
-            skip_symbol = False
-            for raw in sec_lines:
-                line = raw.rstrip("\n")
-                sm = SECTION_RE.match(line)
-                if sm:
-                    if not skip_symbol:
-                        flush_chunk(cur_symbol, cur_targets, cur_body)
-                    cur_body = []
-                    cur_symbol = None
-                    cur_targets = []
-                    skip_symbol = False
-                    kept.append(raw)
-                    continue
-                sym_m = SYMBOL_RE.match(line.strip()) or SYMBOL_RE.match(line)
-                if sym_m:
-                    if not skip_symbol:
-                        flush_chunk(cur_symbol, cur_targets, cur_body)
-                    cur_body = []
-                    cur_symbol = sym_m.group(2)
-                    matching = [t for t in targets if t["_regex"].search(cur_symbol)]
-                    if is_fallback:
-                        cur_targets = [
-                            t for t in matching if (cur_symbol, t["id"]) not in primary_keys
-                        ]
-                        if not cur_targets:
-                            skip_symbol = True
-                            continue
-                    else:
-                        cur_targets = matching
-                    skip_symbol = False
-                    for t in cur_targets:
-                        if t["expected_methods"] and not any(
-                            m in cur_symbol for m in t["expected_methods"]
-                        ):
-                            failures.append(
-                                f"target '{t['id']}': unexpected method '{cur_symbol}'"
-                            )
-                        key = (cur_symbol, t["id"])
-                        matched.setdefault(
-                            key,
-                            {
-                                "symbol": cur_symbol,
-                                "target": t,
-                                "stats": {
-                                    "instructions": 0,
-                                    "vfmadd": 0,
-                                    "call": 0,
-                                    "spills": 0,
-                                },
-                                "hits": {k: [] for k in GATE_KEYS},
-                                "exceptions": {k: [] for k in GATE_KEYS},
-                                "cold_unwind": [],
-                            },
-                        )
-                    if cur_targets:
-                        kept.append(raw)
-                    continue
-                if skip_symbol or not cur_symbol or not cur_targets:
-                    continue
-                if not INSTR_RE.match(line):
-                    continue
+    for _sec_name, sec_lines in blocks:
+        cur_symbol: str | None = None
+        cur_targets: list[dict] = []
+        cur_body: list[str] = []
+        skip_symbol = False
+        for raw in sec_lines:
+            line = raw.rstrip("\n")
+            sm = SECTION_RE.match(line)
+            if sm:
+                if not skip_symbol:
+                    flush_chunk(cur_symbol, cur_targets, cur_body)
+                cur_body = []
+                cur_symbol = None
+                cur_targets = []
+                skip_symbol = False
                 kept.append(raw)
-                cur_body.append(line)
+                continue
+            sym_m = SYMBOL_RE.match(line.strip()) or SYMBOL_RE.match(line)
+            if sym_m:
+                if not skip_symbol:
+                    flush_chunk(cur_symbol, cur_targets, cur_body)
+                cur_body = []
+                cur_symbol = sym_m.group(2)
+                matching = [t for t in targets if t["_regex"].search(cur_symbol)]
+                if is_fallback:
+                    cur_targets = [
+                        t for t in matching if (cur_symbol, t["id"]) not in primary_keys
+                    ]
+                    if not cur_targets:
+                        skip_symbol = True
+                        continue
+                else:
+                    cur_targets = matching
+                skip_symbol = False
+                for t in cur_targets:
+                    if t["expected_methods"] and not any(
+                        m in cur_symbol for m in t["expected_methods"]
+                    ):
+                        failures.append(
+                            f"target '{t['id']}': unexpected method '{cur_symbol}'"
+                        )
+                    key = (cur_symbol, t["id"])
+                    matched.setdefault(
+                        key,
+                        {
+                            "symbol": cur_symbol,
+                            "target": t,
+                            "stats": {
+                                "instructions": 0,
+                                "vfmadd": 0,
+                                "call": 0,
+                                "spills": 0,
+                            },
+                            "hits": {k: [] for k in GATE_KEYS},
+                            "exceptions": {k: [] for k in GATE_KEYS},
+                            "cold_unwind": [],
+                        },
+                    )
+                if cur_targets:
+                    kept.append(raw)
+                continue
+            if skip_symbol or not cur_symbol or not cur_targets:
+                continue
+            if not INSTR_RE.match(line):
+                continue
+            kept.append(raw)
+            cur_body.append(line)
 
-            if not skip_symbol:
-                flush_chunk(cur_symbol, cur_targets, cur_body)
+        if not skip_symbol:
+            flush_chunk(cur_symbol, cur_targets, cur_body)
 
-        for sym, chunks in symbol_chunks.items():
-            classify_symbol(sym, list(symbol_targets[sym].values()), chunks, matched, arch=arch)
+    for sym, chunks in symbol_chunks.items():
+        classify_symbol(sym, list(symbol_targets[sym].values()), chunks, matched, arch=arch)
 
-    collect_pass(primary_blocks, False, set())
-    primary_matched = set(matched.keys())
-    collect_pass(bolt_org_blocks, True, primary_matched)
 
-    header = (
-        "# DSP hotspot report (filtered) — critical DSP loops only\n"
-        f"# Source full dump: {args.full}\n"
-        f"# Sections: {', '.join(sections)} (pre-BOLT duplicates excluded)\n"
-        f"# Arch: {arch}\n"
-        f"# Targets: {', '.join(t['id'] for t in targets)}\n"
-        "# Generator: utils/dsp-hotpath-filter.py (unified NAM codegen filter)\n"
-    )
-    try:
-        with open(args.filtered, "w", encoding="utf-8") as h:
-            h.write(header)
-            h.writelines(kept)
-    except OSError as exc:
-        print(f"[FATAL] cannot write filtered report: {exc}", file=sys.stderr)
-        return 1
-
-    total_instr = sum(v["stats"]["instructions"] for v in matched.values())
-    total_vfmadd = sum(v["stats"]["vfmadd"] for v in matched.values())
-    total_call = sum(v["stats"]["call"] for v in matched.values())
-
+def evaluate_gates(
+    targets: list[dict],
+    matched: dict[tuple[str, str], dict],
+    failures: list[str],
+) -> list[str]:
+    """Evaluate per-target required/budget gates and return human summary lines."""
     target_symbol_count = {t["id"]: 0 for t in targets}
     for entry in matched.values():
         target_symbol_count[entry["target"]["id"]] += 1
@@ -665,7 +632,11 @@ def main() -> int:
                 continue
             hits = [l for e in matched.values() if e["target"] is target for l in e["hits"][key]]
             excs = sum(len(e["exceptions"][key]) for e in matched.values() if e["target"] is target)
-            cold = sum(len(e["cold_unwind"]) for e in matched.values() if e["target"] is target and key == "alloc")
+            cold = sum(
+                len(e["cold_unwind"])
+                for e in matched.values()
+                if e["target"] is target and key == "alloc"
+            )
             status = "PASS" if len(hits) <= budget else "FAIL"
             note = f", {excs} exception(s) permitted" if excs else ""
             if cold:
@@ -680,7 +651,91 @@ def main() -> int:
             gate_lines.append(f"target {tid} gate spills: {status} ({spills} < {spill_budget})")
             if spills >= spill_budget:
                 failures.append(f"target '{tid}': {spills} stack spill(s) >= budget {spill_budget}")
+    return gate_lines
 
+
+def report_failures(
+    full_path: str,
+    matched: dict[tuple[str, str], dict],
+    failures: list[str],
+) -> None:
+    """Emit structured failure diagnostics (capped at 24 sample hit lines)."""
+    print(f"[FATAL] RT codegen gate FAILED ({full_path}):", file=sys.stderr)
+    for f in failures:
+        print(f"  ❌ {f}", file=sys.stderr)
+        if f == SYNTHETIC_VIOLATION:
+            continue
+    shown = 0
+    for entry in matched.values():
+        for key in GATE_KEYS:
+            if entry["target"]["gates"].get(key) is None:
+                continue
+            ctxs = entry.get("contexts", {}).get(key, [])
+            for i, l in enumerate(entry["hits"][key][:6]):
+                print(f"  hit[{key}] in {entry['target']['id']}: {l}", file=sys.stderr)
+                if i < len(ctxs):
+                    for cl in ctxs[i]:
+                        print(f"      {cl}", file=sys.stderr)
+                shown += 1
+                if shown >= 24:
+                    break
+        if shown >= 24:
+            break
+
+
+def main() -> int:
+    """Filter, summarize and enforce gates on the dump; return exit code."""
+    args = parse_args()
+    if args.test_synthetic_violation and not args.full:
+        return run_synthetic_self_tests(args.arch)
+    targets, sections = load_profile(args)
+    try:
+        with open(args.full, "r", encoding="utf-8", errors="replace") as h:
+            lines = h.readlines()
+    except OSError as exc:
+        print(f"[FATAL] cannot read {args.full}: {exc}", file=sys.stderr)
+        return 1
+    arch = detect_arch(lines, args.arch)
+
+    section_blocks = partition_sections(lines)
+    primary_blocks = [
+        (sec, lns) for sec, lns in section_blocks if is_primary_section(sec, sections)
+    ]
+    bolt_org_blocks = [
+        (sec, lns) for sec, lns in section_blocks if is_bolt_org_section(sec, sections)
+    ]
+
+    kept: list[str] = []
+    matched: dict[tuple[str, str], dict] = {}
+    failures: list[str] = []
+
+    collect_target_pass(primary_blocks, targets, False, set(), kept, matched, failures, arch)
+    primary_matched = set(matched.keys())
+    collect_target_pass(
+        bolt_org_blocks, targets, True, primary_matched, kept, matched, failures, arch
+    )
+
+    header = (
+        "# DSP hotspot report (filtered) — critical DSP loops only\n"
+        f"# Source full dump: {args.full}\n"
+        f"# Sections: {', '.join(sections)} (pre-BOLT duplicates excluded)\n"
+        f"# Arch: {arch}\n"
+        f"# Targets: {', '.join(t['id'] for t in targets)}\n"
+        "# Generator: utils/dsp-hotpath-filter.py (unified NAM codegen filter)\n"
+    )
+    try:
+        with open(args.filtered, "w", encoding="utf-8") as h:
+            h.write(header)
+            h.writelines(kept)
+    except OSError as exc:
+        print(f"[FATAL] cannot write filtered report: {exc}", file=sys.stderr)
+        return 1
+
+    total_instr = sum(v["stats"]["instructions"] for v in matched.values())
+    total_vfmadd = sum(v["stats"]["vfmadd"] for v in matched.values())
+    total_call = sum(v["stats"]["call"] for v in matched.values())
+
+    gate_lines = evaluate_gates(targets, matched, failures)
     if args.test_synthetic_violation:
         failures.append(SYNTHETIC_VIOLATION)
 
@@ -707,27 +762,7 @@ def main() -> int:
         return 1
 
     if failures:
-        print(f"[FATAL] RT codegen gate FAILED ({args.full}):", file=sys.stderr)
-        for f in failures:
-            print(f"  ❌ {f}", file=sys.stderr)
-            if f == SYNTHETIC_VIOLATION:
-                continue
-        shown = 0
-        for entry in matched.values():
-            for key in GATE_KEYS:
-                if entry["target"]["gates"].get(key) is None:
-                    continue
-                ctxs = entry.get("contexts", {}).get(key, [])
-                for i, l in enumerate(entry["hits"][key][:6]):
-                    print(f"  hit[{key}] in {entry['target']['id']}: {l}", file=sys.stderr)
-                    if i < len(ctxs):
-                        for cl in ctxs[i]:
-                            print(f"      {cl}", file=sys.stderr)
-                    shown += 1
-                    if shown >= 24:
-                        break
-            if shown >= 24:
-                break
+        report_failures(args.full, matched, failures)
         return 1
 
     print(

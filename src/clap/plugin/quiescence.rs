@@ -55,7 +55,7 @@ fn lock_state(state: &Mutex<QuiescenceState>) -> (MutexGuard<'_, QuiescenceState
 
 /// Shared quiesce implementation for both coordinators.
 ///
-/// Memory safety wins over bounded teardown (D1c): after the grace period the
+/// Memory safety wins over bounded teardown: after the grace period the
 /// stalled host is reported, but the wait continues until `in_flight == 0`.
 /// Resources are therefore never freed while the host may still be executing a
 /// call. A poisoned state mutex is recovered via `into_inner` and reported, so
@@ -121,7 +121,7 @@ fn quiesce_state(
     log::warn!(
         "[{stall_tag}] {what} did not complete within {grace_period:?} during plugin teardown \
          (in_flight: {stalled}). Waiting for the call to complete to prevent Use-After-Free; \
-         plugin resources are NOT freed while the host may still access them (D1c)."
+         plugin resources are NOT freed while the host may still access them."
     );
 
     {

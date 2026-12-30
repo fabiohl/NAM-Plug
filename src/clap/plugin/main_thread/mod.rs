@@ -718,8 +718,8 @@ impl<'a> Drop for NamClapMainThread<'a> {
         // 4. Lower the alive fence and quiesce host calls from background threads:
         // reject any future calls and wait for in-flight host calls to complete.
         // Bounded 50ms grace period before logging E2131, followed by the wait
-        // that never frees resources while the host may still access them (D1c /
-        // SP-06 / F-PLUG-02 / GAP-HOST-LOG-TEARDOWN-BOUND). The RAII guard has
+        // that never frees resources while the host may still access them
+        // (GAP-HOST-LOG-TEARDOWN-BOUND). The RAII guard has
         // already done this if an earlier step panicked.
         quiescence_guard.run();
 
@@ -755,7 +755,7 @@ impl<'a> PluginMainThread<'a, NamClapShared> for NamClapMainThread<'a> {
             return;
         }
         self.housekeeping();
-        self.emit_pending_logs();
+        self.emit_pending_logs_after_housekeeping();
     }
 }
 

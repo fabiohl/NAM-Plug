@@ -207,7 +207,7 @@ pub(crate) struct SriFactorResolution {
 ///
 /// A degraded session never reaches the legacy half-band path: that path
 /// rate-shifts a model that was *not* trained for the shifted rate, which is
-/// exactly the tonal shift documented in `F-SRI-01`.
+/// exactly the tonal shift of rate-shifted nonlinear models.
 pub(crate) fn resolve_effective_factor(
     model_data: Option<&NamModelData>,
     requested: OversampleFactor,

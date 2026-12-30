@@ -61,7 +61,7 @@ fn test_model_load_rescan_includes_values_and_text() {
     for flags in &rescan_events {
         assert!(
             flags.contains(expected_flags),
-            "F-05: ParamsRescan after load_model must contain VALUES | TEXT, got: {:?}",
+            "ParamsRescan after load_model must contain VALUES | TEXT, got: {:?}",
             flags
         );
     }
@@ -107,7 +107,7 @@ fn test_state_restore_rescan_includes_values_and_text() {
     for flags in &rescan_events {
         assert!(
             flags.contains(expected_flags),
-            "F-05: ParamsRescan after state restore must contain VALUES | TEXT, got: {:?}",
+            "ParamsRescan after state restore must contain VALUES | TEXT, got: {:?}",
             flags
         );
     }
@@ -146,11 +146,11 @@ fn test_four_enum_parameters_flags_and_distinct_text_in_domain() {
         // Requirement of IS_STEPPED and IS_ENUM
         assert!(
             info.flags.contains(ParamInfoFlags::IS_STEPPED),
-            "F-04: {name} must have IS_STEPPED"
+            "{name} must have IS_STEPPED"
         );
         assert!(
             info.flags.contains(ParamInfoFlags::IS_ENUM),
-            "F-04: {name} must have IS_ENUM"
+            "{name} must have IS_ENUM"
         );
 
         // Verify value_to_text is non-empty and distinct across every discrete step in [min, max]
@@ -169,11 +169,11 @@ fn test_four_enum_parameters_flags_and_distinct_text_in_domain() {
 
             assert!(
                 !text.is_empty(),
-                "F-04: {name} text for step {step} must not be empty"
+                "{name} text for step {step} must not be empty"
             );
             assert!(
                 seen_texts.insert(text.to_string()),
-                "F-04: {name} text '{text}' for step {step} is not distinct (seen: {seen_texts:?})"
+                "{name} text '{text}' for step {step} is not distinct (seen: {seen_texts:?})"
             );
         }
     }

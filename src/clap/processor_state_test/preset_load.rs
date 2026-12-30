@@ -91,7 +91,7 @@ fn test_consecutive_preset_loads_fifo_and_notification() {
     assert!(
         !shared.cold.ui_loading.load(Ordering::Relaxed),
         "ui_loading must stay false at enqueue: it is only raised while \
-         housekeeping is inside load_model (F-UX-06)"
+         housekeeping is inside load_model"
     );
 
     // Drain all three: the asynchronous loader processes them strictly FIFO

@@ -675,7 +675,7 @@ fn t05_state_migration_v0_v1_legacy_vs_v2_roundtrip() {
 
 #[test]
 fn t06_single_calibration_multiplier_across_live_ramp() {
-    // DEF-01 regression: enabling 12 dBu calibration on a 0 dBu model must apply
+    // Regression: enabling 12 dBu calibration on a 0 dBu model must apply
     // exactly +12 dB (3.981x), never +24 dB (15.85x), even when enabled live
     // through the smoothed path.
     let model = write_unit_linear_model("def01_linear");
@@ -736,7 +736,7 @@ fn t06_single_calibration_multiplier_across_live_ramp() {
 
 #[test]
 fn t07_silence_gate_sentinel_minus_90_keeps_gate_open() {
-    // DEF-03 regression: -90 dB is the documented "OFF" sentinel for the
+    // Regression: -90 dB is the documented "OFF" sentinel for the
     // Silence gate. A -100 dBFS signal must pass through instead of closing.
     let model = write_unit_linear_model("def03_linear");
     let cal = CalibrationConfig {

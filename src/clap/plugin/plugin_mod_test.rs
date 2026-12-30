@@ -183,7 +183,7 @@ fn test_file_picker_alive_fence_and_timeout() {
     }
 
     // 3. Timeout Case: rx.recv_timeout fails due to timeout, resetting both
-    //    dialog/loading flags (cancelled/timed out outcomes end idle — F-UX-06)
+    //    dialog/loading flags (cancelled/timed out outcomes end idle)
     {
         // Restores alive_fence to true
         shared.cold.alive_fence.store(true, Ordering::Relaxed);

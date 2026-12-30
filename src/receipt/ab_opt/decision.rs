@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 
 use super::ceremony::{CeremonyBoltLbr, CeremonyProvenance};
 use super::metrics::{
-    envelope, extract_metrics_map, median_num, median_pmu, median_topology_num,
+    RunMetrics, envelope, extract_metrics_map, median_num, median_pmu, median_topology_num,
     median_topology_pmu, pct, require_full_coverage, variant_doc,
 };
 use super::{BOLT_MAX_TAIL_REGRESSION_PCT, MARGIN_EPSILON, PROMOTION_MARGIN_PCT, TOPOLOGIES};
@@ -148,49 +150,12 @@ pub struct AbOptDecision {
     pub bolt_lbr: Option<CeremonyBoltLbr>,
 }
 
-pub fn evaluate_ceremony(
+fn evaluate_topologies(
     plain: &[Value],
     pgo: &[Value],
     bolt: &[Value],
-    runs: u64,
-    bolt_cause: Option<&str>,
-    provenance: Option<CeremonyProvenance>,
-    bolt_lbr: Option<CeremonyBoltLbr>,
-) -> Result<AbOptDecision, String> {
-    if plain.is_empty() || pgo.is_empty() {
-        return Err("plain/pgo receipts are empty; cannot compare".to_string());
-    }
-    let bolt_applied = !bolt.is_empty();
-
-    let (plain_p99, plain_max, _) = envelope(plain, "plain", runs)?;
-    let (pgo_p99, pgo_max, _) = envelope(pgo, "pgo", runs)?;
-    let (bolt_p99, bolt_max) = if bolt_applied {
-        let env = envelope(bolt, "pgo+bolt", runs)?;
-        (Some(env.0), Some(env.1))
-    } else {
-        (None, None)
-    };
-
-    let mut variants = Map::new();
-    variants.insert("plain".to_string(), variant_doc(plain));
-    variants.insert("pgo".to_string(), variant_doc(pgo));
-    if bolt_applied {
-        variants.insert("pgo+bolt".to_string(), variant_doc(bolt));
-    }
-
-    let pmu_pgo_gain = pmu_gains(plain, pgo);
-    let pmu_bolt_gain = bolt_applied.then(|| pmu_gains(pgo, bolt));
-
-    let plain_map = extract_metrics_map(plain, "plain")?;
-    let pgo_map = extract_metrics_map(pgo, "pgo")?;
-    let bolt_map = extract_metrics_map(bolt, "pgo+bolt")?;
-    require_full_coverage(&plain_map, "plain", runs)?;
-    require_full_coverage(&pgo_map, "pgo", runs)?;
-    if bolt_applied {
-        require_full_coverage(&bolt_map, "pgo+bolt", runs)?;
-    }
-
-    // Per-topology aggregation and formal promotion evaluation (1.0% margin)
+    bolt_applied: bool,
+) -> Result<(Map<String, Value>, Vec<TopologyEval>), String> {
     let mut topologies_doc = Map::new();
     let mut topology_evals = Vec::new();
 
@@ -314,36 +279,32 @@ pub fn evaluate_ceremony(
         });
     }
 
-    let pgo_gain = mean_topology_gains(&topology_evals, false);
-    let bolt_gain = bolt_applied.then(|| mean_topology_gains(&topology_evals, true));
+    Ok((topologies_doc, topology_evals))
+}
 
-    let no_pgo_regression = topology_evals
-        .iter()
-        .all(|e| e.pgo_gain_pct_p99 <= MARGIN_EPSILON);
-    let any_pgo_promoted = topology_evals.iter().any(|e| e.pgo_promoted);
-    let all_pgo_promoted = no_pgo_regression && any_pgo_promoted;
+fn improvement_gain_pct(new: f64, old: f64) -> f64 {
+    if old > 0.0 {
+        (old - new) / old * 100.0
+    } else {
+        f64::NEG_INFINITY
+    }
+}
 
-    let no_bolt_regression = bolt_applied
-        && topology_evals.iter().all(|e| {
-            e.bolt_gain_pct_p99.is_some_and(|g| g <= MARGIN_EPSILON)
-                && e.bolt_gain_pct_max
-                    .is_some_and(|g| g <= BOLT_MAX_TAIL_REGRESSION_PCT)
-        });
-    let any_bolt_promoted = bolt_applied && topology_evals.iter().any(|e| e.bolt_promoted);
-    let all_bolt_promoted = no_bolt_regression && any_bolt_promoted;
+struct RunLedgerSummary {
+    ledger: Vec<Value>,
+    min_bolt_gain_pct: Option<f64>,
+    min_bolt_max_gain_pct: Option<f64>,
+}
 
-    // Ledger records per-run diagnostic information
+fn build_run_ledger(
+    plain_map: &BTreeMap<(String, u64), RunMetrics>,
+    pgo_map: &BTreeMap<(String, u64), RunMetrics>,
+    bolt_map: &BTreeMap<(String, u64), RunMetrics>,
+    runs: u64,
+) -> Result<RunLedgerSummary, String> {
     let mut ledger = Vec::new();
     let mut min_bolt_gain_pct: Option<f64> = None;
     let mut min_bolt_max_gain_pct: Option<f64> = None;
-
-    let gain_pct = |new: f64, old: f64| -> f64 {
-        if old > 0.0 {
-            (old - new) / old * 100.0
-        } else {
-            f64::NEG_INFINITY
-        }
-    };
 
     for topo in TOPOLOGIES {
         for run_idx in 1..=runs {
@@ -358,14 +319,14 @@ pub fn evaluate_ceremony(
             })?;
             let bolt_m = bolt_map.get(&key).copied();
 
-            let pgo_gain_pct = gain_pct(pgo_m.p99, plain_m.p99);
-            let pgo_max_gain_pct = gain_pct(pgo_m.max, plain_m.max);
+            let pgo_gain_pct = improvement_gain_pct(pgo_m.p99, plain_m.p99);
+            let pgo_max_gain_pct = improvement_gain_pct(pgo_m.max, plain_m.max);
 
             let (bolt_gain_pct, bolt_max_gain_pct, bolt_promoted_this_run) = if let Some(bm) =
                 bolt_m
             {
-                let p99_gain = gain_pct(bm.p99, pgo_m.p99);
-                let max_gain = gain_pct(bm.max, pgo_m.max);
+                let p99_gain = improvement_gain_pct(bm.p99, pgo_m.p99);
+                let max_gain = improvement_gain_pct(bm.max, pgo_m.max);
                 min_bolt_gain_pct = Some(min_bolt_gain_pct.map_or(p99_gain, |m| m.min(p99_gain)));
                 min_bolt_max_gain_pct =
                     Some(min_bolt_max_gain_pct.map_or(max_gain, |m| m.min(max_gain)));
@@ -384,8 +345,8 @@ pub fn evaluate_ceremony(
                 pgo_m
             };
 
-            let effective_gain_pct = gain_pct(effective_m.p99, plain_m.p99);
-            let effective_max_gain_pct = gain_pct(effective_m.max, plain_m.max);
+            let effective_gain_pct = improvement_gain_pct(effective_m.p99, plain_m.p99);
+            let effective_max_gain_pct = improvement_gain_pct(effective_m.max, plain_m.max);
 
             let mut entry = Map::new();
             entry.insert("topology".to_string(), json!(topo));
@@ -419,41 +380,56 @@ pub fn evaluate_ceremony(
         }
     }
 
-    let verdict: String;
-    let verdict_reason: String;
-    let rollback: String;
+    Ok(RunLedgerSummary {
+        ledger,
+        min_bolt_gain_pct,
+        min_bolt_max_gain_pct,
+    })
+}
 
+fn determine_verdict(
+    topology_evals: &[TopologyEval],
+    all_pgo_promoted: bool,
+    all_bolt_promoted: bool,
+    bolt_applied: bool,
+) -> (String, String, String) {
     if !all_pgo_promoted {
-        verdict = "UNOPTIMIZED".to_string();
         let regressed: Vec<String> = topology_evals
             .iter()
             .filter(|e| e.pgo_gain_pct_p99 > MARGIN_EPSILON)
             .map(|e| format!("{}: p99 {:+.2}%", e.topology, e.pgo_gain_pct_p99))
             .collect();
         if !regressed.is_empty() {
-            verdict_reason = "pgo_regressed".to_string();
-            rollback = format!(
-                "PGO regressed on topology ({}); plain release binary is the verified optimal version.",
-                regressed.join(", ")
-            );
+            (
+                "UNOPTIMIZED".to_string(),
+                "pgo_regressed".to_string(),
+                format!(
+                    "PGO regressed on topology ({}); plain release binary is the verified optimal version.",
+                    regressed.join(", ")
+                ),
+            )
         } else {
-            verdict_reason = "pgo_margin_not_met".to_string();
             let unpromoted: Vec<String> = topology_evals
                 .iter()
                 .filter(|e| !e.pgo_promoted)
                 .map(|e| format!("{}: p99 {:+.2}%", e.topology, e.pgo_gain_pct_p99))
                 .collect();
-            rollback = format!(
-                "PGO did not achieve the 1.0% p99 margin on any topology ({}); plain release binary is the verified optimal version.",
-                unpromoted.join(", ")
-            );
+            (
+                "UNOPTIMIZED".to_string(),
+                "pgo_margin_not_met".to_string(),
+                format!(
+                    "PGO did not achieve the 1.0% p99 margin on any topology ({}); plain release binary is the verified optimal version.",
+                    unpromoted.join(", ")
+                ),
+            )
         }
     } else if all_bolt_promoted {
-        verdict = "PGO+BOLT".to_string();
-        verdict_reason = "bolt_promoted".to_string();
-        rollback = String::new();
+        (
+            "PGO+BOLT".to_string(),
+            "bolt_promoted".to_string(),
+            String::new(),
+        )
     } else if bolt_applied {
-        verdict = "PGO-ONLY".to_string();
         let regressed: Vec<String> = topology_evals
             .iter()
             .filter(|e| {
@@ -471,13 +447,15 @@ pub fn evaluate_ceremony(
             })
             .collect();
         if !regressed.is_empty() {
-            verdict_reason = "bolt_tail_regression".to_string();
-            rollback = format!(
-                "BOLT regressed p99 (> 0.0%) or max tail (> {BOLT_MAX_TAIL_REGRESSION_PCT:.1}%) on topology ({}); PGO-only is the explicit fallback.",
-                regressed.join(", ")
-            );
+            (
+                "PGO-ONLY".to_string(),
+                "bolt_tail_regression".to_string(),
+                format!(
+                    "BOLT regressed p99 (> 0.0%) or max tail (> {BOLT_MAX_TAIL_REGRESSION_PCT:.1}%) on topology ({}); PGO-only is the explicit fallback.",
+                    regressed.join(", ")
+                ),
+            )
         } else {
-            verdict_reason = "bolt_margin_not_met".to_string();
             let unpromoted: Vec<String> = topology_evals
                 .iter()
                 .filter(|e| !e.bolt_promoted)
@@ -489,16 +467,100 @@ pub fn evaluate_ceremony(
                     )
                 })
                 .collect();
-            rollback = format!(
-                "BOLT did not achieve the 1.0% p99 margin on any topology (reason: bolt_margin_not_met; non-promoted: {}); PGO-only is the explicit fallback.",
-                unpromoted.join(", ")
-            );
+            (
+                "PGO-ONLY".to_string(),
+                "bolt_margin_not_met".to_string(),
+                format!(
+                    "BOLT did not achieve the 1.0% p99 margin on any topology (reason: bolt_margin_not_met; non-promoted: {}); PGO-only is the explicit fallback.",
+                    unpromoted.join(", ")
+                ),
+            )
         }
     } else {
-        verdict = "PGO-ONLY".to_string();
-        verdict_reason = "bolt_not_applied".to_string();
-        rollback = "BOLT not applied on this host (PGO-only fallback).".to_string();
+        (
+            "PGO-ONLY".to_string(),
+            "bolt_not_applied".to_string(),
+            "BOLT not applied on this host (PGO-only fallback).".to_string(),
+        )
     }
+}
+
+pub fn evaluate_ceremony(
+    plain: &[Value],
+    pgo: &[Value],
+    bolt: &[Value],
+    runs: u64,
+    bolt_cause: Option<&str>,
+    provenance: Option<CeremonyProvenance>,
+    bolt_lbr: Option<CeremonyBoltLbr>,
+) -> Result<AbOptDecision, String> {
+    if plain.is_empty() || pgo.is_empty() {
+        return Err("plain/pgo receipts are empty; cannot compare".to_string());
+    }
+    let bolt_applied = !bolt.is_empty();
+
+    let (plain_p99, plain_max, _) = envelope(plain, "plain", runs)?;
+    let (pgo_p99, pgo_max, _) = envelope(pgo, "pgo", runs)?;
+    let (bolt_p99, bolt_max) = if bolt_applied {
+        let env = envelope(bolt, "pgo+bolt", runs)?;
+        (Some(env.0), Some(env.1))
+    } else {
+        (None, None)
+    };
+
+    let mut variants = Map::new();
+    variants.insert("plain".to_string(), variant_doc(plain));
+    variants.insert("pgo".to_string(), variant_doc(pgo));
+    if bolt_applied {
+        variants.insert("pgo+bolt".to_string(), variant_doc(bolt));
+    }
+
+    let pmu_pgo_gain = pmu_gains(plain, pgo);
+    let pmu_bolt_gain = bolt_applied.then(|| pmu_gains(pgo, bolt));
+
+    let plain_map = extract_metrics_map(plain, "plain")?;
+    let pgo_map = extract_metrics_map(pgo, "pgo")?;
+    let bolt_map = extract_metrics_map(bolt, "pgo+bolt")?;
+    require_full_coverage(&plain_map, "plain", runs)?;
+    require_full_coverage(&pgo_map, "pgo", runs)?;
+    if bolt_applied {
+        require_full_coverage(&bolt_map, "pgo+bolt", runs)?;
+    }
+
+    // Per-topology aggregation and formal promotion evaluation (1.0% margin)
+    let (topologies_doc, topology_evals) = evaluate_topologies(plain, pgo, bolt, bolt_applied)?;
+
+    let pgo_gain = mean_topology_gains(&topology_evals, false);
+    let bolt_gain = bolt_applied.then(|| mean_topology_gains(&topology_evals, true));
+
+    let no_pgo_regression = topology_evals
+        .iter()
+        .all(|e| e.pgo_gain_pct_p99 <= MARGIN_EPSILON);
+    let any_pgo_promoted = topology_evals.iter().any(|e| e.pgo_promoted);
+    let all_pgo_promoted = no_pgo_regression && any_pgo_promoted;
+
+    let no_bolt_regression = bolt_applied
+        && topology_evals.iter().all(|e| {
+            e.bolt_gain_pct_p99.is_some_and(|g| g <= MARGIN_EPSILON)
+                && e.bolt_gain_pct_max
+                    .is_some_and(|g| g <= BOLT_MAX_TAIL_REGRESSION_PCT)
+        });
+    let any_bolt_promoted = bolt_applied && topology_evals.iter().any(|e| e.bolt_promoted);
+    let all_bolt_promoted = no_bolt_regression && any_bolt_promoted;
+
+    // Ledger records per-run diagnostic information
+    let RunLedgerSummary {
+        ledger,
+        min_bolt_gain_pct,
+        min_bolt_max_gain_pct,
+    } = build_run_ledger(&plain_map, &pgo_map, &bolt_map, runs)?;
+
+    let (verdict, verdict_reason, rollback) = determine_verdict(
+        &topology_evals,
+        all_pgo_promoted,
+        all_bolt_promoted,
+        bolt_applied,
+    );
 
     let effective_reproducible_gain = all_pgo_promoted;
     let bolt_reproducible_gain = all_bolt_promoted;

@@ -703,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "operator-only timing instrument (T20): run pinned to an isolated core, never under mem-guard"]
+    #[ignore = "operator-only timing instrument: run pinned to an isolated core, never under mem-guard"]
     fn measure_non_finite_containment_callback_distribution() {
         const ROUNDS: usize = 50;
         let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();

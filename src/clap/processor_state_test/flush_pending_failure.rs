@@ -6,9 +6,6 @@
 //! host rate (forcing `NamResampler::new` to fail) must return `Err`,
 //! retain the `PendingModel` for retry, set `RT_STATUS_MODEL_LOAD_FAILED` and
 //! surface `ui_load_error` + `ui_load_error_msg`.
-//!
-//! RED test: fails on current code (model lost via `take()`-before-build,
-//! no flag, no visible error).
 
 use crate::clap::test_util;
 use clack_host::process::PluginAudioConfiguration;
@@ -51,26 +48,26 @@ fn test_flush_pending_failure_retains_model_and_signals_error() {
     let res = mt.flush_pending_model();
     assert!(res.is_err(), "flush with invalid host rate must return Err");
 
-    // F-RB-01 contract: the model is retained for retry, the failure is
-    // flagged for the audio thread/GUI, and the error is visible.
+    // Retain the model for retry, flag the failure for the audio thread/GUI,
+    // and surface an actionable error message.
     assert!(
         mt.shared.cold.pending_model.lock().unwrap().is_some(),
-        "F-RB-01: failed flush must retain PendingModel for retry (model silently lost)"
+        "failed flush must retain PendingModel for retry"
     );
     assert!(
         mt.shared
             .cold
             .rt_status
             .check_flag(RT_STATUS_MODEL_LOAD_FAILED),
-        "F-RB-01: RT_STATUS_MODEL_LOAD_FAILED must be set on resampler build failure"
+        "RT_STATUS_MODEL_LOAD_FAILED must be set on resampler build failure"
     );
     assert!(
         mt.shared.cold.ui_load_error.load(Ordering::Relaxed),
-        "F-RB-01: ui_load_error must be set on resampler build failure"
+        "ui_load_error must be set on resampler build failure"
     );
     assert!(
         !mt.shared.cold.ui_load_error_msg.lock().unwrap().is_empty(),
-        "F-RB-01: ui_load_error_msg must carry an actionable message"
+        "ui_load_error_msg must carry an actionable message"
     );
 
     // The harness instance was never activated; drop without audio config.

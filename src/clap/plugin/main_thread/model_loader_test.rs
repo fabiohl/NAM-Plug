@@ -403,7 +403,7 @@ fn test_adaptive_rebuild_worker_services_oversample_flag() {
     );
 }
 
-/// T4.3 gate: with several live instances each holding a heavy pending load, a
+/// Latency gate: with several live instances each holding a heavy pending load, a
 /// single `housekeeping()` tick stays far below the 2 ms budget, proving the
 /// prepare phase never runs on the main thread.
 #[test]
@@ -990,7 +990,7 @@ fn install_dyn_wavenet(shared: &crate::clap::plugin::NamClapShared) {
 
 /// Worker captures A; RT publishes B; the main thread finalizes A. A's result
 /// must not acknowledge (erase) B: B stays pending, is rebuilt next, and only
-/// then is the request cleared. This is the F-13 lost-wakeup interleaving.
+/// then is the request cleared. This is the lost-wakeup interleaving.
 #[test]
 fn test_slimmable_result_a_does_not_erase_newer_request_b() {
     use super::model_loader::TestRebuildPollState;

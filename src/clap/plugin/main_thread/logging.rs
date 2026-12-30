@@ -63,12 +63,30 @@ impl<'a> NamClapMainThread<'a> {
         }
     }
 
-    /// Emits host log messages for RT telemetry flags that were set.
+    /// Refreshes alert bits and emits host log messages for RT telemetry flags.
     pub(crate) fn emit_pending_logs(&self) {
+        self.emit_pending_logs_impl(true);
+    }
+
+    /// Emits host log messages right after `housekeeping()` has already refreshed
+    /// alert bits, avoiding a redundant `update_alert_bits()` pass per tick.
+    pub(crate) fn emit_pending_logs_after_housekeeping(&self) {
+        self.emit_pending_logs_impl(false);
+    }
+
+    fn emit_pending_logs_impl(&self, refresh_alerts: bool) {
         let _scope = neural_amp_modeler_rs::common::diagnostics::scope_instance(
             self.shared.cold.instance_id,
         );
-        self.update_alert_bits();
+        if refresh_alerts {
+            self.update_alert_bits();
+        }
+        let status_bits = self
+            .shared
+            .cold
+            .rt_status
+            .status_bits
+            .load(Ordering::Relaxed);
 
         // Standardized alert transition logs to host.
         // Emits only on 0 -> 1 transitions to prevent flooding.
@@ -77,112 +95,84 @@ impl<'a> NamClapMainThread<'a> {
         let new_alerts = current_alerts & !last_alerts;
         self.last_seen_alert_bits.set(current_alerts);
 
-        if (new_alerts & UI_ALERT_POISONED) != 0 {
-            self.emit_alert_log(
+        const ALERT_LOGS: &[(u32, LogSeverity, &str)] = &[
+            (
+                UI_ALERT_POISONED,
                 LogSeverity::Error,
                 "NAM-Plug: Audio processor is poisoned due to a fatal panic in RT callback! DSP halted — restart requested.",
-            );
-        }
-
-        if (new_alerts & UI_ALERT_HOST_CONTRACT) != 0 {
-            self.emit_alert_log(
+            ),
+            (
+                UI_ALERT_HOST_CONTRACT,
                 LogSeverity::Error,
                 "NAM-Plug: Host audio buffer size exceeded negotiated maximum contract limit!",
-            );
-        }
-
-        if (new_alerts & UI_ALERT_RESAMPLER_FAILED) != 0 {
-            self.emit_alert_log(
+            ),
+            (
+                UI_ALERT_RESAMPLER_FAILED,
                 LogSeverity::Error,
                 "NAM-Plug: Resampler rebuild failed for current host sample rate!",
-            );
-        }
-
-        if (new_alerts & UI_ALERT_CABSIM_CONTRACT) != 0 {
-            self.emit_alert_log(
+            ),
+            (
+                UI_ALERT_CABSIM_CONTRACT,
                 LogSeverity::Error,
                 "NAM-Plug: Host buffer size violates CabSim partition contract limit!",
-            );
-        }
-
-        if (new_alerts & UI_ALERT_DEGRADE_MINIMAL) != 0 {
-            self.emit_alert_log(
+            ),
+            (
+                UI_ALERT_DEGRADE_MINIMAL,
                 LogSeverity::Warning,
                 "NAM-Plug: DSP degraded to minimal quality mode due to critical CPU pressure.",
-            );
-        }
-
-        if (new_alerts & UI_ALERT_DEGRADE_REDUCED) != 0 {
-            self.emit_alert_log(
+            ),
+            (
+                UI_ALERT_DEGRADE_REDUCED,
                 LogSeverity::Warning,
                 "NAM-Plug: DSP degraded to reduced quality mode due to high CPU pressure.",
-            );
-        }
-
-        if (new_alerts & UI_ALERT_NON_FINITE_INPUT) != 0 {
-            self.emit_alert_log(
+            ),
+            (
+                UI_ALERT_NON_FINITE_INPUT,
                 LogSeverity::Warning,
                 "NAM-Plug: Non-finite input samples (NaN/Inf) detected — recovering DSP state.",
-            );
+            ),
+        ];
+        for &(bit, severity, msg) in ALERT_LOGS {
+            if (new_alerts & bit) != 0 {
+                self.emit_alert_log(severity, msg);
+            }
         }
 
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_and_clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_HAS_CLIPPED)
-        {
-            self.emit_alert_log(
+        // Emit before RT_STATUS_MODEL_LOAD_FAILED (which uses rising-edge detection).
+        const EARLY_RT_FLAG_LOGS: &[(u64, LogSeverity, &str)] = &[
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_HAS_CLIPPED,
                 LogSeverity::Warning,
                 "NAM-Plug: Output clipping detected! Consider reducing input/output gain, \
                  or checking whether the model carries a large DC offset.",
-            );
-        }
-
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_and_clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_GC_OVERFLOW)
-        {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_GC_OVERFLOW,
                 LogSeverity::Error,
                 "NAM-Plug: GC channel overflow! Possible memory leak.",
-            );
-        }
-
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_and_clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_GC_TIER3)
-        {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_GC_TIER3,
                 LogSeverity::Warning,
                 "NAM-Plug: GC cascade reached Tier 3 (overflow buffer). Sustained GC pressure.",
-            );
-        }
-
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_and_clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_GC_CORRUPTED)
-        {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_GC_CORRUPTED,
                 LogSeverity::Error,
                 "NAM-Plug: GC overflow buffer corrupted! Forced leak to avoid UB.",
-            );
+            ),
+        ];
+        for &(flag, severity, msg) in EARLY_RT_FLAG_LOGS {
+            if (status_bits & flag) != 0 && self.shared.cold.rt_status.check_and_clear_flag(flag) {
+                self.emit_alert_log(severity, msg);
+            }
         }
 
         // Rising-edge detection only: the RT thread keeps this flag set while
         // the failure persists, so consuming it here (check_and_clear) would let
         // a failure flood the log at every host tick.
-        let model_load_failed = self
-            .shared
-            .cold
-            .rt_status
-            .check_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_MODEL_LOAD_FAILED);
+        let model_load_failed =
+            (status_bits & neural_amp_modeler_rs::common::spsc::RT_STATUS_MODEL_LOAD_FAILED) != 0;
         let was_failed = self.last_seen_model_load_failed.replace(model_load_failed);
         if model_load_failed && !was_failed {
             self.emit_alert_log(
@@ -191,94 +181,57 @@ impl<'a> NamClapMainThread<'a> {
             );
         }
 
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_and_clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_HEAP_ALLOC)
-        {
-            self.emit_alert_log(
+        const LATE_RT_FLAG_LOGS: &[(u64, LogSeverity, &str)] = &[
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_HEAP_ALLOC,
                 LogSeverity::Error,
                 "NAM-Plug: Heap allocation detected in audio thread during process()!",
-            );
-        }
-
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_and_clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_HUGEPAGE_OK)
-        {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_HUGEPAGE_OK,
                 LogSeverity::Info,
                 "NAM-Plug: HugeTLB explicit 2 MB pages active — reduced TLB pressure on DSP thread.",
-            );
-        }
-
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_and_clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_THP_ACTIVE)
-        {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_THP_ACTIVE,
                 LogSeverity::Info,
                 "NAM-Plug: Transparent Huge Pages (THP) advice active — kernel may promote to 2 MB.",
-            );
-        }
-
-        if self.shared.cold.rt_status.check_and_clear_flag(
-            neural_amp_modeler_rs::common::spsc::RT_STATUS_SLIMMABLE_SLICE_FAILED,
-        ) {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_SLIMMABLE_SLICE_FAILED,
                 LogSeverity::Error,
                 "NAM-Plug: WaveNet slimmable slice_channels rebuild failed.",
-            );
-        }
-
-        if self.shared.cold.rt_status.check_and_clear_flag(
-            neural_amp_modeler_rs::common::spsc::RT_STATUS_SPSC_DRAIN_TRUNCATED,
-        ) {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_SPSC_DRAIN_TRUNCATED,
                 LogSeverity::Warning,
                 "Event queue saturation: SPSC drain limit (64) or input event budget (4096) exceeded - deferred commands kept, excess input events discarded for this block",
-            );
-        }
-
-        if self.shared.cold.rt_status.check_and_clear_flag(
-            neural_amp_modeler_rs::common::spsc::RT_STATUS_GUI_EVENT_BACKPRESSURE,
-        ) {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_GUI_EVENT_BACKPRESSURE,
                 LogSeverity::Warning,
                 "NAM-Plug: GUI event queue backpressure - host output full; gesture events retained for retry",
-            );
-        }
-
-        if self.shared.cold.rt_status.check_and_clear_flag(
-            neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_DEFERRED,
-        ) {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_DEFERRED,
                 LogSeverity::Info,
                 "NAM-Plug: Structural command deferred to the next callback (command budget 1/callback) - FIFO order preserved",
-            );
-        }
-
-        if self.shared.cold.rt_status.check_and_clear_flag(
-            neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED,
-        ) {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED,
                 LogSeverity::Info,
                 "NAM-Plug: Deferred structural command superseded by a newer same-kind command; obsolete resources discarded off-RT (coalescing)",
-            );
-        }
-
-        if self.shared.cold.rt_status.check_and_clear_flag(
-            neural_amp_modeler_rs::common::spsc::RT_STATUS_EVENT_TIMING_ANOMALY,
-        ) {
-            self.emit_alert_log(
+            ),
+            (
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_EVENT_TIMING_ANOMALY,
                 LogSeverity::Warning,
                 "NAM-Plug: Parameter event timing anomaly detected (out-of-order, late, or beyond block limits); clamped defensively with zero event loss",
-            );
+            ),
+        ];
+        for &(flag, severity, msg) in LATE_RT_FLAG_LOGS {
+            if (status_bits & flag) != 0 && self.shared.cold.rt_status.check_and_clear_flag(flag) {
+                self.emit_alert_log(severity, msg);
+            }
         }
 
         // Rate-limited DSP overload/xrun warning — at most 1 warning / 5 s.

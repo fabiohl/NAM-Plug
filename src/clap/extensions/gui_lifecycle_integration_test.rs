@@ -68,15 +68,17 @@ fn x11_embedded() -> GuiConfiguration<'static> {
 
 /// Creates a real top-level X11 window to act as the CLAP host embed parent.
 ///
-/// Returns `None` when no X11 display server is reachable (headless CI) — the
-/// caller then exercises the graceful-failure path instead.
+/// Returns `Err(reason)` when no X11 display server is reachable or window
+/// creation fails, so callers can log the exact cause before reporting a gap.
 #[cfg(feature = "gui-x11")]
-fn create_host_parent_window() -> Option<(x11rb::rust_connection::RustConnection, u32)> {
+fn create_host_parent_window() -> Result<(x11rb::rust_connection::RustConnection, u32), String> {
     use x11rb::protocol::xproto::{CreateWindowAux, EventMask, WindowClass};
 
-    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let (conn, screen_num) = x11rb::connect(None).map_err(|e| format!("x11rb::connect: {e}"))?;
     let screen = &conn.setup().roots[screen_num];
-    let parent: u32 = conn.generate_id().ok()?;
+    let parent: u32 = conn
+        .generate_id()
+        .map_err(|e| format!("generate_id: {e}"))?;
     let aux = CreateWindowAux::new()
         .background_pixel(screen.white_pixel)
         .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY);
@@ -93,10 +95,11 @@ fn create_host_parent_window() -> Option<(x11rb::rust_connection::RustConnection
         screen.root_visual,
         &aux,
     )
-    .ok()?;
-    conn.map_window(parent).ok()?;
-    conn.flush().ok()?;
-    Some((conn, parent))
+    .map_err(|e| format!("create_window: {e}"))?;
+    conn.map_window(parent)
+        .map_err(|e| format!("map_window: {e}"))?;
+    conn.flush().map_err(|e| format!("flush: {e}"))?;
+    Ok((conn, parent))
 }
 
 /// Polls `query_tree(host)` until the host window has an X11 child (the
@@ -188,17 +191,23 @@ fn gui_x11_lifecycle_embedded_set_parent_honest() {
     if display_set {
         let xdg_session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
         let dedicated_x11 = std::env::var("NAM_GUI_DEDICATED_X11").as_deref() == Ok("1");
-        let x11_connect_ok = x11rb::connect(None).is_ok();
 
-        if !x11_connect_ok || (xdg_session == "wayland" && !dedicated_x11) {
+        if xdg_session == "wayland" && !dedicated_x11 {
+            eprintln!(
+                "gui_x11_embed: wayland session without NAM_GUI_DEDICATED_X11=1 (XDG_SESSION_TYPE={xdg_session})"
+            );
             println!("TEST_RESULT[gui_x11_embed]=GAP:no_dedicated_x11");
             return;
         }
 
         // Real display: create + full embedded window cycle against the fake host.
         let (conn, parent) = match create_host_parent_window() {
-            Some(pair) => pair,
-            None => {
+            Ok(pair) => pair,
+            Err(err) => {
+                let display = std::env::var("DISPLAY").unwrap_or_default();
+                eprintln!(
+                    "gui_x11_embed: host parent window failed (DISPLAY={display}, XDG_SESSION_TYPE={xdg_session}, dedicated={dedicated_x11}): {err}"
+                );
                 println!("TEST_RESULT[gui_x11_embed]=GAP:no_dedicated_x11");
                 return;
             }
@@ -655,8 +664,8 @@ fn gui_x11_embedded_open_close_cycles_no_leak() {
         std::env::set_var("GALLIUM_DRIVER", "llvmpipe");
     }
 
-    let (conn, parent) =
-        create_host_parent_window().expect("a display server must be reachable (DISPLAY is set)");
+    let (conn, parent) = create_host_parent_window()
+        .unwrap_or_else(|e| panic!("a display server must be reachable (DISPLAY is set): {e}"));
 
     let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
 
@@ -700,7 +709,7 @@ fn gui_x11_embedded_open_close_cycles_no_leak() {
         );
 
         if round == 0 {
-            // T4.8.2 contract, asserted once (fixed per generation).
+            // Embedded geometry contract, asserted once (fixed per generation).
             assert_eq!(
                 gui_ext.get_size(&handle),
                 Some(GuiSize {
@@ -756,25 +765,33 @@ fn gui_x11_embedded_open_close_cycles_no_leak() {
 #[ignore = "requires dedicated Xvfb: run utils/tests-long.sh --only gui"]
 fn gui_x11_two_instances_open_and_close_independently() {
     let _serial = crate::clap::gui::worker::lock_worker_window_test();
-    let display_set = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    let display = std::env::var("DISPLAY").unwrap_or_default();
     let xdg_session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
     let dedicated_x11 = std::env::var("NAM_GUI_DEDICATED_X11").as_deref() == Ok("1");
-    if !display_set || x11rb::connect(None).is_err() || (xdg_session == "wayland" && !dedicated_x11)
-    {
+    if display.is_empty() || (xdg_session == "wayland" && !dedicated_x11) {
+        eprintln!(
+            "gui_x11_two_instances: missing dedicated X11 (DISPLAY={display}, XDG_SESSION_TYPE={xdg_session}, dedicated={dedicated_x11})"
+        );
         println!("TEST_RESULT[gui_x11_two_instances]=GAP:no_dedicated_x11");
         return;
     }
 
     let (conn_a, parent_a) = match create_host_parent_window() {
-        Some(pair) => pair,
-        None => {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!(
+                "gui_x11_two_instances: parent A failed (DISPLAY={display}, XDG_SESSION_TYPE={xdg_session}, dedicated={dedicated_x11}): {err}"
+            );
             println!("TEST_RESULT[gui_x11_two_instances]=GAP:no_dedicated_x11");
             return;
         }
     };
     let (conn_b, parent_b) = match create_host_parent_window() {
-        Some(pair) => pair,
-        None => {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!(
+                "gui_x11_two_instances: parent B failed (DISPLAY={display}, XDG_SESSION_TYPE={xdg_session}, dedicated={dedicated_x11}): {err}"
+            );
             println!("TEST_RESULT[gui_x11_two_instances]=GAP:no_dedicated_x11");
             return;
         }

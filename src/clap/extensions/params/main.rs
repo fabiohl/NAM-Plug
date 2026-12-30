@@ -411,12 +411,7 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
     fn flush(&self, input: &InputEvents, output: &mut OutputEvents) {
         self.shared.write_gui_events(output);
 
-        let mut param_changed = false;
-        let mut cal_changed = false;
-        let mut gate_mode_changed = false;
-        let mut cab_bypass_changed = false;
-        let mut conditioning_changed = false;
-
+        let mut dirty = FlushDirtyFlags::default();
         for event in input {
             let Some(param_event) = event.as_event::<ParamValueEvent>() else {
                 continue;
@@ -427,233 +422,254 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
             let id = clap_id.get();
             let raw_val = narrow_param_f64(param_event.value());
             let val = sanitize_param_value(id, raw_val);
-
-            match id {
-                PARAM_INPUT_GAIN => {
-                    self.params.borrow_mut().input_gain_db = val;
-                    self.shared
-                        .ui_to_rt
-                        .param_input_gain
-                        .store(val.to_bits(), std::sync::atomic::Ordering::Relaxed);
-                }
-                PARAM_OUTPUT_GAIN => {
-                    self.params.borrow_mut().output_gain_db = val;
-                    self.shared
-                        .ui_to_rt
-                        .param_output_gain
-                        .store(val.to_bits(), std::sync::atomic::Ordering::Relaxed);
-                }
-                PARAM_GATE_THRESH => {
-                    self.params.borrow_mut().gate_threshold_db = val;
-                    self.shared
-                        .ui_to_rt
-                        .param_gate_thresh
-                        .store(val.to_bits(), std::sync::atomic::Ordering::Relaxed);
-                }
-                PARAM_BYPASS => {
-                    let bypass = bypass_f32_to_bool(val);
-                    self.params.borrow_mut().bypass = bypass;
-                    self.shared.ui_to_rt.param_bypass.store(
-                        bypass_bool_to_u32(bypass),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                }
-                PARAM_ADAPTIVE_COMPUTE => {
-                    let mode =
-                        neural_amp_modeler_rs::common::params::AdaptiveComputeMode::from_f32(val);
-                    self.params.borrow_mut().adaptive_compute = mode;
-                    self.shared
-                        .ui_to_rt
-                        .param_adaptive_compute
-                        .store(mode as u32, std::sync::atomic::Ordering::Relaxed);
-                }
-                PARAM_SLIM_OVERRIDE => {
-                    let ov = neural_amp_modeler_rs::dsp::adaptive::SlimOverride::from_f32(val);
-                    self.params.borrow_mut().slim_override = ov;
-                    self.shared
-                        .ui_to_rt
-                        .param_slim_override
-                        .store(ov as u32, std::sync::atomic::Ordering::Relaxed);
-                }
-                PARAM_OVERSAMPLE => {
-                    let factor =
-                        neural_amp_modeler_rs::dsp::oversample::OversampleFactor::from_f32(val);
-                    self.params.borrow_mut().oversample = factor;
-                    self.shared
-                        .ui_to_rt
-                        .param_oversample
-                        .store(factor.to_f32() as u32, std::sync::atomic::Ordering::Relaxed);
-                }
-                PARAM_ACTIVATION => {
-                    let mode =
-                        neural_amp_modeler_rs::common::params::ActivationPrecision::from_f32(val);
-                    self.params.borrow_mut().activation_precision = mode;
-                    self.shared
-                        .ui_to_rt
-                        .param_activation
-                        .store(mode as u32, std::sync::atomic::Ordering::Relaxed);
-                }
-                PARAM_CALIBRATE_INPUT => {
-                    let on = bypass_f32_to_bool(val);
-                    self.shared
-                        .ui_to_rt
-                        .param_calibrate_input
-                        .store(u32::from(on), std::sync::atomic::Ordering::Relaxed);
-                    cal_changed = true;
-                    continue;
-                }
-                PARAM_INPUT_CALIBRATION_LEVEL => {
-                    self.shared
-                        .ui_to_rt
-                        .param_input_calibration_level
-                        .store(val.to_bits(), std::sync::atomic::Ordering::Relaxed);
-                    cal_changed = true;
-                    continue;
-                }
-                PARAM_OUTPUT_MODE => {
-                    let mode = OutputMode::from_f32(val);
-                    self.shared
-                        .ui_to_rt
-                        .param_output_mode
-                        .store(mode.to_u32(), std::sync::atomic::Ordering::Relaxed);
-                    cal_changed = true;
-                    continue;
-                }
-                PARAM_GATE_MODE => {
-                    let mode = GateMode::from_f32(val);
-                    self.shared
-                        .ui_to_rt
-                        .param_gate_mode
-                        .store(mode.to_u32(), std::sync::atomic::Ordering::Relaxed);
-                    gate_mode_changed = true;
-                    continue;
-                }
-                PARAM_CAB_BYPASS => {
-                    let bypass = bypass_f32_to_bool(val);
-                    self.shared.ui_to_rt.param_cab_bypass.store(
-                        bypass_bool_to_u32(bypass),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    cab_bypass_changed = true;
-                    continue;
-                }
-                PARAM_IR_LEVEL_POLICY => {
-                    let policy = IrLevelPolicy::from_u8(val.round().clamp(0.0, 4.0) as u8);
-                    self.shared
-                        .ui_to_rt
-                        .param_ir_level_policy
-                        .store(policy.to_u8(), std::sync::atomic::Ordering::Relaxed);
-                    self.shared
-                        .cold
-                        .ir_level_policy
-                        .store(policy.to_u8(), std::sync::atomic::Ordering::Relaxed);
-                    self.shared
-                        .cold
-                        .ui_ir_policy_rebuild_pending
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    conditioning_changed = true;
-                    continue;
-                }
-                PARAM_DC_BLOCKER => {
-                    let on = bypass_f32_to_bool(val);
-                    self.shared
-                        .ui_to_rt
-                        .param_dc_blocker
-                        .store(u32::from(on), std::sync::atomic::Ordering::Relaxed);
-                    conditioning_changed = true;
-                    continue;
-                }
-                PARAM_GATE_ACTIVE => {
-                    let on = bypass_f32_to_bool(val);
-                    self.shared
-                        .ui_to_rt
-                        .param_gate_active
-                        .store(u32::from(on), std::sync::atomic::Ordering::Relaxed);
-                    conditioning_changed = true;
-                    continue;
-                }
-                PARAM_GATE_PROFILE => {
-                    let on = bypass_f32_to_bool(val);
-                    self.shared
-                        .ui_to_rt
-                        .param_gate_profile
-                        .store(u32::from(on), std::sync::atomic::Ordering::Relaxed);
-                    conditioning_changed = true;
-                    continue;
-                }
-                PARAM_OUTPUT_LIMIT => {
-                    let idx = val.round().clamp(0.0, 2.0) as u8;
-                    self.shared.ui_to_rt.param_output_limit.store(
-                        output_limit_to_u8(output_limit_from_u8(idx)),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    conditioning_changed = true;
-                    continue;
-                }
-                _ => continue,
-            }
-            param_changed = true;
+            self.apply_flushed_param(id, val, &mut dirty);
         }
 
-        if param_changed || cal_changed || gate_mode_changed || cab_bypass_changed {
-            // GUI atomics can be newer than this thread's params mirror (the
-            // audio thread owns the authoritative values). Refresh the mirror
-            // first so the snapshot never reverts a value already published by
-            // the GUI/audio side.
-            if param_changed {
-                self.snapshot_params();
-            }
-            // Scoped params borrow: released before the SPSC producer borrow
-            // below, and both are released before the host
-            // `request_callback()` in the error path.
-            let snapshot = param_changed
-                .then(|| RtProcessingParams::from_processing_params(&self.params.borrow()));
-            let cal_cfg: Option<CalibrationConfig> =
-                cal_changed.then(|| self.shared.calibration_config());
-            let gm: Option<GateMode> = gate_mode_changed.then(|| self.shared.gate_mode());
-            let cb: Option<bool> = cab_bypass_changed.then(|| self.shared.cab_bypass());
-            let flush_result = {
-                let mut producer = self.cmd_producer.borrow_mut();
-                if let Some(s) = snapshot {
-                    producer.push_params(s);
-                }
-                if let Some(c) = cal_cfg {
-                    producer.push_calibration(c);
-                }
-                if let Some(m) = gm {
-                    producer.push_gate_mode(m);
-                }
-                if let Some(b) = cb {
-                    producer.push_cab_bypass(b);
-                }
-                producer.force_flush()
-            };
-            if flush_result.is_err() {
-                if let Some(s) = snapshot {
-                    *lock_cold(&self.shared.cold.in_flight_params, "in_flight_params") = Some(s);
-                }
-                if let Some(c) = cal_cfg {
-                    *lock_cold(
-                        &self.shared.cold.in_flight_calibration,
-                        "in_flight_calibration",
-                    ) = Some(c);
-                }
-                if let Some(m) = gm {
-                    *lock_cold(&self.shared.cold.in_flight_gate_mode, "in_flight_gate_mode") =
-                        Some(m);
-                }
-                if let Some(b) = cb {
-                    *lock_cold(
-                        &self.shared.cold.in_flight_cab_bypass,
-                        "in_flight_cab_bypass",
-                    ) = Some(b);
-                }
-                self.shared.bump_generation();
-                self.host.request_callback();
-            }
+        if dirty.any_spsc() {
+            self.push_flushed_snapshots(dirty);
         }
+        if dirty.conditioning {
+            self.shared.bump_generation();
+            self.host.request_callback();
+        }
+    }
+}
 
-        if conditioning_changed {
+#[derive(Default, Clone, Copy)]
+struct FlushDirtyFlags {
+    param: bool,
+    cal: bool,
+    gate_mode: bool,
+    cab_bypass: bool,
+    conditioning: bool,
+}
+
+impl FlushDirtyFlags {
+    fn any_spsc(self) -> bool {
+        self.param || self.cal || self.gate_mode || self.cab_bypass
+    }
+}
+
+impl NamClapMainThread<'_> {
+    fn apply_flushed_param(&self, id: u32, val: f32, dirty: &mut FlushDirtyFlags) {
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        match id {
+            PARAM_INPUT_GAIN => {
+                self.params.borrow_mut().input_gain_db = val;
+                self.shared
+                    .ui_to_rt
+                    .param_input_gain
+                    .store(val.to_bits(), ordering);
+                dirty.param = true;
+            }
+            PARAM_OUTPUT_GAIN => {
+                self.params.borrow_mut().output_gain_db = val;
+                self.shared
+                    .ui_to_rt
+                    .param_output_gain
+                    .store(val.to_bits(), ordering);
+                dirty.param = true;
+            }
+            PARAM_GATE_THRESH => {
+                self.params.borrow_mut().gate_threshold_db = val;
+                self.shared
+                    .ui_to_rt
+                    .param_gate_thresh
+                    .store(val.to_bits(), ordering);
+                dirty.param = true;
+            }
+            PARAM_BYPASS => {
+                let bypass = bypass_f32_to_bool(val);
+                self.params.borrow_mut().bypass = bypass;
+                self.shared
+                    .ui_to_rt
+                    .param_bypass
+                    .store(bypass_bool_to_u32(bypass), ordering);
+                dirty.param = true;
+            }
+            PARAM_ADAPTIVE_COMPUTE => {
+                let mode =
+                    neural_amp_modeler_rs::common::params::AdaptiveComputeMode::from_f32(val);
+                self.params.borrow_mut().adaptive_compute = mode;
+                self.shared
+                    .ui_to_rt
+                    .param_adaptive_compute
+                    .store(mode as u32, ordering);
+                dirty.param = true;
+            }
+            PARAM_SLIM_OVERRIDE => {
+                let ov = neural_amp_modeler_rs::dsp::adaptive::SlimOverride::from_f32(val);
+                self.params.borrow_mut().slim_override = ov;
+                self.shared
+                    .ui_to_rt
+                    .param_slim_override
+                    .store(ov as u32, ordering);
+                dirty.param = true;
+            }
+            PARAM_OVERSAMPLE => {
+                let factor =
+                    neural_amp_modeler_rs::dsp::oversample::OversampleFactor::from_f32(val);
+                self.params.borrow_mut().oversample = factor;
+                self.shared
+                    .ui_to_rt
+                    .param_oversample
+                    .store(factor.to_f32() as u32, ordering);
+                dirty.param = true;
+            }
+            PARAM_ACTIVATION => {
+                let mode =
+                    neural_amp_modeler_rs::common::params::ActivationPrecision::from_f32(val);
+                self.params.borrow_mut().activation_precision = mode;
+                self.shared
+                    .ui_to_rt
+                    .param_activation
+                    .store(mode as u32, ordering);
+                dirty.param = true;
+            }
+            PARAM_CALIBRATE_INPUT => {
+                let on = bypass_f32_to_bool(val);
+                self.shared
+                    .ui_to_rt
+                    .param_calibrate_input
+                    .store(u32::from(on), ordering);
+                dirty.cal = true;
+            }
+            PARAM_INPUT_CALIBRATION_LEVEL => {
+                self.shared
+                    .ui_to_rt
+                    .param_input_calibration_level
+                    .store(val.to_bits(), ordering);
+                dirty.cal = true;
+            }
+            PARAM_OUTPUT_MODE => {
+                let mode = OutputMode::from_f32(val);
+                self.shared
+                    .ui_to_rt
+                    .param_output_mode
+                    .store(mode.to_u32(), ordering);
+                dirty.cal = true;
+            }
+            PARAM_GATE_MODE => {
+                let mode = GateMode::from_f32(val);
+                self.shared
+                    .ui_to_rt
+                    .param_gate_mode
+                    .store(mode.to_u32(), ordering);
+                dirty.gate_mode = true;
+            }
+            PARAM_CAB_BYPASS => {
+                let bypass = bypass_f32_to_bool(val);
+                self.shared
+                    .ui_to_rt
+                    .param_cab_bypass
+                    .store(bypass_bool_to_u32(bypass), ordering);
+                dirty.cab_bypass = true;
+            }
+            PARAM_IR_LEVEL_POLICY => {
+                let policy = IrLevelPolicy::from_u8(val.round().clamp(0.0, 4.0) as u8);
+                self.shared
+                    .ui_to_rt
+                    .param_ir_level_policy
+                    .store(policy.to_u8(), ordering);
+                self.shared
+                    .cold
+                    .ir_level_policy
+                    .store(policy.to_u8(), ordering);
+                self.shared
+                    .cold
+                    .ui_ir_policy_rebuild_pending
+                    .store(true, std::sync::atomic::Ordering::Release);
+                dirty.conditioning = true;
+            }
+            PARAM_DC_BLOCKER => {
+                let on = bypass_f32_to_bool(val);
+                self.shared
+                    .ui_to_rt
+                    .param_dc_blocker
+                    .store(u32::from(on), ordering);
+                dirty.conditioning = true;
+            }
+            PARAM_GATE_ACTIVE => {
+                let on = bypass_f32_to_bool(val);
+                self.shared
+                    .ui_to_rt
+                    .param_gate_active
+                    .store(u32::from(on), ordering);
+                dirty.conditioning = true;
+            }
+            PARAM_GATE_PROFILE => {
+                let on = bypass_f32_to_bool(val);
+                self.shared
+                    .ui_to_rt
+                    .param_gate_profile
+                    .store(u32::from(on), ordering);
+                dirty.conditioning = true;
+            }
+            PARAM_OUTPUT_LIMIT => {
+                let idx = val.round().clamp(0.0, 2.0) as u8;
+                self.shared
+                    .ui_to_rt
+                    .param_output_limit
+                    .store(output_limit_to_u8(output_limit_from_u8(idx)), ordering);
+                dirty.conditioning = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn push_flushed_snapshots(&self, dirty: FlushDirtyFlags) {
+        // GUI atomics can be newer than this thread's params mirror (the
+        // audio thread owns the authoritative values). Refresh the mirror
+        // first so the snapshot never reverts a value already published by
+        // the GUI/audio side.
+        if dirty.param {
+            self.snapshot_params();
+        }
+        // Scoped params borrow: released before the SPSC producer borrow
+        // below, and both are released before the host
+        // `request_callback()` in the error path.
+        let snapshot = dirty
+            .param
+            .then(|| RtProcessingParams::from_processing_params(&self.params.borrow()));
+        let cal_cfg: Option<CalibrationConfig> =
+            dirty.cal.then(|| self.shared.calibration_config());
+        let gm: Option<GateMode> = dirty.gate_mode.then(|| self.shared.gate_mode());
+        let cb: Option<bool> = dirty.cab_bypass.then(|| self.shared.cab_bypass());
+        let flush_result = {
+            let mut producer = self.cmd_producer.borrow_mut();
+            if let Some(s) = snapshot {
+                producer.push_params(s);
+            }
+            if let Some(c) = cal_cfg {
+                producer.push_calibration(c);
+            }
+            if let Some(m) = gm {
+                producer.push_gate_mode(m);
+            }
+            if let Some(b) = cb {
+                producer.push_cab_bypass(b);
+            }
+            producer.force_flush()
+        };
+        if flush_result.is_err() {
+            if let Some(s) = snapshot {
+                *lock_cold(&self.shared.cold.in_flight_params, "in_flight_params") = Some(s);
+            }
+            if let Some(c) = cal_cfg {
+                *lock_cold(
+                    &self.shared.cold.in_flight_calibration,
+                    "in_flight_calibration",
+                ) = Some(c);
+            }
+            if let Some(m) = gm {
+                *lock_cold(&self.shared.cold.in_flight_gate_mode, "in_flight_gate_mode") = Some(m);
+            }
+            if let Some(b) = cb {
+                *lock_cold(
+                    &self.shared.cold.in_flight_cab_bypass,
+                    "in_flight_cab_bypass",
+                ) = Some(b);
+            }
             self.shared.bump_generation();
             self.host.request_callback();
         }

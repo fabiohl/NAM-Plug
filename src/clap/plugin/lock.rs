@@ -6,8 +6,8 @@
 //! Every lock reached through this module is taken off the audio thread, so
 //! poisoning only ever means a prior main/GUI/dialog-thread panic while the
 //! guard was held. The historical fallible `if let Ok(..)` acquisition shape
-//! silently dropped the update on poison (returning early / writing nothing),
-//! which is the same class of silent failure as F-RB-01. [`lock_cold`] instead
+//! silently dropped the update on poison (returning early / writing nothing).
+//! [`lock_cold`] instead
 //! recovers the guard via `PoisonError::into_inner` — the canonical pattern
 //! already used elsewhere in the crate — logs the recovery once, and clears the
 //! poison so the warning cannot fire again on every later acquisition.

@@ -77,11 +77,13 @@ impl<'a> NamClapMainThread<'a> {
             .rt_status
             .status_bits
             .load(Ordering::Relaxed);
-        self.shared
-            .cold
-            .rt_status
-            .flags_seen
-            .fetch_or(current_bits, Ordering::Relaxed);
+        if current_bits != 0 {
+            self.shared
+                .cold
+                .rt_status
+                .flags_seen
+                .fetch_or(current_bits, Ordering::Relaxed);
+        }
 
         if !self.hugepage_synced.get() {
             neural_amp_modeler_rs::dsp::mirror_buf::sync_huge_page_flag(
@@ -90,21 +92,17 @@ impl<'a> NamClapMainThread<'a> {
             self.hugepage_synced.set(true);
         }
 
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_and_clear_flag(spsc::RT_STATUS_SLIMMABLE_RESET_FAILED)
+        if (current_bits & spsc::RT_STATUS_SLIMMABLE_RESET_FAILED) != 0
+            && self
+                .shared
+                .cold
+                .rt_status
+                .check_and_clear_flag(spsc::RT_STATUS_SLIMMABLE_RESET_FAILED)
         {
             log::error!("ContainerModel submodel reset failed — model may run in previous state.");
         }
 
-        if self
-            .shared
-            .cold
-            .rt_status
-            .check_flag(spsc::RT_STATUS_PROCESSOR_POISONED)
-        {
+        if (current_bits & spsc::RT_STATUS_PROCESSOR_POISONED) != 0 {
             if !self.poison_restart_requested.get() {
                 self.poison_restart_requested.set(true);
                 log::error!(
@@ -119,30 +117,41 @@ impl<'a> NamClapMainThread<'a> {
 
     /// Aggregates RT status flags into cold-path alert bitmask.
     pub(crate) fn update_alert_bits(&self) {
+        let rt = &self.shared.cold.rt_status;
+        let raw_status = rt.status_bits.load(Ordering::Relaxed);
         let epoch = self
             .shared
             .rt_to_ui
             .non_finite_epoch
             .load(Ordering::Relaxed);
-        let flag_non_finite = self
-            .shared
-            .cold
-            .rt_status
-            .check_flag(spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED);
-        let now = std::time::Instant::now();
+        let flag_non_finite = (raw_status & spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED) != 0;
+        let new_non_finite = epoch != self.last_seen_non_finite_epoch.get() || flag_non_finite;
+        let existing_deadline = self.non_finite_hold_until.get();
 
-        if epoch != self.last_seen_non_finite_epoch.get() || flag_non_finite {
-            self.last_seen_non_finite_epoch.set(epoch);
-            self.non_finite_hold_until
-                .set(Some(now + std::time::Duration::from_secs(3)));
-        }
-
-        let non_finite_active = match self.non_finite_hold_until.get() {
-            Some(deadline) => now < deadline,
-            None => false,
+        // Avoid calling `Instant::now()` on idle ticks: on hosts where Linux
+        // falls back from TSC to HPET, `clock_gettime(CLOCK_MONOTONIC)` costs
+        // ~1.2 us per call.
+        let non_finite_active = if new_non_finite || existing_deadline.is_some() {
+            let now = std::time::Instant::now();
+            if new_non_finite {
+                self.last_seen_non_finite_epoch.set(epoch);
+                self.non_finite_hold_until
+                    .set(Some(now + std::time::Duration::from_secs(3)));
+                true
+            } else if let Some(deadline) = existing_deadline {
+                if now < deadline {
+                    true
+                } else {
+                    self.non_finite_hold_until.set(None);
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
         };
 
-        let rt = &self.shared.cold.rt_status;
         let mut bits = 0u32;
         let flag_map = [
             (spsc::RT_STATUS_PROCESSOR_POISONED, UI_ALERT_POISONED),
@@ -162,7 +171,7 @@ impl<'a> NamClapMainThread<'a> {
             (spsc::RT_STATUS_DEGRADE_REDUCED, UI_ALERT_DEGRADE_REDUCED),
         ];
         for (rt_flag, ui_bit) in flag_map {
-            if rt.check_flag(rt_flag) {
+            if (raw_status & rt_flag) != 0 {
                 bits |= ui_bit;
             }
         }
@@ -170,10 +179,12 @@ impl<'a> NamClapMainThread<'a> {
             bits |= UI_ALERT_NON_FINITE_INPUT;
         }
 
-        self.shared
-            .cold
-            .ui_alert_bits
-            .store(bits, Ordering::Release);
+        if self.shared.cold.ui_alert_bits.load(Ordering::Relaxed) != bits {
+            self.shared
+                .cold
+                .ui_alert_bits
+                .store(bits, Ordering::Release);
+        }
     }
 
     /// Adaptive-rebuild watchdog fallback.

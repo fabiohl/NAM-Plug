@@ -12,7 +12,7 @@
 //!   half-band path.
 //! * **D3** — the parsed model data is retained in RAM, so a factor change
 //!   never re-reads the model file from disk.
-//! * **F-SRI-02** — the declared latency is converted to the host rate
+//! * **Host-rate latency** — the declared latency is converted to the host rate
 //!   (`96 kHz` host / `48 kHz` model ⇒ `24 spl` at `2x`, `36 spl` at `4x`).
 
 use crate::clap::test_util;

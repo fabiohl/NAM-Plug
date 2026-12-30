@@ -437,7 +437,7 @@ if should_run "gui"; then
                 gname="${gt##*::}"; gsub="$LOG_DIR/long-gui-$gname.log"
                 # --nocapture exposes TEST_RESULT[...] lines; a GAP is an explicit gap, never a silent PASS.
                 if LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe NAM_GUI_DEDICATED_X11=1 NAM_GUI_TIMEOUT_MS="${NAM_GUI_TIMEOUT_MS:-15000}" \
-                    run_named "gui" "$gt" timeout --kill-after=30 "$gui_to" xvfb-run -a --server-args="-screen 0 1280x800x24" \
+                    run_named "gui" "$gt" timeout --kill-after=30 "$gui_to" env -u WAYLAND_DISPLAY xvfb-run -a -e "$LOG_DIR/long-gui-xvfb.log" --server-args="-screen 0 1280x800x24" \
                     cargo test --locked --features testing,gui-x11 --profile release-nolto --lib "$gt" -- --ignored --exact --nocapture; then
                     gap_line="$(grep -o 'TEST_RESULT\[[^]]*\]=GAP:[^[:space:]]*' "$gsub" 2>/dev/null | head -n 1 || true)"
                     if [ -n "$gap_line" ]; then

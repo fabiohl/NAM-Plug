@@ -154,7 +154,7 @@ pub(crate) const PREWARM_ZERO_BUDGET_STARVATION_LIMIT: u32 = 64;
 /// bounded by the callback's real-time budget across all `chains` active models. The per-sample
 /// cost used for the budget bound is `measured_cost_ns_per_sample` (clamped to
 /// [`MAX_PLAUSIBLE_SAMPLE_COST_NS`]) when it is a positive finite value (the off-RT calibration
-/// of the actually installed model, U-02); otherwise the conservative per-family table
+/// of the actually installed model); otherwise the conservative per-family table
 /// ([`ModelFamily::worst_case_sample_cost_ns`]) is used as fallback. If even the minimum step
 /// (`piso = 1`) across all active chains does not safely fit within the estimated callback
 /// deadline budget, returns `0` so the audio callback does not breach real-time deadlines and

@@ -112,19 +112,19 @@ pub(crate) fn measure_scenario(
     )
 }
 
-/// Runs one scenario with caller-controlled warmup and measurement lengths.
-///
-/// The certification gate uses the full 400/1000 cycle budget; the `smoke`
-/// subcommand reuses the exact same load, activation, probe, and process paths
-/// with a short run so CI proves the distributed artifact executes without
-/// asserting any latency statistic on a shared runner.
-pub(crate) fn measure_scenario_with(
+struct LoadedScenarioPlugin {
+    plugin_instance: PluginInstance<PerfHost>,
+    host_requests: Arc<HostRequests>,
+    state_bytes: Vec<u8>,
+    swap_state_bytes: Option<Vec<u8>>,
+    expects_model: bool,
+    expects_cab: bool,
+}
+
+fn load_and_configure_plugin(
     clap_path: &Path,
     config: &ScenarioConfig,
-    warmup_cycles: usize,
-    measurement_cycles: usize,
-) -> Result<ScenarioPerfMetrics, String> {
-    // 1. Dynamic plugin loading from the target distributed .clap
+) -> Result<(PluginEntry, LoadedScenarioPlugin), String> {
     // SAFETY: Loading dynamic CLAP plugin from certified artifact path.
     let entry = unsafe {
         PluginEntry::load(clap_path).map_err(|e| {
@@ -216,7 +216,167 @@ pub(crate) fn measure_scenario_with(
         None => {}
     }
 
-    // 3. Activate audio processor
+    Ok((
+        entry,
+        LoadedScenarioPlugin {
+            plugin_instance,
+            host_requests,
+            state_bytes,
+            swap_state_bytes,
+            expects_model,
+            expects_cab,
+        },
+    ))
+}
+
+struct SwapTracker<'a> {
+    state_bytes: &'a [u8],
+    swap_state_bytes: Option<&'a [u8]>,
+    ledger: &'a mut SwapLedger,
+    pending: &'a mut Option<PendingSwap>,
+}
+
+fn issue_model_swap(
+    idx: usize,
+    swap_state_ext: &PluginState,
+    plugin_instance: &mut PluginInstance<PerfHost>,
+    host_requests: &HostRequests,
+    tracker: SwapTracker<'_>,
+) -> Result<(), String> {
+    let SwapTracker {
+        state_bytes,
+        swap_state_bytes,
+        ledger: swap_ledger,
+        pending: pending_swap,
+    } = tracker;
+    // A request still unconfirmed at the next cadence point is resolved here:
+    // it is a timeout, or a restart wait when the host asked for a restart.
+    if let Some(stale) = pending_swap.take() {
+        resolve_unapplied(swap_ledger, &stale, host_requests);
+    }
+    let payload_bytes: &[u8] = if swap_ledger.requested.is_multiple_of(2) {
+        swap_state_bytes.unwrap_or(state_bytes)
+    } else {
+        state_bytes
+    };
+    let expected_hash = model_hash_at(payload_bytes, "/model_hash")?
+        .ok_or_else(|| format!("model_swap_payload_hash_missing_at_{idx}"))?;
+    let hash_before_request = published_model_hash(swap_state_ext, plugin_instance)?;
+    // A request whose identity is already published cannot be proven
+    // applied by a read-back change. Reject it closed instead of
+    // waiting for a confirmation that can never arrive.
+    if hash_before_request.as_deref() == Some(expected_hash.as_str()) {
+        return Err(format!(
+            "model_swap_identity_unchanged_at_{idx}: requested payload hash equals the published model identity"
+        ));
+    }
+    let handle = plugin_instance.plugin_handle();
+    let mut reader = payload_bytes;
+    swap_state_ext
+        .load(&handle, &mut reader)
+        .map_err(|e| format!("model_swap_load_failed_at_{idx}: {e:?}"))?;
+    swap_ledger.requested += 1;
+    *pending_swap = Some(PendingSwap {
+        expected_hash,
+        hash_before_request,
+        restart_requests_at_request: host_requests.restart_requests(),
+    });
+    Ok(())
+}
+
+struct LatencySummary {
+    count: usize,
+    p50_ns: f64,
+    p95_ns: f64,
+    p99_ns: f64,
+    max_ns: f64,
+    mean_ns: f64,
+    stddev_ns: f64,
+    ns_per_sample: f64,
+    steady_blocks: usize,
+    steady_p99_ns: f64,
+    transition_blocks: usize,
+    transition_max_ns: f64,
+    transition_deadline_violations: usize,
+}
+
+fn summarize_latencies(
+    latencies_ns: &mut [f64],
+    in_transition: &[bool],
+    block_size: usize,
+    deadline_budget_ns: f64,
+) -> LatencySummary {
+    // Transition blocks are reported apart from steady blocks. The aggregate
+    // percentiles below still cover every measured block, so the existing gate is unchanged.
+    let mut steady_ns = Vec::with_capacity(latencies_ns.len());
+    let mut transition_blocks = 0usize;
+    let mut transition_max_ns = 0.0_f64;
+    let mut transition_deadline_violations = 0usize;
+    for (value, transitional) in latencies_ns.iter().zip(in_transition.iter()) {
+        if *transitional {
+            transition_blocks += 1;
+            transition_max_ns = transition_max_ns.max(*value);
+            if *value > deadline_budget_ns {
+                transition_deadline_violations += 1;
+            }
+        } else {
+            steady_ns.push(*value);
+        }
+    }
+    steady_ns.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let steady_blocks = steady_ns.len();
+    let steady_p99_ns = if steady_blocks == 0 {
+        0.0
+    } else {
+        steady_ns[((steady_blocks as f64) * 0.99).min((steady_blocks - 1) as f64) as usize]
+    };
+
+    latencies_ns.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let count = latencies_ns.len();
+    let sum: f64 = latencies_ns.iter().sum();
+    let mean_ns = sum / count as f64;
+    let p50_idx = ((count as f64) * 0.50).min((count - 1) as f64) as usize;
+    let p95_idx = ((count as f64) * 0.95).min((count - 1) as f64) as usize;
+    let p99_idx = ((count as f64) * 0.99).min((count - 1) as f64) as usize;
+    let variance: f64 = latencies_ns
+        .iter()
+        .map(|v| (v - mean_ns).powi(2))
+        .sum::<f64>()
+        / count as f64;
+
+    LatencySummary {
+        count,
+        p50_ns: latencies_ns[p50_idx],
+        p95_ns: latencies_ns[p95_idx],
+        p99_ns: latencies_ns[p99_idx],
+        max_ns: *latencies_ns.last().unwrap_or(&0.0),
+        mean_ns,
+        stddev_ns: variance.sqrt(),
+        ns_per_sample: mean_ns / block_size as f64,
+        steady_blocks,
+        steady_p99_ns,
+        transition_blocks,
+        transition_max_ns,
+        transition_deadline_violations,
+    }
+}
+
+/// Runs one scenario with caller-controlled warmup and measurement lengths.
+///
+/// The certification gate uses the full 400/1000 cycle budget; the `smoke`
+/// subcommand reuses the exact same load, activation, probe, and process paths
+/// with a short run so CI proves the distributed artifact executes without
+/// asserting any latency statistic on a shared runner.
+pub(crate) fn measure_scenario_with(
+    clap_path: &Path,
+    config: &ScenarioConfig,
+    warmup_cycles: usize,
+    measurement_cycles: usize,
+) -> Result<ScenarioPerfMetrics, String> {
+    let (_entry, mut loaded) = load_and_configure_plugin(clap_path, config)?;
+    let plugin_instance = &mut loaded.plugin_instance;
+    let host_requests = &loaded.host_requests;
+
     let audio_config = PluginAudioConfiguration {
         sample_rate: config.sample_rate,
         min_frames_count: config.block_size as u32,
@@ -285,14 +445,21 @@ pub(crate) fn measure_scenario_with(
             &mut process_errors,
             &mut status_rejected,
         )?;
-        evaluate_probe_output(&in_l, &in_r, &out_l, &out_r, expects_model, config.stereo)?
+        evaluate_probe_output(
+            &in_l,
+            &in_r,
+            &out_l,
+            &out_r,
+            loaded.expects_model,
+            config.stereo,
+        )?
     };
     let probe_max_abs_diff = probe.max_abs_diff;
     let probe_rms_diff = probe.rms_diff;
     let probe_stereo_max_diff = probe.stereo_max_diff;
     let probe_passed = true;
-    let cab_wet_l = expects_cab.then(|| out_l.clone());
-    let cab_wet_r = expects_cab.then(|| out_r.clone());
+    let cab_wet_l = loaded.expects_cab.then(|| out_l.clone());
+    let cab_wet_r = loaded.expects_cab.then(|| out_r.clone());
 
     let (ev_a, ev_b) = build_timed_event_buffers(config.event_mode, n);
 
@@ -326,43 +493,18 @@ pub(crate) fn measure_scenario_with(
             && idx > 0
             && idx.is_multiple_of(swap_interval);
         if do_swap {
-            // A request still unconfirmed at the next cadence point is resolved here:
-            // it is a timeout, or a restart wait when the host asked for a restart.
-            if let Some(stale) = pending_swap.take() {
-                resolve_unapplied(&mut swap_ledger, &stale, &host_requests);
-            }
-            let payload_bytes: &[u8] = if swap_ledger.requested.is_multiple_of(2) {
-                swap_state_bytes.as_deref().unwrap_or(&state_bytes)
-            } else {
-                &state_bytes
-            };
-            let expected_hash = model_hash_at(payload_bytes, "/model_hash")?
-                .ok_or_else(|| format!("model_swap_payload_hash_missing_at_{idx}"))?;
-            let hash_before_request = published_model_hash(
+            issue_model_swap(
+                idx,
                 swap_state_ext.as_ref().expect("checked above"),
-                &mut plugin_instance,
+                plugin_instance,
+                host_requests,
+                SwapTracker {
+                    state_bytes: &loaded.state_bytes,
+                    swap_state_bytes: loaded.swap_state_bytes.as_deref(),
+                    ledger: &mut swap_ledger,
+                    pending: &mut pending_swap,
+                },
             )?;
-            // A request whose identity is already published cannot be proven
-            // applied by a read-back change. Reject it closed instead of
-            // waiting for a confirmation that can never arrive.
-            if hash_before_request.as_deref() == Some(expected_hash.as_str()) {
-                return Err(format!(
-                    "model_swap_identity_unchanged_at_{idx}: requested payload hash equals the published model identity"
-                ));
-            }
-            let handle = plugin_instance.plugin_handle();
-            let mut reader = payload_bytes;
-            swap_state_ext
-                .as_ref()
-                .expect("checked above")
-                .load(&handle, &mut reader)
-                .map_err(|e| format!("model_swap_load_failed_at_{idx}: {e:?}"))?;
-            swap_ledger.requested += 1;
-            pending_swap = Some(PendingSwap {
-                expected_hash,
-                hash_before_request,
-                restart_requests_at_request: host_requests.restart_requests(),
-            });
         }
 
         let ev_buf = match config.event_mode {
@@ -403,7 +545,7 @@ pub(crate) fn measure_scenario_with(
         if let Some(pending) = pending_swap.as_ref() {
             let published = published_model_hash(
                 swap_state_ext.as_ref().expect("checked above"),
-                &mut plugin_instance,
+                plugin_instance,
             )?;
             let applied_now = published.as_deref() == Some(pending.expected_hash.as_str())
                 && published != pending.hash_before_request;
@@ -446,7 +588,7 @@ pub(crate) fn measure_scenario_with(
     }
 
     if let Some(stale) = pending_swap.take() {
-        resolve_unapplied(&mut swap_ledger, &stale, &host_requests);
+        resolve_unapplied(&mut swap_ledger, &stale, host_requests);
     }
 
     let (cab_probe_passed, cab_probe_max_abs_diff) =
@@ -521,59 +663,13 @@ pub(crate) fn measure_scenario_with(
     // budget, matching the audio callback's DSP overload threshold.
     let deadline_budget_ns = (n as f64 / config.sample_rate) * 1_000_000_000.0;
     let gate_threshold_ns = deadline_budget_ns * DEADLINE_GATE_FRACTION;
+    let stats = summarize_latencies(&mut latencies_ns, &in_transition, n, deadline_budget_ns);
+    let swap_status = classify_swap_lifecycle(&swap_ledger, stats.transition_deadline_violations);
 
-    // Transition blocks are reported apart from steady blocks. The aggregate
-    // percentiles below still cover every measured block, so the existing gate is unchanged.
-    let mut steady_ns = Vec::with_capacity(measurement_cycles);
-    let mut transition_blocks = 0usize;
-    let mut transition_max_ns = 0.0_f64;
-    let mut transition_deadline_violations = 0usize;
-    for (value, transitional) in latencies_ns.iter().zip(in_transition.iter()) {
-        if *transitional {
-            transition_blocks += 1;
-            transition_max_ns = transition_max_ns.max(*value);
-            if *value > deadline_budget_ns {
-                transition_deadline_violations += 1;
-            }
-        } else {
-            steady_ns.push(*value);
-        }
-    }
-    steady_ns.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let steady_blocks = steady_ns.len();
-    let steady_p99_ns = if steady_blocks == 0 {
-        0.0
-    } else {
-        steady_ns[((steady_blocks as f64) * 0.99).min((steady_blocks - 1) as f64) as usize]
-    };
-    let swap_status = classify_swap_lifecycle(&swap_ledger, transition_deadline_violations);
-
-    // Compute statistics
-    latencies_ns.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let count = latencies_ns.len();
-    let sum: f64 = latencies_ns.iter().sum();
-    let mean_ns = sum / count as f64;
-
-    let p50_idx = ((count as f64) * 0.50).min((count - 1) as f64) as usize;
-    let p95_idx = ((count as f64) * 0.95).min((count - 1) as f64) as usize;
-    let p99_idx = ((count as f64) * 0.99).min((count - 1) as f64) as usize;
-
-    let p50_ns = latencies_ns[p50_idx];
-    let p95_ns = latencies_ns[p95_idx];
-    let p99_ns = latencies_ns[p99_idx];
-    let max_ns = *latencies_ns.last().unwrap_or(&0.0);
-
-    let variance: f64 = latencies_ns
-        .iter()
-        .map(|v| (v - mean_ns).powi(2))
-        .sum::<f64>()
-        / count as f64;
-    let stddev_ns = variance.sqrt();
-    let ns_per_sample = mean_ns / n as f64;
-
-    let deadline_margin_percent = ((deadline_budget_ns - p99_ns) / deadline_budget_ns) * 100.0;
-    let gate_headroom_percent = ((gate_threshold_ns - p99_ns) / gate_threshold_ns) * 100.0;
-    let deadline_passed = p99_ns < gate_threshold_ns
+    let deadline_margin_percent =
+        ((deadline_budget_ns - stats.p99_ns) / deadline_budget_ns) * 100.0;
+    let gate_headroom_percent = ((gate_threshold_ns - stats.p99_ns) / gate_threshold_ns) * 100.0;
+    let deadline_passed = stats.p99_ns < gate_threshold_ns
         && process_errors == 0
         && status_rejected == 0
         && probe_passed
@@ -592,14 +688,14 @@ pub(crate) fn measure_scenario_with(
         oversample: oversample_label(config.oversample).to_string(),
         cabinet: cabinet_label(config.cab_fixture_file).to_string(),
         events: config.event_mode.label().to_string(),
-        iterations: count,
-        p50_ns,
-        p95_ns,
-        p99_ns,
-        max_ns,
-        mean_ns,
-        stddev_ns,
-        ns_per_sample,
+        iterations: stats.count,
+        p50_ns: stats.p50_ns,
+        p95_ns: stats.p95_ns,
+        p99_ns: stats.p99_ns,
+        max_ns: stats.max_ns,
+        mean_ns: stats.mean_ns,
+        stddev_ns: stats.stddev_ns,
+        ns_per_sample: stats.ns_per_sample,
         deadline_budget_ns,
         gate_threshold_ns,
         deadline_margin_percent,
@@ -623,11 +719,11 @@ pub(crate) fn measure_scenario_with(
         swap_status: swap_status.to_string(),
         host_callback_requests: host_requests.callback_requests(),
         host_restart_requests: host_requests.restart_requests(),
-        steady_blocks,
-        steady_p99_ns,
-        transition_blocks,
-        transition_max_ns,
-        transition_deadline_violations,
+        steady_blocks: stats.steady_blocks,
+        steady_p99_ns: stats.steady_p99_ns,
+        transition_blocks: stats.transition_blocks,
+        transition_max_ns: stats.transition_max_ns,
+        transition_deadline_violations: stats.transition_deadline_violations,
     })
 }
 

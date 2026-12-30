@@ -159,7 +159,7 @@ pub(super) fn format_channels_text(channels: u32) -> &'static str {
     }
 }
 
-/// Destination for the four status-bar texts (F-UX-08 test seam).
+/// Destination for the four status-bar texts (test seam).
 pub trait StatusTextSink {
     fn publish_sample_rate_text(&self, text: &str);
     fn publish_buffer_size_text(&self, text: &str);

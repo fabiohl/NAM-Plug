@@ -19,7 +19,7 @@ impl<'a> PluginTimerImpl for NamClapMainThread<'a> {
     fn on_timer(&self, _timer_id: TimerId) {
         if self.shared.cold.alive_fence.load(Ordering::Relaxed) {
             self.housekeeping();
-            self.emit_pending_logs();
+            self.emit_pending_logs_after_housekeeping();
         }
     }
 }

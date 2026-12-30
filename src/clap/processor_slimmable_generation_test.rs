@@ -469,7 +469,7 @@ mod tests {
         }
     }
 
-    /// F-07/D2: installing a non-slimmable model forgets the previous WaveNet
+    /// Installing a non-slimmable model forgets the previous WaveNet
     /// topology, cancels any pending slimmable request, and stops the FSM from
     /// publishing channel requests derived from the old model.
     #[test]

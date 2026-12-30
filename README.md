@@ -184,7 +184,7 @@ In guitar production, an authentic recorded amp tone consists of two distinct co
    * Hold **`Shift`** while dragging or scrolling any knob for `0.1×` fine-tuning, and double-click a knob to reset it to its default.
    * Toggle **`CAL IN`** and step the **`dBu`** reference (`-60.0` to `+60.0 dBu`, default `12.0 dBu`) to align your audio interface's 0 dBFS headroom with model metadata, and choose **`Out`** (`Raw`, `Norm` default, or `Cal`).
    * Watch the dual IN/OUT tricolor meters and click either **`IN CLIP`** or **`OUT CLIP`** indicator to reset it if digital clipping occurs.
-5. **Set the Noise Gate:** New instances start with the gate inactive, threshold `-70 dB`, and **Musical** mode selected. Enable **`Gate Active`** in the GUI or through the host's parameter controls or automation, then adjust the threshold to reduce pickup hum or high-gain hiss. The gate indicator reports attenuation rather than the enable state. Musical mode applies continuous downward expansion post-model / pre-CabSim IR; Silence mode provides CPU-skipping shutoff.
+5. **Set the Noise Gate:** New instances start with the gate inactive, threshold `-70 dB`, and **Musical** mode selected. Enable **`Gate Active`** in the GUI or through the host's parameter controls or automation, then adjust the threshold to reduce pickup hum or high-gain hiss. Toggle **`Gate Profile`** (`PARAM_GATE_PROFILE`, id `18`) to apply the `-80 dB` profile without overwriting your saved base threshold or enable state. The gate indicator reports attenuation rather than the enable state. Musical mode applies continuous downward expansion post-model / pre-CabSim IR; Silence mode provides CPU-skipping shutoff.
 6. **Choose Oversampling (`Off` / `2×` / `4×` SRI):**
    * **Why it matters musically:** Nonlinear amp saturation generates harmonics above the 24 kHz Nyquist limit (at 48 kHz) that fold back as inharmonic "digital fizz," metallic harshness, or downward-pitching artifacts during high-gain leads and bends. Oversampling raises the ceiling to 96 kHz (`2×`) or 192 kHz (`4×`) and attenuates >100 dB above the audible band before downsampling. With **Sample-Rate-Independent (SRI)** polyphase banks, `(1,1)` and Dual-Mono models keep their exact native tone and output level (no +1/+2 octave shift).
    * **`Off` (Default / Live Mode):** Zero added latency (`0` samples); ideal for cleans, light crunch, and ultra-low-latency tracking.
@@ -302,7 +302,7 @@ flatpak uninstall --user org.freedesktop.LinuxAudio.Plugins.NAMPlug
 > On systems with constrained RAM, configure `CARGO_BUILD_JOBS` in your host shell profile (e.g. `~/.bashrc`) to prevent memory exhaustion during parallel codegen.
 >
 > [!NOTE]
-> **Engine Dependency & C++ Parity Checkout:** `Cargo.toml` currently patches the `NeuralAmpModeler-rs` dependency to `../NeuralAmpModeler-rs`; this sibling checkout is required for the build as well as for local parity tooling. The engine revision expected by release tooling is pinned in `variables.env` (`ENGINE_COMMIT`):
+> **Engine Dependency & C++ Parity Checkout:** `Cargo.toml` resolves `NeuralAmpModeler-rs = "5.0.0"` from crates.io, so standard builds do not require a sibling engine checkout. A sibling checkout at `../NeuralAmpModeler-rs` is still used by `fuzz/Cargo.toml` (which patches crates.io locally) and for optional local C++ parity oracle provisioning. The engine revision expected by release tooling is pinned in `variables.env` (`ENGINE_COMMIT`):
 >
 > ```bash
 > git clone https://github.com/fabiohl/NeuralAmpModeler-rs ../NeuralAmpModeler-rs

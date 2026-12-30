@@ -193,7 +193,7 @@ fn test_cabsim_stereo_asymmetric_inputs_channels_independent() {
     }
 
     // ── Assertions ──
-    // 1. Channel R must NOT be a copy of Channel L (F-PLUG-01 regression check).
+    // 1. Channel R must NOT be a copy of Channel L (regression check).
     let block2_diff = max_abs_diff(&out2_l, &out2_r);
     assert!(
         block2_diff > 0.1,

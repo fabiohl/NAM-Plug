@@ -35,7 +35,7 @@
 mod build_commands;
 #[path = "plug_long_receipt/common.rs"]
 mod common;
-#[path = "plug_long_receipt/compile_provenance.rs"]
+#[path = "plug_long_receipt/compile_provenance/mod.rs"]
 mod compile_provenance;
 #[path = "plug_long_receipt/phase_commands.rs"]
 mod phase_commands;

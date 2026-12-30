@@ -420,7 +420,7 @@ fn test_rms_power_ewma_is_block_size_invariant_for_high_crest_signal() {
 
 #[test]
 fn test_silence_gate_led_reports_attenuation_when_closed() {
-    // DEF-04: `ui_gate_active` must be true while the Silence gate attenuates,
+    // `ui_gate_active` must be true while the Silence gate attenuates,
     // and false again once it reopens. The old predicate was mathematically
     // impossible (`any_active && last == Closed` with `any_active` implying != Closed).
     let frames = 256u32;
@@ -460,7 +460,7 @@ fn test_silence_gate_led_reports_attenuation_when_closed() {
 
 #[test]
 fn test_input_clip_does_not_latch_output_clip_led() {
-    // DEF-05: input clipping must only latch the input LED. The output LED is
+    // Input clipping must only latch the input LED. The output LED is
     // owned exclusively by post-gain output peaks (here -20 dB trims 1.5 to 0.15).
     let frames = 256u32;
     let mut params = ProcessingParams::default();

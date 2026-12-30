@@ -82,223 +82,223 @@ pub(crate) fn push_optimization_gaps(
     }
 }
 
-pub(crate) fn cmd_build_receipt(args: &[String]) {
-    let flags = match parse_flags(args) {
-        Ok(f) => f,
-        Err(e) => die_usage("build-receipt", &e),
-    };
+struct BuildReceiptInputs {
+    out: String,
+    artifact_path_str: String,
+    pkg_name: String,
+    pkg_version: String,
+    git_commit: String,
+    git_branch: String,
+    git_dirty: bool,
+    cargo_lock: String,
+    rustc_version: String,
+    rustc_vv: Option<String>,
+    cargo_version: Option<String>,
+    target: Option<String>,
+    profile: Option<String>,
+    features: Option<Vec<String>>,
+    rustflags: String,
+    compile_provenance_path: Option<String>,
+    compiled_so_path: Option<String>,
+    pgo_status: String,
+    bolt_status: String,
+    bolt_version: Option<String>,
+    bolt_profile: Option<String>,
+    ceremony_receipt: Option<String>,
+    pgo_workload_receipt: Option<String>,
+    pgo_workload_log: Option<String>,
+    clipping_phase1: Option<u64>,
+    clipping_bolt: Option<u64>,
+    codegen_csv_pre: Option<String>,
+    codegen_csv_post: Option<String>,
+    pre_strip_artifact_path: Option<String>,
+    tarball_path: Option<String>,
+    flatpak_path: Option<String>,
+    flatpak_compat_path: Option<String>,
+    installed_path: Option<String>,
+    strict: bool,
+    run_id: Option<String>,
+    gaps: Vec<String>,
+}
 
-    let out = flags
-        .get("out")
-        .cloned()
-        .unwrap_or_else(|| "target/dist/build-receipt.json".to_string());
-    let artifact_path_str = flags
-        .get("artifact")
-        .cloned()
-        .unwrap_or_else(|| "target/dist/nam_plug.clap".to_string());
-    let pkg_name = flags
-        .get("package-name")
-        .cloned()
-        .unwrap_or_else(|| "nam-plug".to_string());
-    let pkg_version = flags
-        .get("package-version")
-        .cloned()
-        .unwrap_or_else(|| "1.0.0".to_string());
-    let git_commit = flags
-        .get("git-commit")
-        .cloned()
-        .unwrap_or_else(|| "unknown".to_string());
-    let git_branch = flags
-        .get("git-branch")
-        .cloned()
-        .unwrap_or_else(|| "unknown".to_string());
-    let git_dirty = flags
-        .get("git-dirty")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false);
-    let cargo_lock = flags
-        .get("cargo-lock")
-        .cloned()
-        .unwrap_or_else(|| "Cargo.lock".to_string());
-    let mut rustc_version = flags
-        .get("rustc-version")
-        .cloned()
-        .unwrap_or_else(|| "unknown".to_string());
-    // Never invoke rustc/cargo from the receipt emitter environment: omitted
-    // fields stay `None` so an unrecorded build cannot be attested retroactively.
-    let mut rustc_vv = flags
-        .get("rustc-vv")
-        .and_then(|v| BuildProvenance::normalize_recorded(v));
-    let mut cargo_version = flags
-        .get("cargo-version")
-        .and_then(|v| BuildProvenance::normalize_recorded(v));
-    let mut target = flags
-        .get("target")
-        .and_then(|v| BuildProvenance::normalize_recorded(v));
-    let mut profile = flags
-        .get("profile")
-        .and_then(|v| BuildProvenance::normalize_recorded(v));
-    let mut features = flags
-        .get("features")
-        .and_then(|v| BuildProvenance::parse_features(v));
-    let mut rustflags = flags.get("rustflags").cloned().unwrap_or_default();
-    let compile_provenance_path = flags.get("compile-provenance").cloned();
-    let compiled_so_path = flags.get("compiled-so").cloned();
-    let mut rustc_path: Option<String> = None;
-    let mut rustc_invocation_observed: Option<bool> = None;
-    let pgo_status = flags
-        .get("pgo-status")
-        .cloned()
-        .unwrap_or_else(|| "skipped".to_string());
-    let bolt_status = flags
-        .get("bolt-status")
-        .cloned()
-        .unwrap_or_else(|| "skipped".to_string());
-    let bolt_version = flags.get("bolt-version").cloned();
-    let bolt_profile = flags.get("bolt-profile").cloned();
-    let ceremony_receipt = flags.get("ceremony-receipt").cloned();
-    let pgo_workload_receipt = flags.get("pgo-workload-receipt").cloned();
-    let pgo_workload_log = flags.get("pgo-workload-log").cloned();
-    let clipping_phase1 = flags
-        .get("clipping-count-phase1")
-        .and_then(|c| c.parse::<u64>().ok());
-    let clipping_bolt = flags
-        .get("clipping-count-bolt")
-        .and_then(|c| c.parse::<u64>().ok());
-    let codegen_csv_pre = flags.get("codegen-csv-pre").cloned();
-    let codegen_csv_post = flags.get("codegen-csv-post").cloned();
-    let pre_strip_artifact_path = flags.get("pre-strip-artifact").cloned();
-    let tarball_path = flags.get("tarball-path").cloned();
-    let flatpak_path = flags.get("flatpak-path").cloned();
-    let flatpak_compat_path = flags.get("flatpak-compat-path").cloned();
-    let installed_path = flags.get("installed-path").cloned();
-    let strict = flags.contains_key("strict");
-    let run_id = flags
-        .get("run-id")
-        .cloned()
-        .or_else(|| env::var("NAM_RUN_ID").ok());
-
-    let mut gaps: Vec<String> = Vec::new();
-    if let Some(g) = flags.get("gaps") {
-        for item in g.split(',') {
-            let item = item.trim();
-            if !item.is_empty() {
-                gaps.push(item.to_string());
+impl BuildReceiptInputs {
+    fn from_flags(flags: &std::collections::HashMap<String, String>) -> Self {
+        let mut gaps = Vec::new();
+        if let Some(g) = flags.get("gaps") {
+            for item in g.split(',') {
+                let item = item.trim();
+                if !item.is_empty() {
+                    gaps.push(item.to_string());
+                }
             }
+        }
+        Self {
+            out: flags
+                .get("out")
+                .cloned()
+                .unwrap_or_else(|| "target/dist/build-receipt.json".to_string()),
+            artifact_path_str: flags
+                .get("artifact")
+                .cloned()
+                .unwrap_or_else(|| "target/dist/nam_plug.clap".to_string()),
+            pkg_name: flags
+                .get("package-name")
+                .cloned()
+                .unwrap_or_else(|| "nam-plug".to_string()),
+            pkg_version: flags
+                .get("package-version")
+                .cloned()
+                .unwrap_or_else(|| "1.0.0".to_string()),
+            git_commit: flags
+                .get("git-commit")
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string()),
+            git_branch: flags
+                .get("git-branch")
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string()),
+            git_dirty: flags
+                .get("git-dirty")
+                .map(|v| v == "true" || v == "1")
+                .unwrap_or(false),
+            cargo_lock: flags
+                .get("cargo-lock")
+                .cloned()
+                .unwrap_or_else(|| "Cargo.lock".to_string()),
+            rustc_version: flags
+                .get("rustc-version")
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string()),
+            // Never invoke rustc/cargo from the receipt emitter environment: omitted
+            // fields stay `None` so an unrecorded build cannot be attested retroactively.
+            rustc_vv: flags
+                .get("rustc-vv")
+                .and_then(|v| BuildProvenance::normalize_recorded(v)),
+            cargo_version: flags
+                .get("cargo-version")
+                .and_then(|v| BuildProvenance::normalize_recorded(v)),
+            target: flags
+                .get("target")
+                .and_then(|v| BuildProvenance::normalize_recorded(v)),
+            profile: flags
+                .get("profile")
+                .and_then(|v| BuildProvenance::normalize_recorded(v)),
+            features: flags
+                .get("features")
+                .and_then(|v| BuildProvenance::parse_features(v)),
+            rustflags: flags.get("rustflags").cloned().unwrap_or_default(),
+            compile_provenance_path: flags.get("compile-provenance").cloned(),
+            compiled_so_path: flags.get("compiled-so").cloned(),
+            pgo_status: flags
+                .get("pgo-status")
+                .cloned()
+                .unwrap_or_else(|| "skipped".to_string()),
+            bolt_status: flags
+                .get("bolt-status")
+                .cloned()
+                .unwrap_or_else(|| "skipped".to_string()),
+            bolt_version: flags.get("bolt-version").cloned(),
+            bolt_profile: flags.get("bolt-profile").cloned(),
+            ceremony_receipt: flags.get("ceremony-receipt").cloned(),
+            pgo_workload_receipt: flags.get("pgo-workload-receipt").cloned(),
+            pgo_workload_log: flags.get("pgo-workload-log").cloned(),
+            clipping_phase1: flags
+                .get("clipping-count-phase1")
+                .and_then(|c| c.parse::<u64>().ok()),
+            clipping_bolt: flags
+                .get("clipping-count-bolt")
+                .and_then(|c| c.parse::<u64>().ok()),
+            codegen_csv_pre: flags.get("codegen-csv-pre").cloned(),
+            codegen_csv_post: flags.get("codegen-csv-post").cloned(),
+            pre_strip_artifact_path: flags.get("pre-strip-artifact").cloned(),
+            tarball_path: flags.get("tarball-path").cloned(),
+            flatpak_path: flags.get("flatpak-path").cloned(),
+            flatpak_compat_path: flags.get("flatpak-compat-path").cloned(),
+            installed_path: flags.get("installed-path").cloned(),
+            strict: flags.contains_key("strict"),
+            run_id: flags
+                .get("run-id")
+                .cloned()
+                .or_else(|| env::var("NAM_RUN_ID").ok()),
+            gaps,
         }
     }
+}
 
-    if let Some(cp_path_str) = compile_provenance_path.as_deref() {
-        let cp = match load_compile_provenance(Path::new(cp_path_str)) {
-            Ok(cp) => cp,
-            Err(e) => {
-                eprintln!("build-receipt: {e}");
-                exit(1);
-            }
-        };
-        let compiled_path_str = compiled_so_path
-            .as_deref()
-            .or(cp.artifact_path.as_deref())
-            .ok_or("missing --compiled-so path for compile provenance check");
-        let compiled_path_str = match compiled_path_str {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("build-receipt: {e}");
-                exit(1);
-            }
-        };
-        let actual_compiled_sha = match hash_file(Path::new(compiled_path_str)) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!(
-                    "build-receipt: failed to hash compiled library {compiled_path_str}: {e}"
-                );
-                exit(1);
-            }
-        };
-        if cp.artifact_sha256.as_deref() != Some(actual_compiled_sha.as_str()) {
-            eprintln!(
-                "build-receipt: compile provenance sha256 ({:?}) != compiled library ({actual_compiled_sha})",
-                cp.artifact_sha256
-            );
-            exit(1);
+struct ToolchainFields {
+    rustc_version: String,
+    rustc_vv: Option<String>,
+    cargo_version: Option<String>,
+    target: Option<String>,
+    profile: Option<String>,
+    features: Option<Vec<String>>,
+    rustflags: String,
+    rustc_path: Option<String>,
+    rustc_invocation_observed: Option<bool>,
+}
+
+fn apply_compile_provenance(
+    cp_path_str: &str,
+    compiled_so_path: Option<&str>,
+    fields: &mut ToolchainFields,
+    gaps: &mut Vec<String>,
+) -> Result<(), String> {
+    let cp = load_compile_provenance(Path::new(cp_path_str))?;
+    let compiled_path_str = compiled_so_path
+        .or(cp.artifact_path.as_deref())
+        .ok_or_else(|| "missing --compiled-so path for compile provenance check".to_string())?;
+    let actual_compiled_sha = hash_file(Path::new(compiled_path_str))
+        .map_err(|e| format!("failed to hash compiled library {compiled_path_str}: {e}"))?;
+    if cp.artifact_sha256.as_deref() != Some(actual_compiled_sha.as_str()) {
+        return Err(format!(
+            "compile provenance sha256 ({:?}) != compiled library ({actual_compiled_sha})",
+            cp.artifact_sha256
+        ));
+    }
+    if cp.observed {
+        if cp.observed_so_sha256.as_deref() != Some(actual_compiled_sha.as_str()) {
+            return Err(format!(
+                "observed rustc output sha256 ({:?}) != compiled library ({actual_compiled_sha})",
+                cp.observed_so_sha256
+            ));
         }
-        if cp.observed {
-            if cp.observed_so_sha256.as_deref() != Some(actual_compiled_sha.as_str()) {
-                eprintln!(
-                    "build-receipt: observed rustc output sha256 ({:?}) != compiled library ({actual_compiled_sha})",
-                    cp.observed_so_sha256
-                );
-                exit(1);
-            }
-            rustc_path = cp.rustc_path;
-            rustc_version = cp.rustc_version.unwrap_or_else(|| "unknown".to_string());
-            rustc_vv = cp.rustc_vv;
-            cargo_version = cp.cargo_version;
-            target = cp.target;
-            profile = cp.profile;
-            features = cp.features;
-            rustflags = cp.rustflags.unwrap_or_default();
-            rustc_invocation_observed = Some(true);
-        } else {
-            gaps.push(cp.gap.unwrap_or_else(|| {
+        fields.rustc_path = cp.rustc_path;
+        fields.rustc_version = cp.rustc_version.unwrap_or_else(|| "unknown".to_string());
+        fields.rustc_vv = cp.rustc_vv;
+        fields.cargo_version = cp.cargo_version;
+        fields.target = cp.target;
+        fields.profile = cp.profile;
+        fields.features = cp.features;
+        fields.rustflags = cp.rustflags.unwrap_or_default();
+        fields.rustc_invocation_observed = Some(true);
+    } else {
+        gaps.push(
+            cp.gap.unwrap_or_else(|| {
                 "provenance_unverified:rustc_invocation_not_observed".to_string()
-            }));
-            rustc_path = None;
-            rustc_version = "unknown".to_string();
-            rustc_vv = None;
-            cargo_version = cp.cargo_version;
-            target = None;
-            profile = cp.profile;
-            features = None;
-            rustflags = "unknown".to_string();
-            rustc_invocation_observed = Some(false);
-        }
+            }),
+        );
+        fields.rustc_path = None;
+        fields.rustc_version = "unknown".to_string();
+        fields.rustc_vv = None;
+        fields.cargo_version = cp.cargo_version;
+        fields.target = None;
+        fields.profile = cp.profile;
+        fields.features = None;
+        fields.rustflags = "unknown".to_string();
+        fields.rustc_invocation_observed = Some(false);
     }
+    Ok(())
+}
 
-    let art_path = Path::new(&artifact_path_str);
-    if !art_path.exists() {
-        eprintln!("build-receipt: artifact not found: {artifact_path_str}");
-        exit(1);
-    }
-
-    let artifact_sha256 = match hash_file(art_path) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("build-receipt: failed to hash artifact {artifact_path_str}: {e}");
-            exit(1);
-        }
-    };
-
-    let cargo_lock_path = Path::new(&cargo_lock);
-    let cargo_lock_sha256 = hash_file(cargo_lock_path).unwrap_or_else(|_| "absent".to_string());
-    let project_root = cargo_lock_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let engine_provenance = extract_engine_provenance(cargo_lock_path)
-        .with_identity(resolve_engine_identity(project_root));
-
-    let pre_strip_artifact_sha256 = pre_strip_artifact_path
-        .as_ref()
-        .and_then(|p| hash_file(Path::new(p)).ok());
-    let tarball_sha256 = tarball_path
-        .as_ref()
-        .and_then(|p| hash_file(Path::new(p)).ok());
-    let flatpak_sha256 = flatpak_path
-        .as_ref()
-        .and_then(|p| hash_file(Path::new(p)).ok());
-    let flatpak_compat_sha256 = flatpak_compat_path
-        .as_ref()
-        .and_then(|p| hash_file(Path::new(p)).ok());
-    let installed_sha256 = installed_path
-        .as_ref()
-        .and_then(|p| hash_file(Path::new(p)).ok());
-
-    let (bolt_proof, bolt_lbr_samples, bolt_lbr_fdata_sha256) = if let Some(cr) =
-        ceremony_receipt.as_deref()
-    {
-        match validate_ab_opt_ceremony_receipt(cr, Some(&git_commit), Some(&cargo_lock_sha256)) {
+fn resolve_bolt_proof(
+    ceremony_receipt: Option<&str>,
+    git_commit: &str,
+    cargo_lock_sha256: &str,
+    bolt_status: &str,
+    gaps: &mut Vec<String>,
+) -> (String, Option<String>, Option<String>) {
+    if let Some(cr) = ceremony_receipt {
+        match validate_ab_opt_ceremony_receipt(cr, Some(git_commit), Some(cargo_lock_sha256)) {
             Ok((proof_id, samples, fdata, verdict)) => {
                 if verdict == "UNOPTIMIZED" {
                     ("fallback_plain".to_string(), None, None)
@@ -324,38 +324,112 @@ pub(crate) fn cmd_build_receipt(args: &[String]) {
             gaps.push("bolt_not_proven".to_string());
         }
         ("skipped".to_string(), None, None)
+    }
+}
+
+fn hash_optional_path(path: Option<&String>) -> Option<String> {
+    path.and_then(|p| hash_file(Path::new(p)).ok())
+}
+
+pub(crate) fn cmd_build_receipt(args: &[String]) {
+    let flags = match parse_flags(args) {
+        Ok(f) => f,
+        Err(e) => die_usage("build-receipt", &e),
+    };
+    let mut input = BuildReceiptInputs::from_flags(&flags);
+    let mut toolchain = ToolchainFields {
+        rustc_version: input.rustc_version,
+        rustc_vv: input.rustc_vv,
+        cargo_version: input.cargo_version,
+        target: input.target,
+        profile: input.profile,
+        features: input.features,
+        rustflags: input.rustflags,
+        rustc_path: None,
+        rustc_invocation_observed: None,
     };
 
-    let bolt_profile_sha256 = bolt_profile
-        .as_ref()
-        .and_then(|p| hash_file(Path::new(p)).ok());
+    if let Some(cp_path_str) = input.compile_provenance_path.as_deref()
+        && let Err(e) = apply_compile_provenance(
+            cp_path_str,
+            input.compiled_so_path.as_deref(),
+            &mut toolchain,
+            &mut input.gaps,
+        )
+    {
+        eprintln!("build-receipt: {e}");
+        exit(1);
+    }
+
+    let art_path = Path::new(&input.artifact_path_str);
+    if !art_path.exists() {
+        eprintln!(
+            "build-receipt: artifact not found: {}",
+            input.artifact_path_str
+        );
+        exit(1);
+    }
+
+    let artifact_sha256 = match hash_file(art_path) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!(
+                "build-receipt: failed to hash artifact {}: {e}",
+                input.artifact_path_str
+            );
+            exit(1);
+        }
+    };
+
+    let cargo_lock_path = Path::new(&input.cargo_lock);
+    let cargo_lock_sha256 = hash_file(cargo_lock_path).unwrap_or_else(|_| "absent".to_string());
+    let project_root = cargo_lock_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let engine_provenance = extract_engine_provenance(cargo_lock_path)
+        .with_identity(resolve_engine_identity(project_root));
+
+    let pre_strip_artifact_sha256 = hash_optional_path(input.pre_strip_artifact_path.as_ref());
+    let tarball_sha256 = hash_optional_path(input.tarball_path.as_ref());
+    let flatpak_sha256 = hash_optional_path(input.flatpak_path.as_ref());
+    let flatpak_compat_sha256 = hash_optional_path(input.flatpak_compat_path.as_ref());
+    let installed_sha256 = hash_optional_path(input.installed_path.as_ref());
+
+    let (bolt_proof, bolt_lbr_samples, bolt_lbr_fdata_sha256) = resolve_bolt_proof(
+        input.ceremony_receipt.as_deref(),
+        &input.git_commit,
+        &cargo_lock_sha256,
+        &input.bolt_status,
+        &mut input.gaps,
+    );
+    let bolt_profile_sha256 = hash_optional_path(input.bolt_profile.as_ref());
 
     let (codegen_comparison, pre_bolt_symbols, post_bolt_symbols) = compare_codegen(
-        codegen_csv_pre.as_deref().map(Path::new),
-        codegen_csv_post.as_deref().map(Path::new),
+        input.codegen_csv_pre.as_deref().map(Path::new),
+        input.codegen_csv_post.as_deref().map(Path::new),
     );
-
-    let pgo_workload = pgo_workload_receipt.as_deref().and_then(|r| {
+    let pgo_workload = input.pgo_workload_receipt.as_deref().and_then(|r| {
         parse_pgo_workload_receipt(
             r,
-            pgo_workload_log.as_deref().map(Path::new),
-            clipping_phase1,
-            clipping_bolt,
+            input.pgo_workload_log.as_deref().map(Path::new),
+            input.clipping_phase1,
+            input.clipping_bolt,
         )
     });
 
-    let pgo_applied = pgo_status == "applied";
-    let bolt_applied = bolt_status == "applied";
+    let pgo_applied = input.pgo_status == "applied";
+    let bolt_applied = input.bolt_status == "applied";
     let (bolt_lbr_samples, bolt_lbr_fdata_sha256) = if bolt_applied {
         (bolt_lbr_samples, bolt_lbr_fdata_sha256)
     } else {
         (None, None)
     };
     push_optimization_gaps(
-        &mut gaps,
+        &mut input.gaps,
         pgo_applied,
         bolt_applied,
-        &bolt_status,
+        &input.bolt_status,
         &bolt_proof,
     );
 
@@ -363,39 +437,39 @@ pub(crate) fn cmd_build_receipt(args: &[String]) {
     // engine must resolve to the pinned commit (clean tree) or the receipt
     // is not trustworthy for release.
     if !engine_provenance.is_pinned() {
-        gaps.push("engine_unpinned".to_string());
+        input.gaps.push("engine_unpinned".to_string());
     }
 
-    gaps.sort();
-    gaps.dedup();
+    input.gaps.sort();
+    input.gaps.dedup();
 
-    let (status, _fatal_strict_gaps) = compute_build_status(&gaps, &bolt_proof, strict);
+    let (status, _fatal_strict_gaps) = compute_build_status(&input.gaps, &bolt_proof, input.strict);
 
     let receipt = BuildReceipt {
         schema_version: "1.0.0".to_string(),
         timestamp_utc: now_iso8601(),
         status: status.clone(),
-        strict_mode: strict,
-        gaps,
+        strict_mode: input.strict,
+        gaps: input.gaps,
         package: PackageInfo {
-            name: pkg_name,
-            version: pkg_version,
+            name: input.pkg_name,
+            version: input.pkg_version,
         },
         provenance: BuildProvenance {
-            git_commit,
-            git_branch,
-            git_dirty,
+            git_commit: input.git_commit,
+            git_branch: input.git_branch,
+            git_dirty: input.git_dirty,
             cargo_lock_sha256,
-            rustc_version,
-            rustflags,
-            run_id,
-            rustc_vv,
-            cargo_version,
-            target,
-            profile,
-            features,
-            rustc_path,
-            rustc_invocation_observed,
+            rustc_version: toolchain.rustc_version,
+            rustflags: toolchain.rustflags,
+            run_id: input.run_id,
+            rustc_vv: toolchain.rustc_vv,
+            cargo_version: toolchain.cargo_version,
+            target: toolchain.target,
+            profile: toolchain.profile,
+            features: toolchain.features,
+            rustc_path: toolchain.rustc_path,
+            rustc_invocation_observed: toolchain.rustc_invocation_observed,
         },
         engine_provenance,
         optimizations: BuildOptimizations {
@@ -403,7 +477,7 @@ pub(crate) fn cmd_build_receipt(args: &[String]) {
             bolt_applied,
             bolt_proof,
             bolt_profile_sha256,
-            bolt_version,
+            bolt_version: input.bolt_version,
             bolt_lbr_samples,
             bolt_lbr_fdata_sha256,
             codegen_comparison,
@@ -412,16 +486,16 @@ pub(crate) fn cmd_build_receipt(args: &[String]) {
         },
         pgo_workload,
         artifacts: BuildArtifacts {
-            artifact_path: artifact_path_str,
+            artifact_path: input.artifact_path_str,
             artifact_sha256: artifact_sha256.clone(),
             pre_strip_artifact_sha256,
-            tarball_path,
+            tarball_path: input.tarball_path,
             tarball_sha256,
-            flatpak_path,
+            flatpak_path: input.flatpak_path,
             flatpak_sha256,
-            flatpak_compat_path,
+            flatpak_compat_path: input.flatpak_compat_path,
             flatpak_compat_sha256,
-            installed_path,
+            installed_path: input.installed_path,
             installed_sha256,
         },
     };
@@ -434,16 +508,19 @@ pub(crate) fn cmd_build_receipt(args: &[String]) {
         }
     };
 
-    if let Err(e) = write_file(&out, &json) {
-        eprintln!("build-receipt: failed to write {out}: {e}");
+    if let Err(e) = write_file(&input.out, &json) {
+        eprintln!("build-receipt: failed to write {}: {e}", input.out);
         exit(1);
     }
 
     if status == "FAILED" {
-        eprintln!("BUILD_RECEIPT: FAIL rc=1 log={out}");
+        eprintln!("BUILD_RECEIPT: FAIL rc=1 log={}", input.out);
         exit(1);
     } else {
-        println!("BUILD_RECEIPT: {status} log={out} sha256={artifact_sha256}");
+        println!(
+            "BUILD_RECEIPT: {status} log={} sha256={artifact_sha256}",
+            input.out
+        );
         exit(0);
     }
 }
