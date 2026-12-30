@@ -66,6 +66,7 @@ Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights 
           <li>Updated to NeuralAmpModeler-rs 5.0.0.</li>
           <li>StateEnvelope v4 with scientific defaults, 19 CLAP parameters (including Gate Profile -80 dB), three remote-control pages and unified -24/+24 dB and -48/+24 dB gain ranges.</li>
           <li>Post-IR 5 Hz DC blocker, zero-latency output limiter, loudness-normalized IR policy, 0.1 dBu calibration with presets and a transparent calibration readout.</li>
+          <li>Added configurable audio-ports negotiation, track-info/param-indication GUI visuals, and Linux aarch64 NEON output kernel and long QA support.</li>
         </ul>
       </description>
     </release>

@@ -13,11 +13,18 @@ Control begins formally with version 1.0.0.
 
 ---
 
-## [Unreleased]
+## [1.3.0] - 2026-12-30
 
-### Added [Unreleased]
+### Added [1.3.0]
 
 - **Gate Profile parameter (`PARAM_GATE_PROFILE`, id `18`) & `StateEnvelope` v4:** Exposed the 19th CLAP parameter selecting the `-80 dB` gate profile while preserving the user's base `gate_thresh_db` and `gate_active` values, persisted in `StateEnvelope` v4.
+- **Multi-architecture `clap_bench` performance contracts:** Added `docs/perf-contract_x86_avx2_c8i.json` and `docs/perf-contract_aarch64_linux_server.json`, and updated `docs/perf-contract_x86_zen3_laptop.json` from clean commit `e001418` (`rustc 1.101.0`, `[profile.bench]`, 24 targets, `batch_factor`-scaled envelope).
+- **Cross-revision A/B comparator (`nam_perf_guard compare`):** Added comparison-only A/B reporting across two certified `.clap` artifacts, binding `build-receipt.json` provenance and requiring explicit `--allow-diff` declarations without waiving cleanliness, hash, host, scenario, or observed-compiler invariants.
+- **Model swap lifecycle tracking (`P18` in `nam_perf_guard`):** Verified swaps strictly via `PluginState::save` model-hash readback, untimed post-swap audio probes, and separate transition-window accounting (`transition_blocks`, `steady_p99_ns`, `swap_status`).
+- **Reference parity harness & `f64` stage transcriptions:** Added `docs/reference-parity.md`, `src/testing/reference_parity.rs`, `tests/reference_parity_harness_test.rs` (`self_reference_control` plus P01–P05 operator render contract with `sweep`/`burst_v2`), and `tests/reference_stages_f64_test.rs`.
+- **Unified dynamic safety audit (`utils/dynamic-audit.sh`):** Replaced `utils/miri-audit.sh` with a single Class D workflow covering `miri`, `asan`, `tsan`, and `cargo-fuzz`, adding `utils/asan-suppressions.txt`, `utils/tsan-suppressions.txt`, and curated seeds under `fuzz/seeds/`.
+- **Typed `clap-validator` report validation:** Added `src/receipt/clap_validator.rs` (invoked by `plug_long_receipt validate-clap-validator` in `utils/tests-long.sh`) for fail-closed JSON parsing against `CLAP_VALIDATOR_SKIP_ALLOWLIST`.
+- **Audited build provenance (`build-env-audit` & `capture-compile`):** Expanded `BuildProvenance` and wrapped workspace `rustc` invocations in `utils/build-release.sh` to reject unprovable wrappers/overrides and record exact compiler flags, toolchain versions, and pre-BOLT hashes.
 - **Host track-info and parameter-indication visuals in Slint GUI:** `track_accent_color` renders a subtle 2 px header accent strip, and `param_indication` displays mapping/automation/override rings and corner dots on the `INPUT`, `OUTPUT`, and `GATE` knobs.
 - **Fused NEON/FMA output kernel (`aarch64`):** Added `sanitize_copy_peak_sum_sq_neon` in `audio_loop/output.rs` with branchless finiteness masking and parity coverage against the scalar reference.
 - **Long QA on Linux aarch64:** `long.yml` runs the hosted long suite on `ubuntu-26.04-arm` in parallel with x86-64-v3, using the identical phase list. The aarch64 leg compiles the pinned `clap-validator` revision from source because upstream publishes no Linux aarch64 asset.
@@ -28,8 +35,9 @@ Control begins formally with version 1.0.0.
 - **Post-IR DC blocker and zero-latency output limiter:** Engine `DcBlocker` (5 Hz, `f64`) and `OutputLimiter` (`Off`/`Clamp`/`SoftClip`) wired into the audio loop. IR level policy now uses the engine implementation, including loudness and RMS modes.
 - **Unified gain ranges:** Input `[-24, +24] dB`, Output `[-48, +24] dB`, with matching CLAP, GUI and state sanitizers.
 
-### Changed [Unreleased]
+### Changed [1.3.0]
 
+- **Performance contract hardening (`nam_perf_guard_contract.rs`):** Scaled the `0.05 µs` additive floor by `batch_factor`, mapped AVX-512 silicon built without the `avx512` feature to `x86_avx2_c8i`, rejected dirty baselines (`baseline_git_dirty`, `baseline_engine_dirty`), and added `src/bin/nam_perf_guard_contract_test.rs`.
 - **Bounded automation and restored gain:** effective input and output gain (base plus host modulation) are clamped to their announced ranges before conversion; restored states are clamped on every version, so an out-of-range saved gain no longer reaches the smoother; host values beyond the `f32` range saturate instead of becoming the default. A state whose version is newer than the supported version is rejected without changing the current instance. Event floods above 4096 discard the excess of that block in every build profile, with the saturation flag raised, instead of asserting in debug builds.
 - **Audio-port configuration gated by activation state:** `clap_plugin_audio_ports_config` selection and `clap.configurable-audio-ports` negotiation are rejected from `activate()` until `deactivate()` (CLAP contract), instead of only while processing.
 - **Hot-path codegen gates for sub-block kernels:** the steady-state bypass leg and the crossfade mixing run in dedicated helpers, cutting `process_sub_block` spills from 383 to 276 and instructions from 4513 to 2666 (`verify_rt_codegen`). `spills_lt` gates pin both sub-block targets.
@@ -46,10 +54,10 @@ Control begins formally with version 1.0.0.
 - **Version badge derives from `CARGO_PKG_VERSION`** instead of a hard-coded string.
 - **Removed deprecated `GainLUT` usage** in favor of `db_to_linear_fast`.
 
-### Fixed [Unreleased]
+### Fixed [1.3.0]
 
 - **Activation precision is scoped per DSP entry point:** the thread-local activation slot is installed for each `activate` prewarm, `start_processing` setup, `reset` and `process()` block and restored on exit, so instances with different precisions alternating on one thread no longer use each other's mode.
-- **Host FP state is no longer left modified by `start_processing`:** the one-shot DAZ/FTZ setup and the activation prewarm run under a restoring guard instead of persistently writing the thread's MXCSR/FPCR.
+- **Host FP state is no longer left modified by `start_processing`:** the one-shot DAZ/FTZ setup and the activation prewarm run under a restoring guard (`MXCSR` on `x86_64`, `FPCR.FZ` on `aarch64`) instead of persistently writing the thread's FP control register.
 - **Failed window show rolls back only its own generation:** when `show()` returns an error or panics, the generation is unregistered and the open request fails, while sibling windows stay open and registered.
 - **Host sample rates above 384 kHz pass audio through dry:** the engine no longer processes a stream at a rate it was not built for; the activation succeeds and logs a diagnostic instead.
 - **Audio-port config info for unknown IDs:** `clap_plugin_audio_ports_config_info` reports nothing for unknown configuration IDs instead of describing a mono port.
@@ -198,7 +206,7 @@ Control begins formally with version 1.0.0.
 - **Linker-Level Symbol Isolation**: Scoped version script (`hide-libm-shadow.map`) ensuring libm symbols resolve dynamically to `glibc` without dangerous PLT/GOT self-referential loops in release builds.
 - **Automated QA & Verification Suite**: Multi-tier test scripts (`lints.sh`, `tests-quick.sh`, `tests-long.sh`, `tests-gui.sh`, `verify_rt_codegen.sh`, `tests-performance-regression.sh`) validating static RT safety, machine code codegen, property-based tests, and multi-rate C++ oracle parity.
 
-[Unreleased]: https://github.com/fabiohl/NAM-Plug/compare/v1.2.0...HEAD
+[1.3.0]: https://github.com/fabiohl/NAM-Plug/compare/v1.2.0...HEAD
 [1.2.0]: https://github.com/fabiohl/NAM-Plug/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/fabiohl/NAM-Plug/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/fabiohl/NAM-Plug/releases/tag/v1.0.0

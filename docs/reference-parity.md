@@ -1,3 +1,8 @@
+<!--
+SPDX-License-Identifier: GPL-3.0-or-later
+Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
+-->
+
 # Reference Parity Harness
 
 This document specifies how NAM-Plug is compared against the C++ `NeuralAmpModelerPlugin` reference. It defines the scenarios, the pairing rules, the operator contract for reference renders, the metrics, and the known divergences. It does not contain measurements; results are produced by running the harness described in `docs/testing.md`.
@@ -150,15 +155,13 @@ For each compared cell and signal, the harness computes on the best-aligned over
 - RMS of the reference and of the test in dBFS, and their difference in dB. This exposes level differences that ESR alone normalises away.
 - The integer lag in ±512 samples that minimises ESR, and whether it lies inside the ±64 alignment window (section 6, Alignment). A non-zero lag is reported, not silently applied.
 
-Each comparison is appended to `NAM_METRICS_JSONL` (when exported) as one JSON object with `"kind":"fidelity"` and `"suite":"reference_parity"`.
-
 Additional fields:
 
 - MR-STFT: `nam_plug::testing::reference_parity` calls the engine's `compute_mr_stft` (windows 256, 1024 and 4096, hop a quarter window) on the best-aligned overlap. It is informative and not thresholded.
 - Alignment: the lag search covers ±512 samples. The alignment window is ±64 samples. A best lag at or beyond ±64 is reported as `aligned: false` and fails the cell, because the comparison then does not measure the same instant. A delay outside the window is therefore an explicit failure, never a silent miss.
 - Rejections: a non-finite sample in either signal, a silent test render, a zero-energy reference, a length mismatch, or a signal shorter than 4096 samples is an error for that cell. A metric that is NaN is never recorded as valid.
 
-Each comparison is appended to `NAM_METRICS_JSONL` (when exported) as one JSON object with `"kind":"fidelity"`. Each record carries `scope` (`full` or `partial`), `stimulus_sha256`, `reference_sha256`, a `config` object (model, gate, calibration, IR policy and the other pairing settings), and `aligned`. If the file cannot be opened or written, the test fails; a missing record is never silent.
+Each comparison is appended to `NAM_METRICS_JSONL` (when exported) as one JSON object with `"kind":"fidelity"`, `"suite":"reference_parity"`, `scope` (`full` or `partial`), `stimulus_sha256`, `reference_sha256`, a `config` object (model, gate, calibration, IR policy and the other pairing settings), and `aligned`. If the file cannot be opened or written, the test fails; a missing record is never silent.
 
 The external comparison is report-only in this specification. No numeric pass threshold is defined here. Thresholds for reference parity must be fixed from measured evidence in a separate evaluation before they are used.
 
