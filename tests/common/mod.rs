@@ -5,4 +5,5 @@ pub mod alloc_audit;
 pub mod fixtures;
 pub mod metrics;
 pub mod perceptual;
+pub mod temp_dir;
 pub mod wav;

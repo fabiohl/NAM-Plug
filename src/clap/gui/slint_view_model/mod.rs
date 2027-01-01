@@ -232,13 +232,19 @@ impl SlintViewModel {
         window.set_input_calibration_level_dbu(initial_cal_level);
         window.set_input_calibration_text(format_cal_dbu_text(initial_cal_level).into());
         window.set_app_version(env!("CARGO_PKG_VERSION").into());
-        let (initial_readout, initial_readout_warn) = shared
-            .cold
-            .ui_model_metadata
-            .try_lock()
-            .ok()
-            .map(|guard| format_cal_readout(guard.as_ref(), initial_cal_level))
-            .unwrap_or_else(|| format_cal_readout(None, initial_cal_level));
+        let (initial_readout, initial_readout_warn, initial_cal_meta_sig, initial_cal_dirty) =
+            match shared.cold.ui_model_metadata.try_lock() {
+                Ok(guard) => {
+                    let meta = guard.as_ref();
+                    let (text, warn) = format_cal_readout(meta, initial_cal_level);
+                    let sig = telemetry::cal_meta_signature(meta);
+                    (text, warn, sig, false)
+                }
+                Err(_) => {
+                    let (text, warn) = format_cal_readout(None, initial_cal_level);
+                    (text, warn, (None, None, None), true)
+                }
+            };
         window.set_calibration_readout(initial_readout.into());
         window.set_calibration_readout_warn(initial_readout_warn);
         window.set_output_mode(initial_out_mode as i32);
@@ -263,6 +269,8 @@ impl SlintViewModel {
             last_input_cal_level: initial_cal_level,
             last_output_mode: initial_out_mode,
             last_cal_flags: initial_cal_flags,
+            last_cal_meta_sig: initial_cal_meta_sig,
+            cal_readout_dirty: initial_cal_dirty,
             last_model_name: initial_model_name,
             last_model_arch: initial_model_arch,
             last_ir_path: if initial_has_ir || initial_cab_meta.is_some() {

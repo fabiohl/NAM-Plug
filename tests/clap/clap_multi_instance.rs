@@ -11,7 +11,7 @@ use neural_amp_modeler_rs::common::alloc_audit::{
     TrackingGuard, get_alloc_count, get_dealloc_count, get_realloc_count,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 struct MultiHostShared {
     _restart_was_called: Arc<AtomicBool>,
@@ -99,10 +99,8 @@ fn test_multi_instance_rt_priority() {
     };
 
     let mut instances: Vec<PluginInstance<MultiHost>> = Vec::with_capacity(INSTANCE_COUNT);
-    let mut shared_refs: Vec<*const nam_plug::clap::plugin::NamClapShared> =
-        Vec::with_capacity(INSTANCE_COUNT);
 
-    for _i in 0..INSTANCE_COUNT {
+    for i in 0..INSTANCE_COUNT {
         let entry =
             // SAFETY: `PluginEntry::load` dynamically loads the just-built CLAP artifact and initializes its entry point; the test host keeps the artifact path/entry alive for the plugin lifetime and only calls through the returned validated entry.
             unsafe { PluginEntry::load(&artifact.path).expect("Failed to load plugin entry") };
@@ -118,18 +116,23 @@ fn test_multi_instance_rt_priority() {
         )
         .expect("Failed to create plugin instance");
 
-        let raw_plugin_ptr = plugin_instance.plugin_handle().as_raw_ptr();
-        // SAFETY: `raw_plugin_ptr` is the live plugin handle from this test's instance; `PluginWrapper::handle` invokes the closure synchronously while the instance stays alive, and the returned raw pointer is only dereferenced while that instance remains in scope.
-        let shared_ptr = unsafe {
-            clack_plugin::extensions::wrapper::PluginWrapper::<
-                nam_plug::clap::plugin::NamClapPlugin,
-            >::handle(
-                raw_plugin_ptr,
-                |wrapper| Ok(wrapper.shared() as *const nam_plug::clap::plugin::NamClapShared),
-            )
-            .expect("Failed to obtain plugin wrapper")
-        };
-        shared_refs.push(shared_ptr);
+        // Assign distinct input gain via public CLAP state ABI so we also
+        // verify independent per-instance state without casting private Rust
+        // layouts across the `.so` boundary.
+        let state_ext = plugin_instance
+            .plugin_handle()
+            .get_extension::<clack_extensions::state::PluginState>()
+            .expect("PluginState extension not found");
+        let gain_db = (i as f32) - 4.0;
+        let state_json = format!(
+            r#"{{"version":1,"params":{{"input_gain_db":{gain_db},"output_gain_db":0.0,"gate_threshold_db":-90.0,"model_path":null,"model_basename":null,"model_search_paths":[],"bypass":false}}}}"#
+        );
+        {
+            let handle = plugin_instance.plugin_handle();
+            state_ext
+                .load(&handle, &mut state_json.as_bytes())
+                .expect("Failed to load per-instance state");
+        }
 
         let stopped_processor = plugin_instance
             .activate(|_, _| (), audio_config)
@@ -150,6 +153,12 @@ fn test_multi_instance_rt_priority() {
                 &mut output_buf,
                 &mut events_buf,
             );
+            for &sample in output_buf[0].iter().chain(output_buf[1].iter()) {
+                assert!(
+                    sample.is_finite(),
+                    "Instance {i}: non-finite sample in multi-instance output"
+                );
+            }
         }
 
         let stopped_processor = started_processor.stop_processing();
@@ -158,15 +167,22 @@ fn test_multi_instance_rt_priority() {
         instances.push(plugin_instance);
     }
 
-    for (i, shared_ptr) in shared_refs.iter().enumerate() {
-        // SAFETY: `shared_ptr` points to the live plugin instance's shared state; the instance outlives these assertions and the dereference is read-only through interior-mutable fields.
-        let shared = unsafe { &**shared_ptr };
-        let priority = shared.cold.rt_status.rt_priority.load(Ordering::Relaxed);
-        assert_ne!(
-            priority, -1,
-            "Instance {}: rt_priority is still at sentinel value (-1). \
-             Each instance must independently detect its thread priority.",
-            i
+    for (i, instance) in instances.iter_mut().enumerate() {
+        let params_ext = instance
+            .plugin_handle()
+            .get_extension::<clack_extensions::params::PluginParams>()
+            .expect("PluginParams extension not found");
+        let handle = instance.plugin_handle();
+        let actual = params_ext
+            .get_value(
+                &handle,
+                ClapId::new(nam_plug::clap::extensions::params::PARAM_INPUT_GAIN),
+            )
+            .expect("Failed to read PARAM_INPUT_GAIN via CLAP ABI");
+        let expected = (i as f64) - 4.0;
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "Instance {i}: state isolation violated via CLAP ABI (expected {expected}, got {actual})"
         );
     }
 

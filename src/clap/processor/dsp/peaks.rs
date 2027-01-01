@@ -12,23 +12,25 @@ use std::sync::atomic::Ordering;
 ///
 /// For non-negative IEEE 754 floats, the bit pattern maintains strict monotonic
 /// ordering with unsigned integer comparison. We sanitize values (clamp negative,
-/// -0.0, and NaN to +0.0) to ensure bit representations have sign bit 0.
+/// -0.0, NaN, and +inf to +0.0) so sign bit is 0 and non-finite spikes can never
+/// latch meter ballistics. Clipping indicators still fire for `+inf` because
+/// `f32::INFINITY > 1.0`.
 #[inline(always)]
 pub(super) fn store_peaks(shared: &NamClapShared, peak_l: f32, peak_r: f32) {
-    let safe_peak_l = if peak_l <= 0.0 || peak_l.is_nan() {
-        0.0
-    } else {
+    let safe_peak_l = if peak_l > 0.0 && peak_l.is_finite() {
         peak_l
+    } else {
+        0.0
     };
     shared
         .rt_to_ui
         .ui_peak_l
         .fetch_max(safe_peak_l.to_bits(), Ordering::Relaxed);
 
-    let safe_peak_r = if peak_r <= 0.0 || peak_r.is_nan() {
-        0.0
-    } else {
+    let safe_peak_r = if peak_r > 0.0 && peak_r.is_finite() {
         peak_r
+    } else {
+        0.0
     };
     shared
         .rt_to_ui
@@ -49,20 +51,20 @@ pub(super) fn store_peaks(shared: &NamClapShared, peak_l: f32, peak_r: f32) {
 /// Follows the same monotonic atomic `fetch_max` ordering semantics as [`store_peaks`].
 #[inline(always)]
 pub(super) fn store_input_peaks(shared: &NamClapShared, in_peak_l: f32, in_peak_r: f32) {
-    let safe_l = if in_peak_l <= 0.0 || in_peak_l.is_nan() {
-        0.0
-    } else {
+    let safe_l = if in_peak_l > 0.0 && in_peak_l.is_finite() {
         in_peak_l
+    } else {
+        0.0
     };
     shared
         .rt_to_ui
         .ui_in_peak_l
         .fetch_max(safe_l.to_bits(), Ordering::Relaxed);
 
-    let safe_r = if in_peak_r <= 0.0 || in_peak_r.is_nan() {
-        0.0
-    } else {
+    let safe_r = if in_peak_r > 0.0 && in_peak_r.is_finite() {
         in_peak_r
+    } else {
+        0.0
     };
     shared
         .rt_to_ui
@@ -475,6 +477,56 @@ mod tests {
         assert_eq!(
             f32::from_bits(shared.rt_to_ui.ui_out_rms_r.load(Ordering::Relaxed)),
             0.0
+        );
+
+        // +inf must never latch peak meters, while still firing clip indicators.
+        shared
+            .rt_to_ui
+            .ui_peak_l
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        shared
+            .rt_to_ui
+            .ui_peak_r
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        shared.rt_to_ui.ui_clipped.store(false, Ordering::Relaxed);
+        shared
+            .rt_to_ui
+            .ui_in_peak_l
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        shared
+            .rt_to_ui
+            .ui_in_peak_r
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        shared
+            .rt_to_ui
+            .ui_in_clipped
+            .store(false, Ordering::Relaxed);
+
+        store_peaks(&shared, f32::INFINITY, f32::NEG_INFINITY);
+        assert_eq!(
+            f32::from_bits(shared.rt_to_ui.ui_peak_l.load(Ordering::Relaxed)),
+            0.0,
+            "+inf output peak must not latch meter"
+        );
+        assert_eq!(
+            f32::from_bits(shared.rt_to_ui.ui_peak_r.load(Ordering::Relaxed)),
+            0.0,
+            "-inf output peak must not latch meter"
+        );
+        assert!(
+            shared.rt_to_ui.ui_clipped.load(Ordering::Relaxed),
+            "+inf output peak must still trigger clip indicator"
+        );
+
+        store_input_peaks(&shared, f32::INFINITY, f32::NAN);
+        assert_eq!(
+            f32::from_bits(shared.rt_to_ui.ui_in_peak_l.load(Ordering::Relaxed)),
+            0.0,
+            "+inf input peak must not latch meter"
+        );
+        assert!(
+            shared.rt_to_ui.ui_in_clipped.load(Ordering::Relaxed),
+            "+inf input peak must still trigger input clip indicator"
         );
     }
 }

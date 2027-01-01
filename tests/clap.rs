@@ -17,6 +17,7 @@
 //! - [`clap_multi_instance`]: Multi-instance concurrency and SPSC queue isolation.
 //! - [`clap_multi_instance_isolation`]: Strict memory and state isolation across multiple concurrent plugin instances.
 //! - [`clap_parity_multi_sr`]: Multi-sample-rate output parity validation against `NeuralAmpModeler-rs` reference.
+//! - [`clap_real_inference_matrix`]: Real model + 1→2 cab ABI matrix across sample rates, block sizes, and V64 limit.
 //! - [`clap_state_migration`]: State persistence (`clap.state-context`) and preset restoring.
 //! - [`tail_semantics`]: CLAP tail extension (`clap_plugin_tail`) and silence flushing.
 
@@ -43,6 +44,8 @@ mod clap_multi_instance;
 mod clap_multi_instance_isolation;
 #[path = "clap/clap_parity_multi_sr.rs"]
 mod clap_parity_multi_sr;
+#[path = "clap/clap_real_inference_matrix.rs"]
+mod clap_real_inference_matrix;
 #[path = "clap/clap_state_migration.rs"]
 mod clap_state_migration;
 #[path = "clap/tail_semantics.rs"]

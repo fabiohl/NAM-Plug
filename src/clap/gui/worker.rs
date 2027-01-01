@@ -26,8 +26,9 @@
 //!   window inside `catch_unwind`, and **never** calls
 //!   `slint::quit_event_loop()`, so other open windows keep running.
 //! - `Shutdown` runs only when the last loaded `NamEntry` drops with zero open
-//!   windows, calling `slint::quit_event_loop()` and joining with a bounded
-//!   timeout (`nam-gui-reaper` fallback).
+//!   windows, calling `slint::quit_event_loop()` and joining the worker thread
+//!   before returning (logging a warning if it exceeds `TEARDOWN_JOIN_TIMEOUT`)
+//!   so no plugin thread outlives `dlclose()`.
 //!
 //! Known Slint 1.19 limitation: once the process-global event loop has been
 //! torn down on `deinit()`, re-initializing the platform in the same process

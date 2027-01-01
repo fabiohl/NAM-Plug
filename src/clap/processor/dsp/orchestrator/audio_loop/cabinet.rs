@@ -35,7 +35,7 @@ pub(crate) struct CabinetStage<'a> {
 
 /// Applies the post-cabinet DC blocker to the processed block.
 #[inline(always)]
-fn apply_dc_blocker(
+pub(super) fn apply_dc_blocker(
     cab: &mut CabinetStage<'_>,
     buf_out_l: &mut [f32],
     buf_out_r: &mut [f32],

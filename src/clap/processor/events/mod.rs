@@ -200,6 +200,8 @@ macro_rules! command_swap_parts {
                 cab_bypass_xfade: &mut $s.cab_bypass_xfade,
                 cab_dry_delay: &mut $s.cab_dry_delay,
                 max_frames_count: $s.max_frames_count,
+                installed_host_rate: $s.installed_host_rate,
+                installed_model_rate: &mut $s.installed_model_rate,
                 params: &mut $s.params,
                 realtime_activation: &mut $s.realtime_activation,
                 applied_os_factor: &mut $s.applied_os_factor,

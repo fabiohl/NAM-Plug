@@ -22,7 +22,8 @@ impl<'a> PluginParamIndicationImpl for NamClapMainThread<'a> {
     /// Notifies the plugin that a parameter has (or does not have) active mapping in the host.
     ///
     /// Updates the `INDICATION_MAPPED` bit and stores the packed ARGB color
-    /// in shared atomics for reading by the GUI thread.
+    /// in `param_indication_mapping_color` so automation state updates never
+    /// overwrite or erase an active mapping color.
     fn set_mapping(
         &self,
         param_id: ClapId,
@@ -36,17 +37,14 @@ impl<'a> PluginParamIndicationImpl for NamClapMainThread<'a> {
             let atomic_val = &self.shared.cold.param_indication[idx];
             if has_mapping {
                 atomic_val.fetch_or(INDICATION_MAPPED, Ordering::Relaxed);
-                if let Some(c) = color {
-                    let packed = crate::clap::extensions::track_info::pack_argb(
-                        c.alpha, c.red, c.green, c.blue,
-                    );
-                    self.shared.cold.param_indication_color[idx].store(packed, Ordering::Relaxed);
-                } else {
-                    self.shared.cold.param_indication_color[idx].store(0, Ordering::Relaxed);
-                }
+                let packed = color.map_or(0, |c| {
+                    crate::clap::extensions::track_info::pack_argb(c.alpha, c.red, c.green, c.blue)
+                });
+                self.shared.cold.param_indication_mapping_color[idx]
+                    .store(packed, Ordering::Relaxed);
             } else {
                 atomic_val.fetch_and(!INDICATION_MAPPED, Ordering::Relaxed);
-                self.shared.cold.param_indication_color[idx].store(0, Ordering::Relaxed);
+                self.shared.cold.param_indication_mapping_color[idx].store(0, Ordering::Relaxed);
             }
         }
     }
@@ -185,6 +183,63 @@ mod tests {
             val.load(Ordering::Relaxed) & INDICATION_MAPPED,
             INDICATION_MAPPED,
             "MAPPED should not be affected by automation clearing"
+        );
+    }
+
+    #[test]
+    fn test_mapping_color_preserved_when_automation_cleared() {
+        let (_entry, _host_info, mut plugin_instance) = crate::clap::test_util::make_test_plugin();
+        let raw_ptr = plugin_instance.plugin_handle().as_raw_ptr();
+        // SAFETY: `raw_ptr` is the live plugin handle owned by this test.
+        let mt_ptr = unsafe {
+            clack_plugin::extensions::wrapper::PluginWrapper::<crate::clap::NamClapPlugin>::handle(
+                raw_ptr,
+                |w| Ok(w.main_thread() as *const crate::clap::plugin::NamClapMainThread<'static>),
+            )
+            .unwrap()
+        };
+        // SAFETY: `plugin_instance` outlives this reference.
+        let mt = unsafe { &*mt_ptr };
+        let pid = ClapId::new(crate::clap::extensions::params::PARAM_INPUT_GAIN);
+        let idx = pid.get() as usize;
+        let map_color = Color {
+            alpha: 0xFF,
+            red: 0x11,
+            green: 0x22,
+            blue: 0x33,
+        };
+        let auto_color = Color {
+            alpha: 0xFF,
+            red: 0xAA,
+            green: 0xBB,
+            blue: 0xCC,
+        };
+
+        mt.set_mapping(pid, true, Some(map_color), None, None);
+        mt.set_automation(pid, ParamIndicationAutomation::Playing, Some(auto_color));
+        assert_eq!(
+            mt.shared.cold.param_indication_mapping_color[idx].load(Ordering::Relaxed),
+            crate::clap::extensions::track_info::pack_argb(0xFF, 0x11, 0x22, 0x33)
+        );
+        assert_eq!(
+            mt.shared.cold.param_indication_color[idx].load(Ordering::Relaxed),
+            crate::clap::extensions::track_info::pack_argb(0xFF, 0xAA, 0xBB, 0xCC)
+        );
+
+        mt.set_automation(pid, ParamIndicationAutomation::None, None);
+        assert_eq!(
+            mt.shared.cold.param_indication_color[idx].load(Ordering::Relaxed),
+            0,
+            "clearing automation must clear automation color"
+        );
+        assert_eq!(
+            mt.shared.cold.param_indication_mapping_color[idx].load(Ordering::Relaxed),
+            crate::clap::extensions::track_info::pack_argb(0xFF, 0x11, 0x22, 0x33),
+            "clearing automation must preserve active mapping color"
+        );
+        assert_ne!(
+            mt.shared.cold.param_indication[idx].load(Ordering::Relaxed) & INDICATION_MAPPED,
+            0
         );
     }
 }

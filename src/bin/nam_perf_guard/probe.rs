@@ -303,7 +303,7 @@ pub(crate) fn run_process_block(
     let input_audio = input_ports.with_input_buffers([AudioPortBuffer {
         latency: 0,
         channels: AudioPortBufferType::f32_input_only(
-            input_channels.iter_mut().map(InputChannel::constant),
+            input_channels.iter_mut().map(InputChannel::variable),
         ),
     }]);
 

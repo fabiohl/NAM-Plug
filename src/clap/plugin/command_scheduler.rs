@@ -84,7 +84,9 @@ pub struct CommandProducer<'a> {
     slimmable_in_flight: Option<&'a AtomicUsize>,
     in_flight_gc: VecDeque<(u64, u16)>,
     in_flight_gc_sum: usize,
-    in_flight_box_cmds: VecDeque<u64>,
+    in_flight_box_cmds: VecDeque<(u64, u8, u8)>,
+    in_flight_cab_mix_sum: usize,
+    in_flight_sri_sum: usize,
     /// Sequence of the most recent un-acked `LoadCabIr { pair: None }` when no
     /// subsequent command installs a new cabinet slot. Any consecutive
     /// `LoadCabIr { pair: None }` behind it can retire at most `0` additional
@@ -207,6 +209,8 @@ impl<'a> CommandProducer<'a> {
             in_flight_gc: VecDeque::new(),
             in_flight_gc_sum: 0,
             in_flight_box_cmds: VecDeque::new(),
+            in_flight_cab_mix_sum: 0,
+            in_flight_sri_sum: 0,
             last_cab_clear_seq: None,
         }
     }
@@ -234,14 +238,17 @@ impl<'a> CommandProducer<'a> {
             in_flight_gc: VecDeque::new(),
             in_flight_gc_sum: 0,
             in_flight_box_cmds: VecDeque::new(),
+            in_flight_cab_mix_sum: 0,
+            in_flight_sri_sum: 0,
             last_cab_clear_seq: None,
         }
     }
 
     /// Returns `(minimum_gc_headroom, queued_payload_gc_cost)`:
     /// - `minimum_gc_headroom` is the worst-case GC slots retired when this
-    ///   command replaces active RT state (up to `3` for `CabNamSlot`:
-    ///   `model_l`, `model_r`, `stream`).
+    ///   command replaces active RT state (`6` for `LoadModel`, `4` for
+    ///   `SetOversample` covering `os_l`, `os_r`, `sri_l`, `sri_r`, and `3` for
+    ///   `CabNamSlot`: `model_l`, `model_r`, `stream`).
     /// - `queued_payload_gc_cost` is the worst-case GC slots reserved in flight
     ///   until the audio thread resolves and retires the command (including
     ///   the first un-acked `LoadCabIr { pair: None }`, which retires the active
@@ -264,12 +271,32 @@ impl<'a> CommandProducer<'a> {
             }
             ClapParamPayload::LoadCabIr { pair: Some(_) }
             | ClapParamPayload::RebuildCabNam { .. } => (3, 3),
-            ClapParamPayload::SetOversample { .. } => (2, 2),
+            // Worst-case: old_l + old_r (Oversample) + old_sri_l + old_sri_r (or stale l + r).
+            ClapParamPayload::SetOversample { .. } => (4, 4),
             ClapParamPayload::RestoreTxn(txn) => {
                 let cost = (if txn.model.is_some() { 6 } else { 0 })
                     + (if txn.ir.is_some() { 3 } else { 0 });
                 (cost, cost)
             }
+        }
+    }
+
+    /// Returns worst-case retired-box shell reservations `(cab_mix, sri_env)`
+    /// beyond the always-present command envelope slot (`1`).
+    fn payload_box_costs(&self, cmd: &ClapParamPayload) -> (usize, usize) {
+        match cmd {
+            ClapParamPayload::LoadCabIr { pair: None } => {
+                if self.last_cab_clear_seq.is_some() {
+                    (0, 0)
+                } else {
+                    (1, 0)
+                }
+            }
+            ClapParamPayload::LoadCabIr { pair: Some(_) }
+            | ClapParamPayload::RebuildCabNam { .. } => (1, 0),
+            ClapParamPayload::SetOversample { sri, .. } => (0, usize::from(sri.is_some())),
+            ClapParamPayload::RestoreTxn(txn) => (usize::from(txn.ir.is_some()), 0),
+            _ => (0, 0),
         }
     }
 
@@ -291,16 +318,24 @@ impl<'a> CommandProducer<'a> {
         if changed && let Some(counter) = self.cmd_in_flight_gc {
             counter.store(self.in_flight_gc_sum, Ordering::Release);
         }
-        while let Some(&seq) = self.in_flight_box_cmds.front() {
+        while let Some(&(seq, cab_mix, sri_env)) = self.in_flight_box_cmds.front() {
             if seq <= acked {
                 self.in_flight_box_cmds.pop_front();
+                self.in_flight_cab_mix_sum =
+                    self.in_flight_cab_mix_sum.saturating_sub(cab_mix as usize);
+                self.in_flight_sri_sum = self.in_flight_sri_sum.saturating_sub(sri_env as usize);
             } else {
                 break;
             }
         }
     }
 
-    fn check_box_headroom(&self, extra_boxes: usize) -> Result<(), PushError> {
+    fn check_box_headroom(
+        &self,
+        extra_boxes: usize,
+        extra_cab_mix: usize,
+        extra_sri: usize,
+    ) -> Result<(), PushError> {
         if self.tx.slots() == 0 {
             return Err(PushError::Full);
         }
@@ -308,6 +343,18 @@ impl<'a> CommandProducer<'a> {
             let needed = extra_boxes.saturating_add(self.in_flight_box_cmds.len());
             if box_ov.cmd_free_slots() < needed {
                 return Err(PushError::GcSaturated);
+            }
+            if extra_cab_mix > 0 {
+                let needed_mix = extra_cab_mix.saturating_add(self.in_flight_cab_mix_sum);
+                if box_ov.cab_mix_free_slots() < needed_mix {
+                    return Err(PushError::GcSaturated);
+                }
+            }
+            if extra_sri > 0 {
+                let needed_sri = extra_sri.saturating_add(self.in_flight_sri_sum);
+                if box_ov.sri_free_slots() < needed_sri {
+                    return Err(PushError::GcSaturated);
+                }
             }
         }
         Ok(())
@@ -317,9 +364,10 @@ impl<'a> CommandProducer<'a> {
         if min_headroom > 0
             && let Some(gc_ov) = self.gc_overflow
         {
+            // Worst-case GC items per slimmable swap: model_l, model_r, sri_l, sri_r.
             let slim_gc = self
                 .slimmable_in_flight
-                .map_or(0, |a| a.load(Ordering::Acquire).saturating_mul(2));
+                .map_or(0, |a| a.load(Ordering::Acquire).saturating_mul(4));
             let needed = min_headroom
                 .saturating_add(self.in_flight_gc_sum)
                 .saturating_add(slim_gc);
@@ -330,7 +378,7 @@ impl<'a> CommandProducer<'a> {
         Ok(())
     }
 
-    fn record_pushed(&mut self, seq: u64, gc_cost: usize) {
+    fn record_pushed(&mut self, seq: u64, gc_cost: usize, cab_mix_cost: usize, sri_cost: usize) {
         if self.gc_overflow.is_some() && gc_cost > 0 {
             self.in_flight_gc.push_back((seq, gc_cost as u16));
             self.in_flight_gc_sum = self.in_flight_gc_sum.saturating_add(gc_cost);
@@ -339,7 +387,13 @@ impl<'a> CommandProducer<'a> {
             }
         }
         if self.box_overflow.is_some() {
-            self.in_flight_box_cmds.push_back(seq);
+            self.in_flight_box_cmds.push_back((
+                seq,
+                cab_mix_cost.min(u8::MAX as usize) as u8,
+                sri_cost.min(u8::MAX as usize) as u8,
+            ));
+            self.in_flight_cab_mix_sum = self.in_flight_cab_mix_sum.saturating_add(cab_mix_cost);
+            self.in_flight_sri_sum = self.in_flight_sri_sum.saturating_add(sri_cost);
         }
     }
 
@@ -422,6 +476,7 @@ impl<'a> CommandProducer<'a> {
     ) -> Result<u64, Box<(PushError, ClapParamPayload)>> {
         self.prune_acked();
         let (min_gc_headroom, queued_gc_cost) = self.payload_gc_costs(&cmd);
+        let (cab_mix_cost, sri_cost) = self.payload_box_costs(&cmd);
         let cab_clear_transition = match &cmd {
             ClapParamPayload::LoadCabIr { pair: None } => Some(true),
             ClapParamPayload::LoadCabIr { pair: Some(_) }
@@ -432,14 +487,14 @@ impl<'a> CommandProducer<'a> {
         if let Err(e) = self.check_gc_headroom(min_gc_headroom) {
             return Err(Box::new((e, cmd)));
         }
-        if let Err(e) = self.check_box_headroom(1) {
+        if let Err(e) = self.check_box_headroom(1, cab_mix_cost, sri_cost) {
             return Err(Box::new((e, cmd)));
         }
         if let Err(e) = self.force_flush() {
             return Err(Box::new((e, cmd)));
         }
         // Re-check box headroom after `force_flush` may have pushed scalar envelopes.
-        if let Err(e) = self.check_box_headroom(1) {
+        if let Err(e) = self.check_box_headroom(1, cab_mix_cost, sri_cost) {
             return Err(Box::new((e, cmd)));
         }
         // The box is created here on the main thread (allocation is legal
@@ -457,7 +512,7 @@ impl<'a> CommandProducer<'a> {
                         self.last_cab_clear_seq = None;
                     }
                 }
-                self.record_pushed(seq, queued_gc_cost);
+                self.record_pushed(seq, queued_gc_cost, cab_mix_cost, sri_cost);
                 Ok(seq)
             }
             Err(rtrb::PushError::Full(value)) => Err(Box::new((PushError::Full, *value))),
@@ -480,14 +535,14 @@ impl<'a> CommandProducer<'a> {
         self.prune_acked();
         let mut last_seq = 0u64;
         if let Some(snapshot) = self.coalescing.take_snapshot() {
-            if let Err(e) = self.check_box_headroom(1) {
+            if let Err(e) = self.check_box_headroom(1, 0, 0) {
                 self.coalescing.restore_snapshot(snapshot);
                 return Err(e);
             }
             match self.tx.push(Box::new(ClapParamPayload::Params(snapshot))) {
                 Ok(()) => {
                     last_seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    self.record_pushed(last_seq, 0);
+                    self.record_pushed(last_seq, 0, 0, 0);
                 }
                 Err(rtrb::PushError::Full(_)) => {
                     // Retain the snapshot so the retry does not lose the
@@ -498,14 +553,14 @@ impl<'a> CommandProducer<'a> {
             }
         }
         if let Some(cal) = self.coalescing.pending_calibration.take() {
-            if let Err(e) = self.check_box_headroom(1) {
+            if let Err(e) = self.check_box_headroom(1, 0, 0) {
                 self.coalescing.pending_calibration = Some(cal);
                 return Err(e);
             }
             match self.tx.push(Box::new(ClapParamPayload::Calibration(cal))) {
                 Ok(()) => {
                     last_seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    self.record_pushed(last_seq, 0);
+                    self.record_pushed(last_seq, 0, 0, 0);
                 }
                 Err(rtrb::PushError::Full(_)) => {
                     self.coalescing.pending_calibration = Some(cal);
@@ -514,14 +569,14 @@ impl<'a> CommandProducer<'a> {
             }
         }
         if let Some(mode) = self.coalescing.pending_gate_mode.take() {
-            if let Err(e) = self.check_box_headroom(1) {
+            if let Err(e) = self.check_box_headroom(1, 0, 0) {
                 self.coalescing.pending_gate_mode = Some(mode);
                 return Err(e);
             }
             match self.tx.push(Box::new(ClapParamPayload::GateMode(mode))) {
                 Ok(()) => {
                     last_seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    self.record_pushed(last_seq, 0);
+                    self.record_pushed(last_seq, 0, 0, 0);
                 }
                 Err(rtrb::PushError::Full(_)) => {
                     self.coalescing.pending_gate_mode = Some(mode);
@@ -530,14 +585,14 @@ impl<'a> CommandProducer<'a> {
             }
         }
         if let Some(bypass) = self.coalescing.pending_cab_bypass.take() {
-            if let Err(e) = self.check_box_headroom(1) {
+            if let Err(e) = self.check_box_headroom(1, 0, 0) {
                 self.coalescing.pending_cab_bypass = Some(bypass);
                 return Err(e);
             }
             match self.tx.push(Box::new(ClapParamPayload::CabBypass(bypass))) {
                 Ok(()) => {
                     last_seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    self.record_pushed(last_seq, 0);
+                    self.record_pushed(last_seq, 0, 0, 0);
                 }
                 Err(rtrb::PushError::Full(_)) => {
                     self.coalescing.pending_cab_bypass = Some(bypass);

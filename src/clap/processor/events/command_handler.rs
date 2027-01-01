@@ -56,6 +56,8 @@ pub(crate) struct ClapCommandSwapHandler<'p, 'a> {
     pub(in crate::clap::processor) cab_bypass_xfade: &'p mut BypassCrossfader,
     pub(in crate::clap::processor) cab_dry_delay: &'p mut DryDelayLine,
     pub(in crate::clap::processor) max_frames_count: usize,
+    pub(in crate::clap::processor) installed_host_rate: u32,
+    pub(in crate::clap::processor) installed_model_rate: &'p mut u32,
     pub(in crate::clap::processor) params: &'p mut RtProcessingParams,
     pub(in crate::clap::processor) realtime_activation:
         &'p mut neural_amp_modeler_rs::common::params::ActivationPrecision,
@@ -264,17 +266,47 @@ impl ClapCommandSwapHandler<'_, '_> {
             }
             ClapParamPayload::LoadCabIr { pair } => {
                 if let Some(old) = pair {
-                    old.retire_to_gc(|item| gc.retire(item));
+                    old.retire_to_gc_and_box(|item| gc.retire(item), |b| self.box_gc.retire(b));
                 }
             }
             ClapParamPayload::RebuildCabNam { slot, .. } => {
-                slot.retire_to_gc(|item| gc.retire(item));
+                slot.retire_to_gc_and_box(|item| gc.retire(item), |b| self.box_gc.retire(b));
             }
             ClapParamPayload::SetOversample { os_l, os_r, sri } => {
                 gc.retire(GcItem::Oversample(os_l));
                 gc.retire(GcItem::Oversample(os_r));
-                if let Some(pair) = sri {
-                    gc.retire(GcItem::SriBankPair(pair));
+                if let Some(mut envelope) = sri {
+                    if let Some(SriBankPair { l, r, .. }) = envelope.take() {
+                        gc.retire(GcItem::SriModelBank(l));
+                        if let Some(r) = r {
+                            gc.retire(GcItem::SriModelBank(r));
+                        }
+                    }
+                    self.box_gc.retire(RetiredBox::SriEnvelope(envelope));
+                }
+            }
+            ClapParamPayload::RestoreTxn(txn) => {
+                if let Some(model) = txn.model {
+                    if let Some(old_l) = model.model_l {
+                        gc.retire(GcItem::Model(old_l));
+                    }
+                    if let Some(old_r) = model.model_r {
+                        gc.retire(GcItem::Model(old_r));
+                    }
+                    if let Some(SriSwapPayload {
+                        banks: Some(banks), ..
+                    }) = model.sri_swap
+                    {
+                        gc.retire(GcItem::SriModelBank(banks.l));
+                        if let Some(r) = banks.r {
+                            gc.retire(GcItem::SriModelBank(r));
+                        }
+                    }
+                    gc.retire(GcItem::Resampler(model.new_resampler));
+                    gc.retire(GcItem::Streaming(model.new_stream));
+                }
+                if let Some(Some(cab)) = txn.ir {
+                    cab.retire_to_gc_and_box(|item| gc.retire(item), |b| self.box_gc.retire(b));
                 }
             }
             other => {
@@ -295,7 +327,7 @@ impl ClapCommandSwapHandler<'_, '_> {
             model_r,
             new_resampler,
             new_stream,
-            model_rate: _,
+            model_rate,
             input_mult_adj,
             output_mult_adj,
             cal_meta,
@@ -328,6 +360,10 @@ impl ClapCommandSwapHandler<'_, '_> {
 
         let old_stream = std::mem::replace(self.stream, new_stream);
         gc.retire(GcItem::Streaming(old_stream));
+
+        if model_rate > 0 {
+            *self.installed_model_rate = model_rate;
+        }
 
         self.shared
             .cold
@@ -401,8 +437,8 @@ impl ClapCommandSwapHandler<'_, '_> {
             None if *self.applied_os_factor == OversampleFactor::Off => 0,
             None => self.os_l.latency_samples() as u32,
         };
-        let host_rate = self.shared.cold.sample_rate.load(Ordering::Relaxed);
-        let model_rate = self.shared.cold.model_sample_rate.load(Ordering::Relaxed);
+        let host_rate = self.installed_host_rate;
+        let model_rate = *self.installed_model_rate;
         let os_host_latency = convert_os_latency_to_host(os_native_latency, host_rate, model_rate);
         effective_latency += os_host_latency;
         self.shared
@@ -422,7 +458,7 @@ impl ClapCommandSwapHandler<'_, '_> {
     #[cold]
     fn cold_load_cabsim(&mut self, slot: Option<CabSlotDsp>, gc: &mut GcSink<'_>) {
         if let Some(ref candidate) = slot {
-            let host_rate = self.shared.cold.sample_rate.load(Ordering::Relaxed);
+            let host_rate = self.installed_host_rate;
             if host_rate != 0
                 && !candidate.is_compatible_with_host(host_rate, self.max_frames_count)
             {
@@ -430,13 +466,13 @@ impl ClapCommandSwapHandler<'_, '_> {
                     neural_amp_modeler_rs::common::spsc::RT_STATUS_HOST_CONTRACT_VIOLATION,
                 );
                 if let Some(stale) = slot {
-                    stale.retire_to_gc(|item| gc.retire(item));
+                    stale.retire_to_gc_and_box(|item| gc.retire(item), |b| self.box_gc.retire(b));
                 }
                 return;
             }
         }
         if let Some(old_slot) = std::mem::replace(self.cab_slot, slot) {
-            old_slot.retire_to_gc(|item| gc.retire(item));
+            old_slot.retire_to_gc_and_box(|item| gc.retire(item), |b| self.box_gc.retire(b));
         }
         *self.cab_nam_generation = self.cab_nam_generation.wrapping_add(1);
         self.shared
@@ -488,19 +524,19 @@ impl ClapCommandSwapHandler<'_, '_> {
                 .cold
                 .cab_nam_stale_discarded_total
                 .fetch_add(1, Ordering::Relaxed);
-            slot.retire_to_gc(|item| gc.retire(item));
+            slot.retire_to_gc_and_box(|item| gc.retire(item), |b| self.box_gc.retire(b));
             return;
         }
-        let host_rate = self.shared.cold.sample_rate.load(Ordering::Relaxed);
+        let host_rate = self.installed_host_rate;
         if host_rate != 0 && !slot.is_compatible_with_host(host_rate, self.max_frames_count) {
             self.rt_status
                 .set_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_HOST_CONTRACT_VIOLATION);
-            slot.retire_to_gc(|item| gc.retire(item));
+            slot.retire_to_gc_and_box(|item| gc.retire(item), |b| self.box_gc.retire(b));
             *self.cab_nam_rebuild_in_flight = false;
             return;
         }
         if let Some(old_slot) = self.cab_slot.replace(slot) {
-            old_slot.retire_to_gc(|item| gc.retire(item));
+            old_slot.retire_to_gc_and_box(|item| gc.retire(item), |b| self.box_gc.retire(b));
         }
         *self.cab_needs_reset = false;
         *self.cab_nam_dirty = false;
@@ -516,7 +552,7 @@ impl ClapCommandSwapHandler<'_, '_> {
         &mut self,
         os_l: Box<OversampleEngine>,
         os_r: Box<OversampleEngine>,
-        sri: Option<Box<SriBankPair>>,
+        sri: Option<Box<Option<SriBankPair>>>,
         gc: &mut GcSink<'_>,
     ) {
         *self.applied_os_factor = os_l.factor();
@@ -533,32 +569,32 @@ impl ClapCommandSwapHandler<'_, '_> {
         // the L/R channels can never observe a mixed state.
         //
         // A stale pair (an older generation than the one already applied) is
-        // rejected: the banks stay untouched and the envelope is retired.
-        let incoming = sri.map(|pair| {
-            let SriBankPair { generation, l, r } = *pair;
-            (generation, l, r)
-        });
-        match incoming {
-            Some((generation, l, r)) if generation > *self.applied_sri_generation => {
-                *self.applied_sri_generation = generation;
-                if let Some(old) = self.sri_l.replace(l) {
-                    gc.retire(GcItem::SriModelBank(old));
+        // rejected: the banks stay untouched, its child banks go to GC, and
+        // the empty envelope shell is retired off-RT via `RetiredBox`.
+        match sri {
+            Some(mut envelope) => {
+                if let Some(SriBankPair { generation, l, r }) = envelope.take() {
+                    if generation > *self.applied_sri_generation {
+                        *self.applied_sri_generation = generation;
+                        if let Some(old) = self.sri_l.replace(l) {
+                            gc.retire(GcItem::SriModelBank(old));
+                        }
+                        if let Some(old) = std::mem::replace(self.sri_r, r) {
+                            gc.retire(GcItem::SriModelBank(old));
+                        }
+                    } else {
+                        // Stale envelope: discard the banks without touching the
+                        // installed ones.
+                        gc.retire(GcItem::SriModelBank(l));
+                        if let Some(r) = r {
+                            gc.retire(GcItem::SriModelBank(r));
+                        }
+                        self.shared.cold.rt_status.set_flag(
+                            neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED,
+                        );
+                    }
                 }
-                if let Some(old) = std::mem::replace(self.sri_r, r) {
-                    gc.retire(GcItem::SriModelBank(old));
-                }
-            }
-            Some((_generation, l, r)) => {
-                // Stale envelope: discard the banks without touching the
-                // installed ones.
-                gc.retire(GcItem::SriModelBank(l));
-                if let Some(r) = r {
-                    gc.retire(GcItem::SriModelBank(r));
-                }
-                self.shared
-                    .cold
-                    .rt_status
-                    .set_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED);
+                self.box_gc.retire(RetiredBox::SriEnvelope(envelope));
             }
             None => {
                 // Zero-Touch / explicit fallback: drop the installed banks so
@@ -577,6 +613,27 @@ impl ClapCommandSwapHandler<'_, '_> {
 
     #[cold]
     fn cold_apply_restore_txn(&mut self, txn: RestoreTxn, gc: &mut GcSink<'_>) {
+        // Reject stale transactions whose generation is behind either the last
+        // applied transaction or a newer transaction already accepted on the main
+        // thread (e.g., an A pushed before a restart-staged B).
+        let last_applied = self
+            .shared
+            .cold
+            .last_applied_generation
+            .load(Ordering::Acquire);
+        let latest = self
+            .shared
+            .cold
+            .latest_restore_generation
+            .load(Ordering::Acquire);
+        if txn.generation != 0 && (txn.generation < last_applied || txn.generation < latest) {
+            self.discard_structural_payload(ClapParamPayload::RestoreTxn(txn), gc);
+            self.shared
+                .cold
+                .rt_status
+                .set_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED);
+            return;
+        }
         *self.cal_config = txn.calibration.sanitized();
         let mode_changed = apply_gate_mode_change(
             txn.gate_mode,
@@ -605,6 +662,14 @@ impl ClapCommandSwapHandler<'_, '_> {
             .param_cab_bypass
             .store(bypass_bool_to_u32(txn.cab_bypass), Ordering::Relaxed);
         self.apply_params_from_spsc(txn.params);
+        crate::clap::extensions::state_transaction::store_param_atomics(
+            &self.shared.ui_to_rt,
+            &txn.params,
+        );
+        self.shared
+            .store_calibration_config(txn.calibration.sanitized());
+        self.shared.store_gate_mode(txn.gate_mode);
+        self.shared.store_cab_bypass(txn.cab_bypass);
         if let Some(conditioning) = txn.conditioning {
             store_conditioning_atomics(&self.shared.ui_to_rt, conditioning);
         }

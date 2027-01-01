@@ -884,4 +884,319 @@ mod tests {
         run_drain(proc);
         assert_eq!(shared.cold.gc_overflow.discarded_total(), 0);
     }
+
+    #[test]
+    fn t1_2_cab_1to2_and_sri_swap_stale_and_off_rt_retirement() {
+        use crate::clap::extensions::cabinet::{
+            CabAssetKind, CabSlotDsp, build_cab_nam_slot_for_host,
+        };
+        use crate::clap::plugin::retired_box::RetiredBox;
+        use neural_amp_modeler_rs::common::spsc::{
+            RT_STATUS_STRUCTURAL_SUPERSEDED, drain_gc_channels,
+        };
+        use neural_amp_modeler_rs::dsp::oversample::{SriBankPair, SriModelBank};
+        use neural_amp_modeler_rs::loader::nam_json::NamModelData;
+
+        let cab_1x2_96k = br#"{
+            "version":"0.6.0",
+            "architecture":"Linear",
+            "sample_rate":96000,
+            "config":{"receptive_field":1,"bias":false,"in_channels":1,"out_channels":2},
+            "weights":[0.6, -0.3]
+        }"#;
+        let model_path = crate::clap::test_util::model_path("lstm.nam");
+        assert!(
+            model_path.exists(),
+            "lstm.nam fixture required for real SRI banks"
+        );
+        let model_json = std::fs::read_to_string(&model_path).expect("read lstm.nam");
+        let model_data: NamModelData =
+            serde_json::from_str(&model_json).expect("parse lstm.nam NamModelData");
+
+        let make_cab = || -> CabSlotDsp {
+            build_cab_nam_slot_for_host(
+                CabAssetKind::NamModel,
+                cab_1x2_96k,
+                std::path::Path::new("cab_1x2_96k.nam"),
+                48_000,
+                N,
+            )
+            .expect("build 1->2 96 kHz cab")
+            .0
+        };
+        let make_sri = |generation: u64| -> Box<Option<SriBankPair>> {
+            let l = Box::new(
+                SriModelBank::from_config(&model_data, OversampleFactor::X2, MAX_RESAMP_BUF)
+                    .expect("build SRI bank L"),
+            );
+            let r = Some(Box::new(
+                SriModelBank::from_config(&model_data, OversampleFactor::X2, MAX_RESAMP_BUF)
+                    .expect("build SRI bank R"),
+            ));
+            Box::new(Some(SriBankPair { generation, l, r }))
+        };
+
+        let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+        let (mut started, shared, mt) = activate_plugin(&mut plugin_instance);
+
+        let cab1 = make_cab();
+        let cab2 = make_cab();
+        let cab_stale = make_cab();
+        let sri_gen2 = make_sri(2);
+        let sri_stale = make_sri(1);
+        let sri_gen3 = make_sri(3);
+        let make_os_cmd = |sri| ClapParamPayload::SetOversample {
+            os_l: Box::new(OversampleEngine::new(OversampleFactor::X2, MAX_RESAMP_BUF).unwrap()),
+            os_r: Box::new(OversampleEngine::new(OversampleFactor::X2, MAX_RESAMP_BUF).unwrap()),
+            sri: Some(sri),
+        };
+
+        // Pre-fill stereo input before arming heap-audit tracking.
+        let mut in_l: Vec<f32> = (0..N)
+            .map(|i| 0.4 * (2.0 * std::f32::consts::PI * 220.0 * (i as f32) / 48_000.0).sin())
+            .collect();
+        let mut in_r: Vec<f32> = (0..N)
+            .map(|i| -0.25 * (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).cos())
+            .collect();
+        let (mut out_l, mut out_r) = (vec![0.0f32; N], vec![0.0f32; N]);
+        let mut in_ports = AudioPorts::with_capacity(2, 1);
+        let mut out_ports = AudioPorts::with_capacity(2, 1);
+        let ev_buf = EventBuffer::new();
+        let in_ev = InputEvents::from_buffer(&ev_buf);
+        let mut out_ev = OutputEvents::void();
+
+        let mut step_audio_audited = |proc: &mut StartedPluginAudioProcessor<_>,
+                                      il: &mut [f32],
+                                      ir: &mut [f32],
+                                      ol: &mut [f32],
+                                      or: &mut [f32],
+                                      label: &str| {
+            let _ = label;
+            let mut in_ch = [il, ir];
+            let in_audio = in_ports.with_input_buffers([AudioPortBuffer {
+                latency: 0,
+                channels: AudioPortBufferType::f32_input_only(
+                    in_ch.iter_mut().map(InputChannel::constant),
+                ),
+            }]);
+            let out_ch = [ol, or];
+            let mut out_audio = out_ports.with_output_buffers([AudioPortBuffer {
+                latency: 0,
+                channels: AudioPortBufferType::f32_output_only(out_ch.into_iter()),
+            }]);
+            #[cfg(feature = "heap-audit")]
+            let _audit = neural_amp_modeler_rs::common::alloc_audit::TrackingGuard::new();
+            let _ = proc.process(&in_audio, &mut out_audio, &in_ev, &mut out_ev, None, None);
+            #[cfg(feature = "heap-audit")]
+            {
+                use neural_amp_modeler_rs::common::alloc_audit::{
+                    get_alloc_count, get_dealloc_count, get_realloc_count,
+                };
+                assert_eq!(
+                    get_alloc_count() + get_dealloc_count() + get_realloc_count(),
+                    0,
+                    "{label}: RT callback must perform zero heap ops"
+                );
+            }
+        };
+
+        // Disable cab bypass so the 1->2 cabinet processes real stereo audio.
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(ClapParamPayload::CabBypass(false))
+            .expect("unbypass cab");
+        step_audio_audited(
+            &mut started,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            "unbypass cab",
+        );
+
+        // 1. Install 1->2 cab (96 kHz) and verify distinct non-silent L/R audio.
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(ClapParamPayload::LoadCabIr { pair: Some(cab1) })
+            .expect("push cab1");
+        step_audio_audited(
+            &mut started,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            "install cab1",
+        );
+        // Pump a couple blocks so the streaming resampler primes past startup latency.
+        for _ in 0..4 {
+            step_audio_audited(
+                &mut started,
+                &mut in_l,
+                &mut in_r,
+                &mut out_l,
+                &mut out_r,
+                "cab1 steady",
+            );
+        }
+        assert!(
+            out_l.iter().chain(out_r.iter()).all(|v| v.is_finite()),
+            "cab1 stereo output must be finite"
+        );
+        let lr_diff = out_l
+            .iter()
+            .zip(&out_r)
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(
+            lr_diff > 1e-3,
+            "cab1 1->2 stereo output must produce distinct L/R (diff={lr_diff})"
+        );
+        let cab_gen = shared.cold.cab_nam_rebuild_req.load(Ordering::Acquire) >> 1;
+
+        // 2. Install fresh SRI pair (gen 2).
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(make_os_cmd(sri_gen2))
+            .expect("push sri gen 2");
+        step_audio_audited(
+            &mut started,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            "install sri gen 2",
+        );
+
+        // 3. Push stale SRI pair (gen 1 <= 2).
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(make_os_cmd(sri_stale))
+            .expect("push stale sri gen 1");
+        step_audio_audited(
+            &mut started,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            "reject stale sri gen 1",
+        );
+
+        // 4. Replace active SRI (gen 3 > 2).
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(make_os_cmd(sri_gen3))
+            .expect("push sri gen 3");
+        step_audio_audited(
+            &mut started,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            "replace sri gen 3",
+        );
+
+        // 5. Rebuild cab (matching gen) and reject stale cab rebuild.
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(ClapParamPayload::RebuildCabNam {
+                generation: cab_gen,
+                slot: cab2,
+            })
+            .expect("push cab2 rebuild");
+        step_audio_audited(
+            &mut started,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            "rebuild cab2",
+        );
+
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(ClapParamPayload::RebuildCabNam {
+                generation: cab_gen.wrapping_add(999),
+                slot: cab_stale,
+            })
+            .expect("push stale cab rebuild");
+        step_audio_audited(
+            &mut started,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            "reject stale cab",
+        );
+
+        // 6. Clear cab so the active 1->2 CabMixBuf retires off-RT.
+        mt.cmd_producer
+            .borrow_mut()
+            .push_command(ClapParamPayload::LoadCabIr { pair: None })
+            .expect("clear cab");
+        step_audio_audited(
+            &mut started,
+            &mut in_l,
+            &mut in_r,
+            &mut out_l,
+            &mut out_r,
+            "clear cab",
+        );
+
+        assert!(
+            shared
+                .cold
+                .rt_status
+                .check_flag(RT_STATUS_STRUCTURAL_SUPERSEDED),
+            "stale SRI generation must raise RT_STATUS_STRUCTURAL_SUPERSEDED"
+        );
+        assert!(
+            shared
+                .cold
+                .cab_nam_stale_discarded_total
+                .load(Ordering::Relaxed)
+                >= 1,
+            "stale cab rebuild must increment cab_nam_stale_discarded_total"
+        );
+
+        // Count retired shells explicitly before teardown drains them.
+        let mut saw_cab_mix = 0usize;
+        let mut saw_sri_env = 0usize;
+        {
+            let mut rx = mt.box_gc_rx.borrow_mut();
+            while let Ok(item) = rx.pop() {
+                match item {
+                    RetiredBox::CabMixBuf(_) => saw_cab_mix += 1,
+                    RetiredBox::SriEnvelope(_) => saw_sri_env += 1,
+                    _ => {}
+                }
+                drop(item);
+            }
+        }
+        assert_eq!(
+            saw_cab_mix, 3,
+            "all 3 1->2 cab mix buffers must retire off-RT"
+        );
+        assert_eq!(saw_sri_env, 3, "all 3 SRI envelopes must retire off-RT");
+
+        let mut rt_lot: [Option<GcItem>; 16] = Default::default();
+        let drained_gc = drain_gc_channels(
+            &mut mt.gc_rx.borrow_mut(),
+            &shared.cold.gc_overflow,
+            &mut rt_lot,
+            &shared.cold.rt_status,
+        );
+        // 3 cabs * 3 (model_l + stream; 1->2 has no model_r -> 2 each = 6) +
+        // 3 OS swaps * (os_l + os_r) = 6 + stale/replaced SRI banks (4) = 16 items.
+        assert!(
+            drained_gc >= 12,
+            "expected retired cab models/streams and SRI banks on GC ring, got {drained_gc}"
+        );
+        assert_eq!(shared.cold.gc_overflow.discarded_total(), 0);
+        assert_eq!(shared.cold.box_overflow.discarded_total(), 0);
+
+        plugin_instance.deactivate(started.stop_processing());
+        let mut empty_lot: [Option<GcItem>; 16] = Default::default();
+        mt.drain_gc_final(&mut empty_lot);
+        let mut empty_box_lot: [Option<RetiredBox>; 16] = Default::default();
+        mt.drain_retired_boxes_final(&mut empty_box_lot);
+    }
 }

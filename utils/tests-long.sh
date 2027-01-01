@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # tests-long.sh — suíte longa de auditoria, certificação e provas de artefato. Classe B.
 # Uso: utils/tests-long.sh [--strict] [--only <fase>[,<fase>]] [--artifact] [-h|--help]
-# Orçamento: 608         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap; +11: GAP fail-closed e --nocapture na fase gui; +10: GAP externo e status SKIP_CAPABILITY por fase com gap; +3: xvfb-run no --lib de heap-audit para exercitar rollback de show()
+# Orçamento: 640         # +35: pinning via plug_ab_opt e chrt -f 80 na fase rt-heap; +11: GAP fail-closed e --nocapture na fase gui; +10: GAP externo e status SKIP_CAPABILITY por fase com gap; +3: xvfb-run no --lib de heap-audit para exercitar rollback de show(); +20: clap-validator isolado com versão, list tests e artefato absoluto; +12: short-circuit preservando cv_rc
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -o pipefail
 
@@ -328,19 +328,49 @@ if should_run "artifact"; then
             fi
         fi
 
-        # clap-validator if installed
+        # clap-validator if installed (isolated config/cwd, exact version and full test catalog)
         if [ "$art_rc" -eq 0 ]; then
             exercised="true"
             if command -v clap-validator >/dev/null 2>&1; then
-                cv_home=$(mktemp -d -t nam-plug-clapval-home.XXXXXX)
-                mkdir -p "$cv_home/.nam/models"
+                cv_dir=$(mktemp -d -t nam-plug-clapval.XXXXXX)
+                cv_home="$cv_dir/home"
+                cv_work="$cv_dir/work"
+                mkdir -p "$cv_home/.nam/models" "$cv_work"
                 for m in wavenet_a1_standard.nam a2_example.nam lstm.nam; do
                     [ -f "tests/fixtures/models/$m" ] && cp -f "tests/fixtures/models/$m" "$cv_home/.nam/models/"
                 done
+                cv_expected=$( ( . ./variables.env && printf '%s' "${CLAP_VALIDATOR_VERSION:-}" ) 2>/dev/null || true )
+                cv_abs="$(cd "$(dirname "$plugin_under_test")" && pwd -P)/$(basename "$plugin_under_test")"
+                cv_ver="$LOG_DIR/long-artifact-clap-validator-version.txt"
+                cv_list="$LOG_DIR/long-artifact-clap-validator-list.json"
                 cv_json="$LOG_DIR/long-artifact-clap-validator.json"
-                HOME="$cv_home" timeout --kill-after=30 "$art_to" clap-validator validate --json "$plugin_under_test" > "$cv_json" 2>> "$plog" || art_rc=1
-                "$PLUG_LONG_RECEIPT_BIN" validate-clap-validator --path "$cv_json" >> "$plog" 2>&1 || art_rc=1
-                rm -rf "$cv_home"
+                : > "$cv_ver"; : > "$cv_list"; : > "$cv_json"
+                if [ -z "$cv_expected" ]; then
+                    echo "ERROR: CLAP_VALIDATOR_VERSION missing in variables.env" >> "$plog"
+                    art_rc=1
+                else
+                    cv_rc=0
+                    clap-validator --version > "$cv_ver" 2>> "$plog" || cv_rc=$?
+                    [ "$cv_rc" -ne 0 ] || clap-validator list tests --json > "$cv_list" 2>> "$plog" || cv_rc=$?
+                    if [ "$cv_rc" -eq 0 ]; then
+                        env -u CLAP_VALIDATOR_CONFIG HOME="$cv_home" \
+                            bash -c 'cd "$1" && exec timeout --kill-after=30 "$2" clap-validator validate --json "$3"' \
+                            _ "$cv_work" "$art_to" "$cv_abs" > "$cv_json" 2>> "$plog" || cv_rc=$?
+                    fi
+                    if [ "$cv_rc" -eq 0 ]; then
+                        "$PLUG_LONG_RECEIPT_BIN" validate-clap-validator \
+                            --path "$cv_json" \
+                            --list-tests "$cv_list" \
+                            --version-file "$cv_ver" \
+                            --expected-version "$cv_expected" \
+                            --artifact "$cv_abs" >> "$plog" 2>&1 || cv_rc=$?
+                    fi
+                    if [ "$cv_rc" -ne 0 ]; then
+                        echo "ERROR: clap-validator gate failed (rc=$cv_rc)" >> "$plog"
+                        art_rc=1
+                    fi
+                fi
+                rm -rf "$cv_dir"
             else
                 gap "artifact:clap_validator_missing"; art_gaps="${art_gaps:+$art_gaps,}artifact:clap_validator_missing"
             fi

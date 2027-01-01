@@ -286,30 +286,37 @@ pub fn validate_ab_opt_ceremony_receipt<P: AsRef<Path>>(
         return Err(CeremonyProofRejection::ToolMismatch);
     }
 
-    if let Some(prov) = doc.get("provenance") {
-        if prov.get("git_dirty").and_then(|v| v.as_bool()) == Some(true) {
-            return Err(CeremonyProofRejection::CeremonyDirtyTree);
+    let prov = doc
+        .get("provenance")
+        .ok_or_else(|| CeremonyProofRejection::InvalidJson("missing provenance object".into()))?;
+    match prov.get("git_dirty").and_then(|v| v.as_bool()) {
+        Some(false) => {}
+        Some(true) => return Err(CeremonyProofRejection::CeremonyDirtyTree),
+        None => {
+            return Err(CeremonyProofRejection::InvalidJson(
+                "provenance.git_dirty must be explicitly false".into(),
+            ));
         }
-        if let Some(expected_sha) = expected_git_sha {
-            let actual = prov.get("git_sha").and_then(|v| v.as_str()).unwrap_or("");
-            if actual != expected_sha {
-                return Err(CeremonyProofRejection::CeremonyStaleCommit {
-                    expected: expected_sha.to_string(),
-                    actual: actual.to_string(),
-                });
-            }
+    }
+    if let Some(expected_sha) = expected_git_sha {
+        let actual = prov.get("git_sha").and_then(|v| v.as_str()).unwrap_or("");
+        if actual != expected_sha {
+            return Err(CeremonyProofRejection::CeremonyStaleCommit {
+                expected: expected_sha.to_string(),
+                actual: actual.to_string(),
+            });
         }
-        if let Some(expected_lock) = expected_lock_sha {
-            let actual = prov
-                .get("cargo_lock_sha256")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if actual != expected_lock {
-                return Err(CeremonyProofRejection::CeremonyLockMismatch {
-                    expected: expected_lock.to_string(),
-                    actual: actual.to_string(),
-                });
-            }
+    }
+    if let Some(expected_lock) = expected_lock_sha {
+        let actual = prov
+            .get("cargo_lock_sha256")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if actual != expected_lock {
+            return Err(CeremonyProofRejection::CeremonyLockMismatch {
+                expected: expected_lock.to_string(),
+                actual: actual.to_string(),
+            });
         }
     }
 
@@ -431,8 +438,11 @@ pub fn parse_pgo_workload_receipt<P: AsRef<Path>>(
     let gain = doc.get("excitation_gain").and_then(|g| g.as_f64());
     let scenarios = doc.get("total_scenarios").and_then(|s| s.as_u64());
     let callbacks = doc.get("total_callbacks").and_then(|c| c.as_u64());
-    let receipt_sha256 = hash_file(r_path).ok();
-    let log_sha256 = log_path.and_then(|p| hash_file(p).ok());
+    let receipt_sha256 = Some(hash_file(r_path).ok()?);
+    let log_sha256 = match log_path {
+        Some(p) => Some(hash_file(p).ok()?),
+        None => None,
+    };
     Some(PgoWorkloadInfo {
         status,
         excitation_gain: gain,
@@ -636,11 +646,15 @@ impl EngineProvenance {
         self
     }
 
-    /// Crates.io sources are pinned by the lockfile checksum. Path or git sources
-    /// are pinned only when the resolved HEAD equals `ENGINE_COMMIT` and the tree is clean.
+    /// Crates.io sources are pinned only when a valid 64-char hex SHA-256
+    /// lockfile checksum is recorded. Path or git sources are pinned only when
+    /// the resolved HEAD equals `ENGINE_COMMIT` and the tree is clean.
     pub fn is_pinned(&self) -> bool {
         if self.dependency_type == "crates.io" {
-            return true;
+            return self
+                .checksum
+                .as_deref()
+                .is_some_and(|c| c.len() == 64 && c.bytes().all(|b| b.is_ascii_hexdigit()));
         }
         match (
             &self.resolved_commit,

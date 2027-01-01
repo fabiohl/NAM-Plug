@@ -199,6 +199,88 @@ pub fn verify_release_receipt(
             "build and long audit run_id do not reconcile with the release receipt".to_string(),
         ),
     }
+    if let Some(expected_run) = receipt
+        .provenance
+        .run_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        match fs::read_to_string(&receipt.long_audit.receipt_path) {
+            Ok(content) => {
+                let mut seen_phases = std::collections::HashSet::new();
+                let mut row_count = 0usize;
+                let mut phase3_exercised = false;
+                for (idx, line) in content.lines().enumerate() {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    row_count += 1;
+                    let val = match serde_json::from_str::<serde_json::Value>(line) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            problems.push(format!(
+                                "long audit line {} invalid JSON during install check: {e}",
+                                idx + 1
+                            ));
+                            continue;
+                        }
+                    };
+                    let pid = val.get("phase_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if pid.is_empty() || !seen_phases.insert(pid.to_string()) {
+                        problems.push(format!(
+                            "long audit line {} has empty or duplicate phase_id '{pid}'",
+                            idx + 1
+                        ));
+                    }
+                    if val.get("status").and_then(|v| v.as_str()) != Some("PASSED") {
+                        problems.push(format!(
+                            "long audit phase '{pid}' is not PASSED during install check"
+                        ));
+                    }
+                    if val.get("run_id").and_then(|v| v.as_str()) != Some(expected_run) {
+                        problems.push(format!(
+                            "long audit line {} run_id does not match release receipt ({expected_run})",
+                            idx + 1
+                        ));
+                    }
+                    if let Some(gaps) = val.get("gaps").and_then(|v| v.as_array())
+                        && gaps
+                            .iter()
+                            .any(|g| g.as_str().is_some_and(|s| !s.is_empty()))
+                    {
+                        problems.push(format!(
+                            "long audit phase '{pid}' declares gaps during install check"
+                        ));
+                    }
+                    if pid == "phase3"
+                        && val.get(ARTIFACT_EXERCISED_KEY).and_then(|v| v.as_bool()) == Some(true)
+                    {
+                        phase3_exercised = true;
+                    }
+                }
+                if row_count == 0 {
+                    problems.push("long audit receipt is empty during install check".to_string());
+                }
+                for req in &LONG_ROSTER {
+                    if !seen_phases.contains(*req) {
+                        problems.push(format!(
+                            "canonical phase '{req}' missing from long audit during install check"
+                        ));
+                    }
+                }
+                if !phase3_exercised {
+                    problems.push(
+                        "long audit phase3 does not declare artifact_exercised=true".to_string(),
+                    );
+                }
+            }
+            Err(e) => problems.push(format!(
+                "cannot re-read long audit receipt {} during install check: {e}",
+                receipt.long_audit.receipt_path
+            )),
+        }
+    }
     for (label, path_opt, expected_opt) in [
         (
             "flatpak",
@@ -211,13 +293,20 @@ pub fn verify_release_receipt(
             receipt.artifacts.flatpak_compat_sha256.as_deref(),
         ),
     ] {
-        if let (Some(path), Some(expected)) = (path_opt, expected_opt) {
-            match hash_file(path) {
+        match (path_opt, expected_opt) {
+            (None, None) => {}
+            (Some(path), Some(expected)) => match hash_file(path) {
                 Ok(sha) if sha == expected => {}
                 Ok(sha) => problems.push(format!(
                     "{label} SHA-256 mismatch at {path}: disk ({sha}) != release receipt ({expected})"
                 )),
                 Err(e) => problems.push(format!("cannot hash {label} at {path}: {e}")),
+            },
+            (Some(path), None) => {
+                problems.push(format!("{label} at {path} has no SHA-256 in release receipt"));
+            }
+            (None, Some(_)) => {
+                problems.push(format!("{label} SHA-256 is present without a path in release receipt"));
             }
         }
     }
@@ -344,6 +433,16 @@ fn validate_build_receipt(
             br.status
         ));
     }
+    if !br.engine_provenance.is_pinned() {
+        findings.fails.push("build_engine_unpinned".to_string());
+        findings.reasons.push(format!(
+            "engine provenance is not pinned: dependency_type='{}' resolved_commit={:?} pinned_commit={:?} resolved_dirty={:?}",
+            br.engine_provenance.dependency_type,
+            br.engine_provenance.resolved_commit,
+            br.engine_provenance.pinned_commit,
+            br.engine_provenance.resolved_dirty
+        ));
+    }
     if br.provenance.git_dirty {
         findings.fails.push("build_worktree_dirty".to_string());
         findings.reasons.push(
@@ -369,6 +468,22 @@ fn validate_build_receipt(
         findings.fails.push("build_verdict_mismatch".to_string());
         findings.reasons.push(
             "build receipt has bolt_applied=true but bolt_proof=fallback_pgo_only".to_string(),
+        );
+    }
+    if (br.optimizations.pgo_applied || br.optimizations.bolt_applied)
+        && br.optimizations.bolt_proof == "fallback_plain"
+    {
+        findings.fails.push("build_verdict_mismatch".to_string());
+        findings.reasons.push(
+            "build receipt has pgo_applied/bolt_applied=true but bolt_proof=fallback_plain"
+                .to_string(),
+        );
+    }
+    if br.provenance.run_id.as_deref().is_none_or(str::is_empty) {
+        findings.fails.push("build_run_id_missing".to_string());
+        findings.reasons.push(
+            "build receipt provenance is missing run_id required for cross-receipt reconciliation"
+                .to_string(),
         );
     }
     if !br.optimizations.pgo_applied && !is_proven_plain_only {
@@ -541,23 +656,51 @@ fn validate_long_receipt(
             .map(ToString::to_string);
         let art_exercised = val.get(ARTIFACT_EXERCISED_KEY).and_then(|v| v.as_bool());
 
-        if let Some(rid) = val.get("run_id").and_then(|v| v.as_str())
-            && !rid.is_empty()
-        {
-            long_audit.run_id = Some(rid.to_string());
-            if let Some(exp) = expected_run_id
-                && !exp.is_empty()
-                && rid != exp
-            {
-                findings.fails.push("run_id_mismatch_long".to_string());
+        match val.get("run_id").and_then(|v| v.as_str()) {
+            Some(rid) if !rid.is_empty() => {
+                if let Some(prev) = long_audit.run_id.as_deref()
+                    && prev != rid
+                {
+                    findings.fails.push("run_id_mismatch_long".to_string());
+                    findings.reasons.push(format!(
+                        "long audit line {} run_id ({rid}) conflicts with previous line ({prev})",
+                        idx + 1
+                    ));
+                }
+                long_audit.run_id = Some(rid.to_string());
+                if let Some(exp) = expected_run_id
+                    && !exp.is_empty()
+                    && rid != exp
+                {
+                    findings.fails.push("run_id_mismatch_long".to_string());
+                    findings.reasons.push(format!(
+                        "long audit line {} run_id ({rid}) != expected ({exp})",
+                        idx + 1
+                    ));
+                }
+            }
+            _ => {
+                findings.fails.push("run_id_missing_long".to_string());
                 findings.reasons.push(format!(
-                    "long audit line {} run_id ({rid}) != expected ({exp})",
+                    "long audit line {} is missing non-empty run_id",
                     idx + 1
                 ));
             }
         }
-        if !pid.is_empty() {
-            seen_phases.insert(pid.clone());
+        if !pid.is_empty() && !seen_phases.insert(pid.clone()) {
+            findings.fails.push(format!("long_phase_{pid}_duplicate"));
+            findings.reasons.push(format!(
+                "long audit line {} duplicates phase_id '{pid}'",
+                idx + 1
+            ));
+        }
+        if pid == "phase3" && art_exercised != Some(true) {
+            findings
+                .fails
+                .push("long_phase3_artifact_not_exercised".to_string());
+            findings
+                .reasons
+                .push("long audit phase3 must declare artifact_exercised=true".to_string());
         }
         if pid == "overall" {
             long_audit.status = status.clone();

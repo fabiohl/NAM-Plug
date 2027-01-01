@@ -493,9 +493,14 @@ fn t05_namb_v2_parity_and_gate_cabsim_independence() {
     let (_e3, _h3, _i3, mut p_gated) =
         load_v2_instance_at_rate(&nam_path, Some(&ir_path), hot_cal, -40.0, 48_000.0);
     let gated_out = process_signal_with_events(&mut p_gated, &quiet_stim, |_, _| {});
-    let gated_peak = gated_out[BLOCK * 24..]
-        .iter()
-        .fold(0.0f32, |m, &x| m.max(x.abs()));
+    let tail = &gated_out[BLOCK * 24..];
+    for (i, &x) in tail.iter().enumerate() {
+        assert!(
+            x.is_finite(),
+            "gate tail sample {i} must be finite, got {x:?}"
+        );
+    }
+    let gated_peak = tail.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
     assert!(
         gated_peak < 1e-6,
         "gate must evaluate raw pre-calibration input, got tail peak {gated_peak:e}"

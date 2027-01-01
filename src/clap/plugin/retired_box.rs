@@ -10,9 +10,57 @@
 //! main thread.
 
 use super::shared::{ClapParamPayload, SlimmableRebuild};
+use neural_amp_modeler_rs::dsp::oversample::SriBankPair;
 use rtrb::{Consumer, Producer};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+
+/// Heap-backed mono-downmix scratch buffer (`0.5 * (L + R)`) for `1 -> 2`
+/// neural cabinet models.
+///
+/// Wrapped as a thin-pointer newtype so retired buffers can travel through the
+/// lock-free `RetiredBox` SPSC/overflow channel and deallocate off-RT without
+/// ever freeing on the audio thread.
+#[repr(transparent)]
+pub struct CabMixBuf(Vec<f32>);
+
+impl CabMixBuf {
+    /// Allocates a zero-initialized scratch buffer of `len` samples off-RT.
+    pub(crate) fn try_new_zeroed(
+        len: usize,
+    ) -> Result<Box<Self>, std::collections::TryReserveError> {
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len)?;
+        buf.resize(len, 0.0f32);
+        Ok(Box::new(Self(buf)))
+    }
+
+    /// Number of addressable samples in this scratch buffer.
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` if this scratch buffer has zero capacity.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Mutable view of the scratch samples.
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [f32] {
+        self.0.as_mut_slice()
+    }
+
+    /// Shared view of the scratch samples.
+    #[inline]
+    pub fn as_slice(&self) -> &[f32] {
+        self.0.as_slice()
+    }
+}
 
 /// Capacity of the primary RT → Main SPSC ring for retired `Box` shells.
 pub(crate) const RETIRED_BOX_QUEUE_CAPACITY: usize = 1024;
@@ -23,6 +71,10 @@ pub(crate) enum RetiredBox {
     Command(Box<ClapParamPayload>),
     /// Inert `Box<SlimmableRebuild>` whose `StaticModel` was already taken.
     Slimmable(Box<SlimmableRebuild>),
+    /// Retired `1 -> 2` neural cabinet mono-downmix scratch buffer.
+    CabMixBuf(Box<CabMixBuf>),
+    /// Inert `Box<Option<SriBankPair>>` envelope whose banks were already taken or retired.
+    SriEnvelope(Box<Option<SriBankPair>>),
 }
 
 /// Lock-free atomic overflow storage used if both the SPSC ring and the RT
@@ -32,6 +84,10 @@ pub(crate) struct RetiredBoxOverflow {
     cmd_cursor: AtomicUsize,
     slims: Box<[AtomicPtr<SlimmableRebuild>; 32]>,
     slim_cursor: AtomicUsize,
+    cab_mix: Box<[AtomicPtr<CabMixBuf>; 256]>,
+    cab_mix_cursor: AtomicUsize,
+    sri_envelopes: Box<[AtomicPtr<Option<SriBankPair>>; 256]>,
+    sri_cursor: AtomicUsize,
     /// Monotonic count of boxes discarded or rejected when overflow is full.
     discarded_total: AtomicUsize,
 }
@@ -72,6 +128,10 @@ impl RetiredBoxOverflow {
             cmd_cursor: AtomicUsize::new(0),
             slims: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
             slim_cursor: AtomicUsize::new(0),
+            cab_mix: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
+            cab_mix_cursor: AtomicUsize::new(0),
+            sri_envelopes: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
+            sri_cursor: AtomicUsize::new(0),
             discarded_total: AtomicUsize::new(0),
         }
     }
@@ -102,6 +162,28 @@ impl RetiredBoxOverflow {
                         // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
                         // and was never published to `self.slims`.
                         Err(RetiredBox::Slimmable(unsafe { Box::from_raw(raw) }))
+                    }
+                }
+            }
+            RetiredBox::CabMixBuf(b) => {
+                let raw = Box::into_raw(b);
+                match Self::store_ptr(&self.cab_mix[..], &self.cab_mix_cursor, raw) {
+                    Ok(()) => Ok(()),
+                    Err(raw) => {
+                        // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
+                        // and was never published to `self.cab_mix`.
+                        Err(RetiredBox::CabMixBuf(unsafe { Box::from_raw(raw) }))
+                    }
+                }
+            }
+            RetiredBox::SriEnvelope(b) => {
+                let raw = Box::into_raw(b);
+                match Self::store_ptr(&self.sri_envelopes[..], &self.sri_cursor, raw) {
+                    Ok(()) => Ok(()),
+                    Err(raw) => {
+                        // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
+                        // and was never published to `self.sri_envelopes`.
+                        Err(RetiredBox::SriEnvelope(unsafe { Box::from_raw(raw) }))
                     }
                 }
             }
@@ -149,6 +231,24 @@ impl RetiredBoxOverflow {
             .count()
     }
 
+    /// Returns the number of currently free slots in the cabinet mix-buffer overflow table.
+    #[inline]
+    pub(crate) fn cab_mix_free_slots(&self) -> usize {
+        self.cab_mix
+            .iter()
+            .filter(|slot| slot.load(Ordering::Acquire).is_null())
+            .count()
+    }
+
+    /// Returns the number of currently free slots in the SRI envelope overflow table.
+    #[inline]
+    pub(crate) fn sri_free_slots(&self) -> usize {
+        self.sri_envelopes
+            .iter()
+            .filter(|slot| slot.load(Ordering::Acquire).is_null())
+            .count()
+    }
+
     fn store_ptr<T>(
         slots: &[AtomicPtr<T>],
         cursor: &AtomicUsize,
@@ -172,7 +272,10 @@ impl RetiredBoxOverflow {
 
     /// Reclaims and drops all queued boxes off-RT.
     pub(crate) fn drain(&self) -> usize {
-        Self::drain_slice(&self.cmds[..]) + Self::drain_slice(&self.slims[..])
+        Self::drain_slice(&self.cmds[..])
+            + Self::drain_slice(&self.slims[..])
+            + Self::drain_slice(&self.cab_mix[..])
+            + Self::drain_slice(&self.sri_envelopes[..])
     }
 
     fn drain_slice<T>(slots: &[AtomicPtr<T>]) -> usize {
@@ -377,5 +480,39 @@ mod tests {
         let drained = overflow.drain();
         assert_eq!(drained, 256);
         assert_eq!(allocations, drops.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn cab_mix_and_sri_envelope_overflow_accounting_and_drain() {
+        let overflow = RetiredBoxOverflow::new();
+        assert_eq!(overflow.cab_mix_free_slots(), 256);
+        assert_eq!(overflow.sri_free_slots(), 256);
+
+        let mut rejected_mix = 0usize;
+        for _ in 0..260 {
+            let buf = CabMixBuf::try_new_zeroed(16).expect("alloc mix buf");
+            if let Err(rejected) = overflow.try_push(RetiredBox::CabMixBuf(buf)) {
+                rejected_mix += 1;
+                drop(rejected);
+            }
+        }
+        assert_eq!(rejected_mix, 4);
+        assert_eq!(overflow.cab_mix_free_slots(), 0);
+
+        let mut rejected_sri = 0usize;
+        for _ in 0..260 {
+            if let Err(rejected) = overflow.try_push(RetiredBox::SriEnvelope(Box::new(None))) {
+                rejected_sri += 1;
+                drop(rejected);
+            }
+        }
+        assert_eq!(rejected_sri, 4);
+        assert_eq!(overflow.sri_free_slots(), 0);
+        assert_eq!(overflow.discarded_total(), 8);
+
+        assert_eq!(overflow.drain(), 256 + 256);
+        assert_eq!(overflow.cab_mix_free_slots(), 256);
+        assert_eq!(overflow.sri_free_slots(), 256);
+        assert_eq!(overflow.drain(), 0);
     }
 }

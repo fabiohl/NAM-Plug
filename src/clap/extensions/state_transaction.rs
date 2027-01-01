@@ -15,7 +15,7 @@
 pub(crate) mod commit;
 pub(crate) mod validate;
 
-pub(crate) use commit::publish_restore;
+pub(crate) use commit::{publish_restore, store_param_atomics};
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use validate::compute_file_hash;
 pub(crate) use validate::{

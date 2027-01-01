@@ -919,7 +919,11 @@ impl<'a> NamClapProcessor<'a> {
             };
             params.input_gain_db = sanitize_param_value(PARAM_INPUT_GAIN, params.input_gain_db);
             params.output_gain_db = sanitize_param_value(PARAM_OUTPUT_GAIN, params.output_gain_db);
-            params.oversample = os_factor;
+            // Keep the user/DAW-requested factor in `params.oversample` so a
+            // model-driven degradation (e.g. Linear -> Off) never triggers a
+            // restart loop when `gui_param_generation` later bumps. The
+            // effective engine factor lives in `applied_os_factor`.
+            params.oversample = requested_os_factor;
             debug_assert!(
                 (smoother_in.current_value() - db_to_linear_fast(params.input_gain_db)).abs()
                     < f32::EPSILON * 10.0,
@@ -956,6 +960,75 @@ impl<'a> NamClapProcessor<'a> {
             initial_latency += os_host_latency;
             let cab_latency = cab_slot.as_ref().map_or(0, CabSlotDsp::latency_samples);
             initial_latency += cab_latency;
+            // Snapshot cold/telemetry metadata before publishing so any failure
+            // in `flush_pending_model()?` or `rollback.defuse()?` restores the
+            // prior host-visible configuration atomically.
+            struct MetadataRollbackGuard<'s> {
+                shared: &'s NamClapShared,
+                stream_latency: u32,
+                os_latency: u32,
+                applied_os: u32,
+                cab_latency: u32,
+                cab_tail: u32,
+                current_latency: u32,
+                sample_rate: u32,
+                buffer_size: u32,
+                disarmed: bool,
+            }
+            impl Drop for MetadataRollbackGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.disarmed {
+                        self.shared
+                            .cold
+                            .current_stream_latency
+                            .store(self.stream_latency, Ordering::Relaxed);
+                        self.shared
+                            .cold
+                            .current_os_latency
+                            .store(self.os_latency, Ordering::Relaxed);
+                        self.shared
+                            .cold
+                            .applied_oversample_factor
+                            .store(self.applied_os, Ordering::Relaxed);
+                        self.shared
+                            .cold
+                            .current_cabsim_latency
+                            .store(self.cab_latency, Ordering::Relaxed);
+                        self.shared
+                            .rt_to_ui
+                            .cabsim_tail_samples
+                            .store(self.cab_tail, Ordering::Relaxed);
+                        self.shared
+                            .rt_to_ui
+                            .current_latency
+                            .store(self.current_latency, Ordering::Relaxed);
+                        self.shared
+                            .cold
+                            .sample_rate
+                            .store(self.sample_rate, Ordering::Relaxed);
+                        self.shared
+                            .cold
+                            .buffer_size
+                            .store(self.buffer_size, Ordering::Relaxed);
+                    }
+                }
+            }
+            let mut meta_guard = MetadataRollbackGuard {
+                shared,
+                stream_latency: shared.cold.current_stream_latency.load(Ordering::Relaxed),
+                os_latency: shared.cold.current_os_latency.load(Ordering::Relaxed),
+                applied_os: shared
+                    .cold
+                    .applied_oversample_factor
+                    .load(Ordering::Relaxed),
+                cab_latency: shared.cold.current_cabsim_latency.load(Ordering::Relaxed),
+                cab_tail: shared.rt_to_ui.cabsim_tail_samples.load(Ordering::Relaxed),
+                current_latency: shared.rt_to_ui.current_latency.load(Ordering::Relaxed),
+                sample_rate: shared.cold.sample_rate.load(Ordering::Relaxed),
+                buffer_size: shared.cold.buffer_size.load(Ordering::Relaxed),
+                disarmed: false,
+            };
+
             // Publish the installed latency contributions so the main thread
             // can decide continuous-vs-staged swaps (same latency ⇒ continuous,
             // different ⇒ staged + restart) for future model/IR loads. Written
@@ -1008,6 +1081,7 @@ impl<'a> NamClapProcessor<'a> {
             // Defuse the rollback guard — transfers SPSC channel
             // ownership back for processor construction. Guard Drop is now a no-op.
             let channels = rollback.defuse()?;
+            meta_guard.disarmed = true;
 
             if let Some((publish, generation, _)) = deferred_restore.take() {
                 crate::clap::extensions::state_transaction::publish_restore(publish, main_thread);
@@ -1191,6 +1265,7 @@ impl<'a> NamClapProcessor<'a> {
                 gate_profile_enabled,
                 output_limiter,
                 rt_thread_setup_done: false,
+                rt_depth_held: false,
                 // Fresh models arrive converged from the off-RT loader and the
                 // eager drain above finishes any deactivate-interrupted pass,
                 // so activation never arms the amortization window.
@@ -1202,6 +1277,9 @@ impl<'a> NamClapProcessor<'a> {
                 max_frames_count: audio_config.max_frames_count as usize,
                 min_frames_count: audio_config.min_frames_count as usize,
                 sample_rate: audio_config.sample_rate,
+                installed_host_rate: host_rate,
+                installed_model_rate: model_rate,
+                ir_policy_rebuild_wanted: false,
                 rate_passthrough,
                 last_render_mode: 0,
                 realtime_activation,

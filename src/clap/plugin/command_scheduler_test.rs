@@ -1154,3 +1154,123 @@ fn t7_3_command_producer_with_backpressure_rejects_gc_saturation_and_recovers() 
         .expect("structural swap must succeed after GC drain");
     assert!(seq_retry > seq_ok);
 }
+
+#[test]
+fn t1_2_oversample_and_slimmable_reserve_worst_case_gc_and_box_slots() {
+    use crate::clap::plugin::retired_box::{RetiredBox, RetiredBoxOverflow};
+    use neural_amp_modeler_rs::common::spsc::{
+        CabSimSwapPayload, GcItem, GcOverflowBuffer, RtStatusFlags, drain_gc_channels, gc_cascade,
+    };
+    use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+
+    let make_os = |with_sri: bool| ClapParamPayload::SetOversample {
+        os_l: Box::new(OversampleEngine::new(OversampleFactor::X2, 256).unwrap()),
+        os_r: Box::new(OversampleEngine::new(OversampleFactor::X2, 256).unwrap()),
+        sri: with_sri.then(|| Box::new(None)),
+    };
+
+    let next_seq = Arc::new(AtomicU64::new(0));
+    let last_ack = Arc::new(AtomicU64::new(0));
+    let (tx, mut rx) = rtrb::RingBuffer::new(32);
+    let gc_overflow = GcOverflowBuffer::new(8);
+    let box_overflow = RetiredBoxOverflow::new();
+    let cmd_in_flight_gc = std::sync::atomic::AtomicUsize::new(0);
+    let slimmable_in_flight = std::sync::atomic::AtomicUsize::new(0);
+    let rt_status = RtStatusFlags::new();
+
+    let mut producer = CommandProducer::with_backpressure(
+        tx,
+        &next_seq,
+        &last_ack,
+        &gc_overflow,
+        &box_overflow,
+        &cmd_in_flight_gc,
+        &slimmable_in_flight,
+    );
+
+    let (mut gc_tx, mut gc_rx) = rtrb::RingBuffer::<GcItem>::new(2);
+    let mut parking_lot: [Option<GcItem>; 16] = Default::default();
+
+    // Fill GC leaving exactly 3 free overflow slots (2 SPSC + 16 lot + 5 overflow = 23 items).
+    for generation in 0..23u64 {
+        gc_cascade(
+            Some(GcItem::CabSimSwap(Box::new(CabSimSwapPayload::new(
+                generation, None,
+            )))),
+            &mut gc_tx,
+            &mut parking_lot,
+            &gc_overflow,
+            &rt_status,
+        );
+    }
+    assert_eq!(gc_overflow.free_slots(), 3);
+
+    // SetOversample requires 4 GC slots (os_l, os_r, sri_l, sri_r), so 3 free must reject.
+    let err = producer
+        .try_push_command(make_os(false))
+        .expect_err("SetOversample must require 4 GC slots");
+    assert_eq!(err.0, PushError::GcSaturated);
+
+    // Drain everything, then refill leaving 6 free slots and 1 in-flight slimmable (cost 4).
+    let _ = drain_gc_channels(&mut gc_rx, &gc_overflow, &mut parking_lot, &rt_status);
+    for generation in 0..20u64 {
+        gc_cascade(
+            Some(GcItem::CabSimSwap(Box::new(CabSimSwapPayload::new(
+                generation, None,
+            )))),
+            &mut gc_tx,
+            &mut parking_lot,
+            &gc_overflow,
+            &rt_status,
+        );
+    }
+    assert_eq!(gc_overflow.free_slots(), 6);
+    slimmable_in_flight.store(1, Ordering::Release);
+
+    // LoadCabIr needs 3 + 1*4 = 7 > 6 -> must reject.
+    let err = producer
+        .try_push_command(ClapParamPayload::LoadCabIr { pair: None })
+        .expect_err("slimmable_in_flight must reserve 4 GC slots each");
+    assert_eq!(err.0, PushError::GcSaturated);
+
+    // Clearing slimmable_in_flight frees the 4-slot reservation.
+    slimmable_in_flight.store(0, Ordering::Release);
+    let seq = producer
+        .push_command(ClapParamPayload::LoadCabIr { pair: None })
+        .expect("LoadCabIr must succeed once slimmable reservation clears");
+    assert!(rx.pop().is_ok());
+    ack_processed(&last_ack, seq);
+
+    // Fill all 256 cab_mix overflow slots: LoadCabIr must reject, scalar CabBypass still passes.
+    for _ in 0..256 {
+        let buf = crate::clap::extensions::cabinet::CabMixBuf::try_new_zeroed(8).unwrap();
+        box_overflow.push(RetiredBox::CabMixBuf(buf));
+    }
+    assert_eq!(box_overflow.cab_mix_free_slots(), 0);
+    let err = producer
+        .try_push_command(ClapParamPayload::LoadCabIr { pair: None })
+        .expect_err("LoadCabIr must reject when cab_mix overflow is full");
+    assert_eq!(err.0, PushError::GcSaturated);
+    producer
+        .push_command(ClapParamPayload::CabBypass(true))
+        .expect("scalar command must bypass cab_mix overflow");
+    assert!(rx.pop().is_ok());
+
+    // Fill all 256 sri_envelopes overflow slots: SetOversample with SRI must reject, without SRI passes.
+    for _ in 0..256 {
+        box_overflow.push(RetiredBox::SriEnvelope(Box::new(None)));
+    }
+    assert_eq!(box_overflow.sri_free_slots(), 0);
+    let err = producer
+        .try_push_command(make_os(true))
+        .expect_err("SetOversample with SRI must reject when sri_envelopes overflow is full");
+    assert_eq!(err.0, PushError::GcSaturated);
+    let seq_no_sri = producer
+        .push_command(make_os(false))
+        .expect("SetOversample without SRI must succeed when sri_envelopes is full");
+    assert!(rx.pop().is_ok());
+    ack_processed(&last_ack, seq_no_sri);
+
+    assert_eq!(box_overflow.drain(), 512);
+    let _ = drain_gc_channels(&mut gc_rx, &gc_overflow, &mut parking_lot, &rt_status);
+}

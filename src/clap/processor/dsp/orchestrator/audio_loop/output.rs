@@ -200,8 +200,23 @@ pub(crate) fn copy_silence_to_output(
     (0.0, 0.0, 0.0, 0.0)
 }
 
-/// Sanitizes non-finite values (NaN and ±inf -> `0.0`) while copying `src` to `dst`
-/// in a single scalar pass, computing absolute peak and sum of squares simultaneously.
+/// Zeroes non-finite values (NaN and ±inf) and subnormals (`0 < |s| < f32::MIN_POSITIVE`)
+/// using bitwise inspection so MXCSR FTZ/DAZ cannot misclassify subnormals as zero.
+/// Signed zeros (`+0.0`, `-0.0`) and all normal values are preserved bit-exact.
+#[inline(always)]
+fn sanitize_sample_bits(s: f32) -> f32 {
+    let abs_bits = s.to_bits() & 0x7FFF_FFFF;
+    if abs_bits == 0 || (0x0080_0000..0x7F80_0000).contains(&abs_bits) {
+        s
+    } else {
+        0.0
+    }
+}
+
+/// Sanitizes non-finite values (NaN and ±inf -> `0.0`) and subnormals
+/// (`0 < |s| < f32::MIN_POSITIVE` -> `+0.0`) while copying `src` to `dst` in a
+/// single scalar pass, computing absolute peak and sum of squares simultaneously.
+/// Signed zeros (`±0.0`) and normal values are preserved bit-exact.
 #[cfg(any(not(any(target_arch = "x86_64", target_arch = "aarch64")), test))]
 #[inline(always)]
 pub(super) fn sanitize_copy_peak_sum_sq_scalar(src: &[f32], dst: &mut [f32]) -> (f32, f32) {
@@ -209,7 +224,7 @@ pub(super) fn sanitize_copy_peak_sum_sq_scalar(src: &[f32], dst: &mut [f32]) -> 
     let mut peak = 0.0f32;
     let mut sum_sq = 0.0f32;
     for (&s, d) in src[..len].iter().zip(dst[..len].iter_mut()) {
-        let clean = if s.is_finite() { s } else { 0.0 };
+        let clean = sanitize_sample_bits(s);
         *d = clean;
         peak = peak.max(clean.abs());
         sum_sq += clean * clean;
@@ -217,8 +232,12 @@ pub(super) fn sanitize_copy_peak_sum_sq_scalar(src: &[f32], dst: &mut [f32]) -> 
     (peak, sum_sq)
 }
 
-/// Fused AVX2/FMA pass: sanitizes non-finite samples (`0.0`), stores to `dst`,
-/// and accumulates both peak magnitude and sum of squares in 8-lane vectors.
+/// Fused AVX2/FMA pass: sanitizes non-finite and subnormal samples to `+0.0`
+/// (preserving `±0.0` and normal values bit-exact), stores to `dst`, and
+/// accumulates both peak magnitude and sum of squares in 8-lane vectors.
+///
+/// Uses integer bit-pattern comparisons so MXCSR FTZ/DAZ cannot mask subnormals
+/// or misclassify `-0.0`.
 ///
 /// # Safety
 ///
@@ -240,9 +259,10 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
     // SAFETY: the loop guard keeps every 8-lane load/store within `src` and
     // `dst` (`i + 8 <= len`). AVX2 and FMA are enabled by `#[target_feature]`.
     let (mut peak, mut sum_sq) = unsafe {
-        let abs_mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
-        let max = _mm256_set1_ps(f32::MAX);
-        let zero = _mm256_setzero_ps();
+        let abs_mask_i = _mm256_set1_epi32(0x7FFF_FFFF);
+        let inf_i = _mm256_set1_epi32(0x7F80_0000);
+        let min_normal_i = _mm256_set1_epi32(0x0080_0000);
+        let zero_i = _mm256_setzero_si256();
         let mut max_v = _mm256_setzero_ps();
         let mut sum_v = _mm256_setzero_ps();
 
@@ -251,13 +271,23 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
             let dst_ptr = dst.as_mut_ptr().add(i);
             let v = _mm256_loadu_ps(src_ptr);
 
-            // `LE_OQ` is false for NaN, so it alone rejects NaN, ±inf and nothing else.
-            let abs = _mm256_and_ps(v, abs_mask);
-            let finite = _mm256_cmp_ps(abs, max, _CMP_LE_OQ);
-            let clean = _mm256_blendv_ps(zero, v, finite);
+            // Bitwise classification ignores FTZ/DAZ:
+            //   abs_i == 0                          -> ±0.0 (preserved bit-exact)
+            //   0 < abs_i < 0x0080_0000             -> subnormal (zeroed to +0.0)
+            //   0x0080_0000 <= abs_i < 0x7F80_0000  -> normal (preserved)
+            //   abs_i >= 0x7F80_0000                -> ±inf / NaN (zeroed to +0.0)
+            let abs_i = _mm256_and_si256(_mm256_castps_si256(v), abs_mask_i);
+            let finite = _mm256_cmpgt_epi32(inf_i, abs_i);
+            let is_subnormal = _mm256_and_si256(
+                _mm256_cmpgt_epi32(abs_i, zero_i),
+                _mm256_cmpgt_epi32(min_normal_i, abs_i),
+            );
+            let keep = _mm256_andnot_si256(is_subnormal, finite);
+            let keep_ps = _mm256_castsi256_ps(keep);
+            let clean = _mm256_and_ps(v, keep_ps);
             _mm256_storeu_ps(dst_ptr, clean);
 
-            let abs_clean = _mm256_and_ps(abs, finite);
+            let abs_clean = _mm256_and_ps(_mm256_castsi256_ps(abs_i), keep_ps);
             max_v = _mm256_max_ps(max_v, abs_clean);
             sum_v = _mm256_fmadd_ps(clean, clean, sum_v);
 
@@ -268,8 +298,7 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
     };
 
     while i < len {
-        let s = src[i];
-        let clean = if s.is_finite() { s } else { 0.0 };
+        let clean = sanitize_sample_bits(src[i]);
         dst[i] = clean;
         let a = clean.abs();
         if a > peak {
@@ -282,8 +311,9 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
     (peak, sum_sq)
 }
 
-/// Fused NEON/FMA pass: sanitizes non-finite samples (`0.0`), stores to `dst`,
-/// and accumulates both peak magnitude and sum of squares in 4-lane vectors.
+/// Fused NEON/FMA pass: sanitizes non-finite and subnormal samples to `+0.0`
+/// (preserving `±0.0` and normal values bit-exact), stores to `dst`, and
+/// accumulates both peak magnitude and sum of squares in 4-lane vectors.
 ///
 /// # Safety
 ///
@@ -306,7 +336,8 @@ unsafe fn sanitize_copy_peak_sum_sq_neon(src: &[f32], dst: &mut [f32]) -> (f32, 
     let (mut peak, mut sum_sq) = unsafe {
         let abs_mask = vdupq_n_u32(0x7FFF_FFFF);
         let inf_bits = vdupq_n_u32(0x7F80_0000);
-        let zero = vdupq_n_f32(0.0);
+        let min_normal_bits = vdupq_n_u32(0x0080_0000);
+        let zero_u = vdupq_n_u32(0);
         let mut max_v = vdupq_n_f32(0.0);
         let mut sum_v = vdupq_n_f32(0.0);
 
@@ -316,13 +347,19 @@ unsafe fn sanitize_copy_peak_sum_sq_neon(src: &[f32], dst: &mut [f32]) -> (f32, 
             let v = vld1q_f32(src_ptr);
 
             // Clearing the sign bit maps ±Inf to `0x7F80_0000` and all NaNs to
-            // `> 0x7F80_0000`, so a single unsigned `<` tests finiteness.
-            let abs_bits = vandq_u32(vreinterpretq_u32_f32(v), abs_mask);
+            // `> 0x7F80_0000`. Bitwise comparisons ignore FPCR FZ/DAZ.
+            let v_bits = vreinterpretq_u32_f32(v);
+            let abs_bits = vandq_u32(v_bits, abs_mask);
             let finite = vcltq_u32(abs_bits, inf_bits);
-            let clean = vbslq_f32(finite, v, zero);
+            let is_subnormal = vandq_u32(
+                vcgtq_u32(abs_bits, zero_u),
+                vcltq_u32(abs_bits, min_normal_bits),
+            );
+            let keep = vbicq_u32(finite, is_subnormal);
+            let clean = vreinterpretq_f32_u32(vandq_u32(v_bits, keep));
             vst1q_f32(dst_ptr, clean);
 
-            let abs_clean = vabsq_f32(clean);
+            let abs_clean = vreinterpretq_f32_u32(vandq_u32(abs_bits, keep));
             max_v = vmaxq_f32(max_v, abs_clean);
             sum_v = vfmaq_f32(sum_v, clean, clean);
 
@@ -333,8 +370,7 @@ unsafe fn sanitize_copy_peak_sum_sq_neon(src: &[f32], dst: &mut [f32]) -> (f32, 
     };
 
     while i < len {
-        let s = src[i];
-        let clean = if s.is_finite() { s } else { 0.0 };
+        let clean = sanitize_sample_bits(src[i]);
         dst[i] = clean;
         let a = clean.abs();
         if a > peak {
@@ -410,7 +446,7 @@ fn mono_downmix_scalar(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f32, f
     let mut sum_sq = 0.0f32;
     for i in 0..mix_len {
         let s = 0.5 * (src_l[i] + src_r[i]);
-        let clean = if s.is_finite() { s } else { 0.0 };
+        let clean = sanitize_sample_bits(s);
         dst[i] = clean;
         peak = peak.max(clean.abs());
         sum_sq += clean * clean;
@@ -418,9 +454,10 @@ fn mono_downmix_scalar(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f32, f
     (peak, sum_sq)
 }
 
-/// Fused AVX2/FMA mono downmix: `0.5 * (L + R)`, non-finite lanes zeroed, peak and
-/// sum of squares accumulated in 8-lane vectors. Bit-exact to the scalar downmix for
-/// every stored sample; `sum_sq` differs only by reduction order.
+/// Fused AVX2/FMA mono downmix: `0.5 * (L + R)`, non-finite and subnormal lanes
+/// zeroed to `+0.0` (preserving `±0.0` and normal values bit-exact), peak and
+/// sum of squares accumulated in 8-lane vectors. Bit-exact to the scalar downmix
+/// for every stored sample; `sum_sq` differs only by reduction order.
 ///
 /// # Safety
 ///
@@ -438,8 +475,10 @@ unsafe fn mono_downmix_avx2(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f
     // SAFETY: the loop guard keeps every 8-lane load/store within `len`, which is
     // bounded by all three slice lengths. AVX2 and FMA are enabled by `#[target_feature]`.
     let (mut peak, mut sum_sq) = unsafe {
-        let abs_mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
-        let inf = _mm256_set1_ps(f32::INFINITY);
+        let abs_mask_i = _mm256_set1_epi32(0x7FFF_FFFF);
+        let inf_i = _mm256_set1_epi32(0x7F80_0000);
+        let min_normal_i = _mm256_set1_epi32(0x0080_0000);
+        let zero_i = _mm256_setzero_si256();
         let half = _mm256_set1_ps(0.5);
         let mut max_v = _mm256_setzero_ps();
         let mut sum_v = _mm256_setzero_ps();
@@ -449,13 +488,19 @@ unsafe fn mono_downmix_avx2(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f
             let r = _mm256_loadu_ps(src_r.as_ptr().add(i));
             let s = _mm256_mul_ps(_mm256_add_ps(l, r), half);
 
-            let abs = _mm256_and_ps(s, abs_mask);
-            let finite = _mm256_cmp_ps(abs, inf, _CMP_LT_OQ);
-            // Masking with `finite` yields +0.0 for non-finite lanes, as the scalar path does.
-            let clean = _mm256_and_ps(s, finite);
+            let abs_i = _mm256_and_si256(_mm256_castps_si256(s), abs_mask_i);
+            let finite = _mm256_cmpgt_epi32(inf_i, abs_i);
+            let is_subnormal = _mm256_and_si256(
+                _mm256_cmpgt_epi32(abs_i, zero_i),
+                _mm256_cmpgt_epi32(min_normal_i, abs_i),
+            );
+            let keep = _mm256_andnot_si256(is_subnormal, finite);
+            let keep_ps = _mm256_castsi256_ps(keep);
+            // Masking with `keep` yields +0.0 for non-finite and subnormal lanes, preserving ±0.0.
+            let clean = _mm256_and_ps(s, keep_ps);
             _mm256_storeu_ps(dst.as_mut_ptr().add(i), clean);
 
-            let a = _mm256_and_ps(abs, finite);
+            let a = _mm256_and_ps(_mm256_castsi256_ps(abs_i), keep_ps);
             max_v = _mm256_max_ps(max_v, a);
             sum_v = _mm256_fmadd_ps(a, a, sum_v);
 
@@ -467,7 +512,7 @@ unsafe fn mono_downmix_avx2(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f
 
     while i < len {
         let s = 0.5 * (src_l[i] + src_r[i]);
-        let clean = if s.is_finite() { s } else { 0.0 };
+        let clean = sanitize_sample_bits(s);
         dst[i] = clean;
         peak = peak.max(clean.abs());
         sum_sq += clean * clean;
@@ -477,8 +522,9 @@ unsafe fn mono_downmix_avx2(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f
     (peak, sum_sq)
 }
 
-/// Fused NEON mono downmix: `0.5 * (L + R)`, non-finite lanes zeroed, peak and sum of
-/// squares accumulated in 4-lane vectors.
+/// Fused NEON mono downmix: `0.5 * (L + R)`, non-finite and subnormal lanes
+/// zeroed to `+0.0` (preserving `±0.0` and normal values bit-exact), peak and
+/// sum of squares accumulated in 4-lane vectors.
 ///
 /// # Safety
 ///
@@ -496,6 +542,8 @@ unsafe fn mono_downmix_neon(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f
     let (mut peak, mut sum_sq) = unsafe {
         let abs_mask = vdupq_n_u32(0x7FFF_FFFF);
         let inf_bits = vdupq_n_u32(0x7F80_0000);
+        let min_normal_bits = vdupq_n_u32(0x0080_0000);
+        let zero_u = vdupq_n_u32(0);
         let half = vdupq_n_f32(0.5);
         let mut max_v = vdupq_n_f32(0.0);
         let mut sum_v = vdupq_n_f32(0.0);
@@ -505,12 +553,18 @@ unsafe fn mono_downmix_neon(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f
             let r = vld1q_f32(src_r.as_ptr().add(i));
             let s = vmulq_f32(vaddq_f32(l, r), half);
 
-            let abs_bits = vandq_u32(vreinterpretq_u32_f32(s), abs_mask);
+            let s_bits = vreinterpretq_u32_f32(s);
+            let abs_bits = vandq_u32(s_bits, abs_mask);
             let finite = vcltq_u32(abs_bits, inf_bits);
-            let clean = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(s), finite));
+            let is_subnormal = vandq_u32(
+                vcgtq_u32(abs_bits, zero_u),
+                vcltq_u32(abs_bits, min_normal_bits),
+            );
+            let keep = vbicq_u32(finite, is_subnormal);
+            let clean = vreinterpretq_f32_u32(vandq_u32(s_bits, keep));
             vst1q_f32(dst.as_mut_ptr().add(i), clean);
 
-            let a = vreinterpretq_f32_u32(vandq_u32(abs_bits, finite));
+            let a = vreinterpretq_f32_u32(vandq_u32(abs_bits, keep));
             max_v = vmaxq_f32(max_v, a);
             sum_v = vfmaq_f32(sum_v, a, a);
 
@@ -522,7 +576,7 @@ unsafe fn mono_downmix_neon(src_l: &[f32], src_r: &[f32], dst: &mut [f32]) -> (f
 
     while i < len {
         let s = 0.5 * (src_l[i] + src_r[i]);
-        let clean = if s.is_finite() { s } else { 0.0 };
+        let clean = sanitize_sample_bits(s);
         dst[i] = clean;
         peak = peak.max(clean.abs());
         sum_sq += clean * clean;

@@ -234,6 +234,181 @@ fn accepts_1to2_neural_cab_and_averages_stereo_input_while_rejecting_mimo() {
     }
 }
 
+#[test]
+fn t1_1_cab_1to2_48_to_96_blocks_4096_and_8192_full_parity_and_boundaries() {
+    let sys = SystemSnapshot::capture();
+    // 1->2 Linear cab at 96 kHz with receptive_field=3 and asymmetric L/R kernels
+    // so chunk boundaries genuinely depend on preserved filter history.
+    let cab_1x2_96k = r#"{
+        "version":"0.6.0",
+        "architecture":"Linear",
+        "sample_rate":96000,
+        "config":{"receptive_field":3,"bias":false,"in_channels":1,"out_channels":2},
+        "weights":[0.5, -0.25, 0.125, -0.3, 0.4, 0.1]
+    }"#;
+
+    for block in [4096usize, 8192usize] {
+        let expected_model_cap = StreamingResampleBuffer::max_model_samples(block, 48_000, 96_000);
+        let (full_slot, meta) = build_cab_nam_from_bytes(
+            cab_1x2_96k.as_bytes(),
+            CabAssetKind::NamModel,
+            Path::new("/tmp/cab_1x2_96k.nam"),
+            48_000,
+            block,
+            true,
+            &sys,
+        )
+        .expect("1->2 96 kHz cab must build for 48 kHz host");
+        assert_eq!(meta.sample_rate, 96_000);
+        assert!(full_slot.is_stereo_out());
+        assert_eq!(full_slot.max_model_block, expected_model_cap);
+        assert_eq!(
+            full_slot.mono_mix_buf.as_deref().map(CabMixBuf::len),
+            Some(expected_model_cap),
+            "mono_mix_buf must be sized to exact model-rate capacity without truncation"
+        );
+        assert_eq!(
+            full_slot.latency_samples(),
+            full_slot.stream.latency_samples()
+        );
+
+        let wrapped = CabSlotDsp::NamModel(full_slot);
+        assert!(wrapped.is_compatible_with_host(48_000, block - 1));
+        assert!(wrapped.is_compatible_with_host(48_000, block));
+        if block < MAX_STREAM_BLOCK {
+            assert!(!wrapped.is_compatible_with_host(48_000, block + 1));
+        }
+        let CabSlotDsp::NamModel(mut full_slot) = wrapped else {
+            unreachable!()
+        };
+
+        let (mut ref_slot, _) = build_cab_nam_from_bytes(
+            cab_1x2_96k.as_bytes(),
+            CabAssetKind::NamModel,
+            Path::new("/tmp/cab_1x2_96k_ref.nam"),
+            48_000,
+            block,
+            true,
+            &sys,
+        )
+        .expect("reference slot must build");
+
+        let (mut shrunk_slot, _) = build_cab_nam_from_bytes(
+            cab_1x2_96k.as_bytes(),
+            CabAssetKind::NamModel,
+            Path::new("/tmp/cab_1x2_96k_shrunk.nam"),
+            48_000,
+            block,
+            true,
+            &sys,
+        )
+        .expect("shrunk-scratch slot must build");
+        // Shrink scratch below model-rate n_mod with an odd length to exercise chunking
+        // and confirm `is_compatible_with_host` rejects undersized scratch.
+        shrunk_slot.mono_mix_buf = Some(CabMixBuf::try_new_zeroed(257).expect("shrunk mix buf"));
+        assert!(
+            !CabSlotDsp::NamModel(shrunk_slot).is_compatible_with_host(48_000, block),
+            "undersized mono_mix_buf must fail host compatibility check"
+        );
+        let (mut shrunk_slot, _) = build_cab_nam_from_bytes(
+            cab_1x2_96k.as_bytes(),
+            CabAssetKind::NamModel,
+            Path::new("/tmp/cab_1x2_96k_shrunk2.nam"),
+            48_000,
+            block,
+            true,
+            &sys,
+        )
+        .expect("shrunk-scratch slot 2 must build");
+        shrunk_slot.mono_mix_buf = Some(CabMixBuf::try_new_zeroed(257).expect("shrunk mix buf"));
+
+        // Asymmetric stereo input (distinct L/R frequency and amplitude).
+        let in_l: Vec<f32> = (0..block)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 330.0 * (i as f32) / 48_000.0).sin())
+            .collect();
+        let in_r: Vec<f32> = (0..block)
+            .map(|i| -0.3 * (2.0 * std::f32::consts::PI * 550.0 * (i as f32) / 48_000.0).cos())
+            .collect();
+        let (mut out_l, mut out_r) = (vec![0.0f32; block], vec![0.0f32; block]);
+        let (mut ref_l, mut ref_r) = (vec![0.0f32; block], vec![0.0f32; block]);
+        let (mut chk_l, mut chk_r) = (vec![0.0f32; block], vec![0.0f32; block]);
+
+        #[cfg(feature = "heap-audit")]
+        {
+            use neural_amp_modeler_rs::common::alloc_audit::{
+                TrackingGuard, get_alloc_count, get_dealloc_count, get_realloc_count,
+            };
+            let _guard = TrackingGuard::new();
+            full_slot.process_block(&in_l, &in_r, &mut out_l, &mut out_r, block, false);
+            assert_eq!(
+                get_alloc_count() + get_dealloc_count() + get_realloc_count(),
+                0,
+                "1->2 48->96 block {block} must not allocate/free/realloc on RT"
+            );
+        }
+        #[cfg(not(feature = "heap-audit"))]
+        full_slot.process_block(&in_l, &in_r, &mut out_l, &mut out_r, block, false);
+
+        // Reference processed in 512-frame chunks.
+        let mut off = 0usize;
+        while off < block {
+            let end = (off + 512).min(block);
+            ref_slot.process_block(
+                &in_l[off..end],
+                &in_r[off..end],
+                &mut ref_l[off..end],
+                &mut ref_r[off..end],
+                end - off,
+                false,
+            );
+            off = end;
+        }
+
+        // Shrunk-scratch slot processes the full block in internal 257-frame sub-chunks.
+        shrunk_slot.process_block(&in_l, &in_r, &mut chk_l, &mut chk_r, block, false);
+
+        assert!(
+            out_l
+                .iter()
+                .chain(out_r.iter())
+                .chain(chk_l.iter())
+                .chain(chk_r.iter())
+                .all(|v| v.is_finite()),
+            "all output samples must be finite for block {block}"
+        );
+        let energy_l: f32 = out_l.iter().map(|v| v * v).sum();
+        let energy_r: f32 = out_r.iter().map(|v| v * v).sum();
+        assert!(
+            energy_l > 0.1 && energy_r > 0.1,
+            "output must be non-silent"
+        );
+        let lr_diff = out_l
+            .iter()
+            .zip(&out_r)
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(lr_diff > 0.05, "coupled 1->2 output must keep distinct L/R");
+
+        let max_err_ref = out_l
+            .iter()
+            .chain(&out_r)
+            .zip(ref_l.iter().chain(&ref_r))
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(
+            max_err_ref < 1e-5,
+            "block {block}: full vs 512-chunked mismatch {max_err_ref}"
+        );
+        let max_err_chk = out_l
+            .iter()
+            .chain(&out_r)
+            .zip(chk_l.iter().chain(&chk_r))
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(
+            max_err_chk < 1e-5,
+            "block {block}: full vs shrunk-scratch sub-chunked mismatch {max_err_chk}"
+        );
+    }
+}
+
 #[cfg(feature = "testing")]
 #[path = "cabinet_test/off_rt_rebuild.rs"]
 mod off_rt_rebuild;

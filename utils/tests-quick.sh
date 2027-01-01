@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # tests-quick.sh — Execução da disciplina rápida de testes. Classe A.
 # Uso: utils/tests-quick.sh [-h|--help]
-# Orçamento: 64          # +12: excerpt de falha persistido, gap de fase bloqueada e heap-audit do cabinet
+# Orçamento: 122         # +12: excerpt de falha, gap bloqueado e heap-audit do cabinet; +52: gate clap-validator completo e isolado; +6: short-circuit preservando cv_rc
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -60,5 +60,59 @@ cargo test --locked --features testing,heap-audit --test cabinet_slot_and_bypass
 if [ "$rc_cab" -ne 0 ]; then capture_fail "$CUR_LOG_CAB"; else rm -f "${CUR_LOG_CAB%.log}-fail.log"; fi
 [ "$rc_cab" -eq 0 ] && assert_ran_tests "$CUR_LOG_CAB" 1 || { FAILS+=(heap-audit); emit "PHASE: heap-audit FAIL rc=$rc_cab log=$CUR_LOG_CAB"; finish || exit 1; exit 1; }
 emit "PHASE: heap-audit PASS log=$CUR_LOG_HEAP"
+
+PHASE_NAME=clap-validator; CUR_LOG="$LOG_DIR/quick-clap-validator.log"; phase clap-validator
+if command -v clap-validator >/dev/null 2>&1; then
+  : > "$CUR_LOG"
+  cv_rc=0
+  cv_target_dir="${CARGO_TARGET_DIR:-target}"
+  cv_so="$cv_target_dir/debug/libnam_plug.so"
+  cv_receipt_bin="$cv_target_dir/debug/plug_long_receipt"
+  cv_expected=$( ( . ./variables.env && printf '%s' "${CLAP_VALIDATOR_VERSION:-}" ) 2>/dev/null || true )
+  cv_ver="$LOG_DIR/quick-clap-validator-version.txt"
+  cv_list="$LOG_DIR/quick-clap-validator-list.json"
+  cv_json="$LOG_DIR/quick-clap-validator.json"
+  : > "$cv_ver"; : > "$cv_list"; : > "$cv_json"
+  cv_dir=$(mktemp -d -t nam-plug-clapval.XXXXXX)
+  cv_home="$cv_dir/home"
+  cv_work="$cv_dir/work"
+  mkdir -p "$cv_home/.nam/models" "$cv_work"
+  for m in wavenet_a1_standard.nam a2_example.nam lstm.nam; do
+    [ -f "tests/fixtures/models/$m" ] && cp -f "tests/fixtures/models/$m" "$cv_home/.nam/models/"
+  done
+  if [ -z "$cv_expected" ]; then
+    echo "ERROR: CLAP_VALIDATOR_VERSION missing in variables.env" >> "$CUR_LOG"; cv_rc=1
+  elif [ ! -f "$cv_so" ]; then
+    echo "ERROR: plugin library not found at $cv_so" >> "$CUR_LOG"; cv_rc=1
+  else
+    cv_abs="$(cd "$(dirname "$cv_so")" && pwd -P)/$(basename "$cv_so")"
+    cargo build --locked --features testing --bin plug_long_receipt >> "$CUR_LOG" 2>&1 || cv_rc=$?
+    if [ "$cv_rc" -eq 0 ]; then
+      clap-validator --version > "$cv_ver" 2>> "$CUR_LOG" || cv_rc=$?
+      [ "$cv_rc" -ne 0 ] || clap-validator list tests --json > "$cv_list" 2>> "$CUR_LOG" || cv_rc=$?
+      if [ "$cv_rc" -eq 0 ]; then
+        env -u CLAP_VALIDATOR_CONFIG HOME="$cv_home" \
+          bash -c 'cd "$1" && exec timeout --kill-after=30 180 clap-validator validate --json "$2"' \
+          _ "$cv_work" "$cv_abs" > "$cv_json" 2>> "$CUR_LOG" || cv_rc=$?
+      fi
+      if [ "$cv_rc" -eq 0 ]; then
+        "$cv_receipt_bin" validate-clap-validator \
+          --path "$cv_json" \
+          --list-tests "$cv_list" \
+          --version-file "$cv_ver" \
+          --expected-version "$cv_expected" \
+          --artifact "$cv_abs" >> "$CUR_LOG" 2>&1 || cv_rc=$?
+      fi
+    fi
+  fi
+  rm -rf "$cv_dir"
+  if [ "$cv_rc" -ne 0 ]; then
+    tail -n 40 "$CUR_LOG" >&2
+    FAILS+=(clap-validator); emit "PHASE: clap-validator FAIL rc=$cv_rc log=$CUR_LOG"; finish || exit 1; exit 1
+  fi
+  emit "PHASE: clap-validator PASS log=$CUR_LOG"
+else
+  gap "clap_validator:missing"
+fi
 
 finish || exit 1

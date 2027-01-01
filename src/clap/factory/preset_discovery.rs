@@ -96,16 +96,24 @@ impl PresetDiscoveryFactoryImpl for NamPresetDiscoveryFactory {
                 );
 
                 // Declare file types supported by NAM.
-                let _ = indexer.declare_filetype(FileType {
-                    name: c"NAM Model (.nam)",
-                    description: Some(c"Neural Amp Modeler JSON format"),
-                    file_extension: Some(NAM_FILE_EXT_NAM),
-                });
-                let _ = indexer.declare_filetype(FileType {
-                    name: c"NAM Binary (.namb)",
-                    description: Some(c"Neural Amp Modeler binary format"),
-                    file_extension: Some(NAM_FILE_EXT_NAMB),
-                });
+                indexer
+                    .declare_filetype(FileType {
+                        name: c"NAM Model (.nam)",
+                        description: Some(c"Neural Amp Modeler JSON format"),
+                        file_extension: Some(NAM_FILE_EXT_NAM),
+                    })
+                    .map_err(|_| {
+                        PluginError::Message("Host rejected .nam preset filetype declaration")
+                    })?;
+                indexer
+                    .declare_filetype(FileType {
+                        name: c"NAM Binary (.namb)",
+                        description: Some(c"Neural Amp Modeler binary format"),
+                        file_extension: Some(NAM_FILE_EXT_NAMB),
+                    })
+                    .map_err(|_| {
+                        PluginError::Message("Host rejected .namb preset filetype declaration")
+                    })?;
 
                 // Declare the default model directory (~/.nam/models) if it exists.
                 if let Some(home) = resolve_home_model_dir() {
@@ -115,7 +123,9 @@ impl PresetDiscoveryFactoryImpl for NamPresetDiscoveryFactory {
                             flags: Flags::IS_USER_CONTENT,
                             location: Location::Plugin,
                         };
-                        let _ = indexer.declare_location(location);
+                        indexer.declare_location(location).map_err(|_| {
+                            PluginError::Message("Host rejected Plugin preset location declaration")
+                        })?;
                     } else if let Ok(home_cstr) =
                         CString::new(home.to_string_lossy().as_bytes().to_vec())
                     {
@@ -124,7 +134,9 @@ impl PresetDiscoveryFactoryImpl for NamPresetDiscoveryFactory {
                             flags: Flags::IS_USER_CONTENT,
                             location: Location::File { path: &home_cstr },
                         };
-                        let _ = indexer.declare_location(location);
+                        indexer.declare_location(location).map_err(|_| {
+                            PluginError::Message("Host rejected File preset location declaration")
+                        })?;
                     }
                 }
 
@@ -134,12 +146,18 @@ impl PresetDiscoveryFactoryImpl for NamPresetDiscoveryFactory {
     }
 }
 
-/// Resolves `~/.nam/models` to an absolute path if the directory exists.
+/// Resolves `~/.nam/models` (`HOME`, falling back to `USERPROFILE` on Windows)
+/// to an absolute path if the directory exists.
 pub(crate) fn resolve_home_model_dir() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))?;
     let dir = Path::new(&home).join(DEFAULT_MODEL_DIR);
     if dir.is_dir() { Some(dir) } else { None }
 }
+
+/// Maximum directory recursion depth when enumerating `Location::Plugin` presets.
+const MAX_PRESET_SCAN_DEPTH: usize = 8;
 
 /// Returns `true` if `path` has a supported NAM model extension (`.nam` or `.namb`, case-insensitive).
 pub(crate) fn is_supported_model_extension(path: &Path) -> bool {
@@ -148,27 +166,52 @@ pub(crate) fn is_supported_model_extension(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("nam") || ext.eq_ignore_ascii_case("namb"))
 }
 
-/// Collects regular `.nam`/`.namb` files inside `dir` in deterministic lexicographical order.
+/// Collects regular `.nam`/`.namb` files inside `dir` (recursing up to
+/// [`MAX_PRESET_SCAN_DEPTH`] with symlink-cycle protection) in deterministic
+/// lexicographical order.
 pub(crate) fn collect_sorted_model_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut visited_dirs = std::collections::HashSet::new();
+    if let Ok(canon) = std::fs::canonicalize(dir) {
+        visited_dirs.insert(canon);
+    }
+    collect_sorted_model_files_inner(dir, 0, &mut visited_dirs, &mut files);
+    files.sort();
+    files
+}
+
+fn collect_sorted_model_files_inner(
+    dir: &Path,
+    depth: usize,
+    visited_dirs: &mut std::collections::HashSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return;
     };
 
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| {
-            path.is_file()
-                && is_supported_model_extension(path)
-                && path.to_str().is_some_and(|s| !s.contains('\0'))
-                && path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| !s.is_empty() && !s.contains('\0'))
-        })
-        .collect();
-
-    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()).then_with(|| a.cmp(b)));
-    files
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < MAX_PRESET_SCAN_DEPTH
+                && let Ok(canon) = std::fs::canonicalize(&path)
+                && visited_dirs.insert(canon)
+            {
+                collect_sorted_model_files_inner(&path, depth + 1, visited_dirs, out);
+            }
+            continue;
+        }
+        if path.is_file()
+            && is_supported_model_extension(&path)
+            && path.to_str().is_some_and(|s| !s.contains('\0'))
+            && path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| !s.is_empty() && !s.contains('\0'))
+        {
+            out.push(path);
+        }
+    }
 }
 
 /// Abstraction over CLAP `MetadataReceiver` to allow deterministic unit testing.
@@ -235,11 +278,25 @@ pub(crate) fn emit_preset_for_file(
     let load_key_cstr = CString::new(load_key_str)
         .map_err(|_| PluginError::Message("Invalid NUL byte in preset file path"))?;
 
+    // Peek metadata before announcing the preset so I/O/header errors are logged
+    // distinctly from valid models that simply carry no metadata object. Note
+    // that peeking does not guarantee the weight tensors are fully loadable.
+    let meta = match peek_metadata(file_path, DEFAULT_METADATA_PEEK_BYTES) {
+        Ok(m) => has_displayable_metadata(&m).then_some(m),
+        Err(err) => {
+            log::debug!(
+                "NAM-Plug preset discovery metadata peek failed for '{}': {err}",
+                file_path.display()
+            );
+            None
+        }
+    };
+
     receiver.begin_preset(Some(&name_cstr), Some(&load_key_cstr))?;
     receiver.add_plugin_id(UniversalPluginId::clap(NAM_PLUGIN_ID));
 
-    // Try to extract metadata from the model file.
-    if let Some(meta) = extract_model_metadata(file_path) {
+    // Attach optional metadata fields extracted from the model header.
+    if let Some(meta) = meta {
         if let Some(modeled_by) = meta.modeled_by.as_deref()
             && let Ok(creator) = CString::new(modeled_by)
         {
@@ -312,23 +369,37 @@ impl ProviderImpl<'_> for NamPresetProvider {
     }
 }
 
+/// Returns `true` when `meta` carries at least one field surfaced in the CLAP
+/// preset browser (including `gear_type` or `tone_type` alone).
+fn has_displayable_metadata(meta: &NamMetadata) -> bool {
+    meta.name.is_some()
+        || meta.modeled_by.is_some()
+        || meta.gear_make.is_some()
+        || meta.gear_model.is_some()
+        || meta.gear_type.is_some()
+        || meta.tone_type.is_some()
+}
+
 /// Reads the metadata of a `.nam`/`.namb` model file, if it carries any useful
 /// field.
 ///
 /// Thin wrapper over the engine's [`peek_metadata`]: the format dispatch, the
 /// streaming parse over the weight tensors and the `.namb` header handling all
 /// live in the engine. Any error (unsupported extension, missing file, malformed
-/// input, absent metadata) is surfaced as `None`, matching the preset browser's
-/// best-effort behavior.
+/// input, absent metadata) is logged at `debug` level and surfaced as `None`,
+/// matching the preset browser's best-effort behavior.
+#[cfg(test)]
 fn extract_model_metadata(path: &Path) -> Option<NamMetadata> {
-    peek_metadata(path, DEFAULT_METADATA_PEEK_BYTES)
-        .ok()
-        .filter(|meta| {
-            meta.name.is_some()
-                || meta.modeled_by.is_some()
-                || meta.gear_make.is_some()
-                || meta.gear_model.is_some()
-        })
+    match peek_metadata(path, DEFAULT_METADATA_PEEK_BYTES) {
+        Ok(meta) => has_displayable_metadata(&meta).then_some(meta),
+        Err(err) => {
+            log::debug!(
+                "NAM-Plug preset discovery metadata peek failed for '{}': {err}",
+                path.display()
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]

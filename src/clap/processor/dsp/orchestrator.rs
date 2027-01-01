@@ -186,6 +186,7 @@ impl<'a> NamClapProcessor<'a> {
         // Request host restart once at block boundary if
         // oversampling was latched during this callback.
         self.maybe_request_restart();
+        self.maybe_request_ir_policy_rebuild();
 
         self.process_telemetry(start_nanos);
 

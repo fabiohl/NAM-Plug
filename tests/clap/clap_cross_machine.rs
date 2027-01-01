@@ -207,7 +207,9 @@ fn test_corrupted_model_weights_rejected_gracefully() {
     let start = (bytes.len() / 3).max(1);
     let end = (bytes.len() * 2 / 3).max(start + 1);
     corrupted[start..end].fill(0xFF);
-    let corrupted_path = std::env::temp_dir().join("nam_test_corrupted.nam");
+    let tmp_dir = crate::common::temp_dir::UniqueTempDir::new("nam_test_corrupted")
+        .expect("create unique temp dir");
+    let corrupted_path = tmp_dir.path().join("corrupted.nam");
     std::fs::write(&corrupted_path, &corrupted).expect("write corrupted model");
 
     let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
@@ -258,7 +260,6 @@ fn test_corrupted_model_weights_rejected_gracefully() {
     process_one_block(&mut started, n);
     assert_old_state_preserved(shared, &model_a_name, model_a_counter);
     instance.deactivate(started.stop_processing());
-    let _ = std::fs::remove_file(&corrupted_path);
 }
 
 #[test]
@@ -266,7 +267,9 @@ fn test_truncated_model_file_rejected_gracefully() {
     let original = model_fixture("wavenet_a1_standard.nam");
     let bytes = std::fs::read(&original).unwrap();
     let truncated = &bytes[..100.min(bytes.len())];
-    let truncated_path = std::env::temp_dir().join("nam_test_truncated.nam");
+    let tmp_dir = crate::common::temp_dir::UniqueTempDir::new("nam_test_truncated")
+        .expect("create unique temp dir");
+    let truncated_path = tmp_dir.path().join("truncated.nam");
     std::fs::write(&truncated_path, truncated).unwrap();
 
     let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
@@ -278,13 +281,13 @@ fn test_truncated_model_file_rejected_gracefully() {
     let handle = instance.plugin_handle();
     let result = state_ext.load(&handle, &mut bad_bytes.as_slice());
     assert!(result.is_err(), "Truncated model file must return Err");
-
-    let _ = std::fs::remove_file(&truncated_path);
 }
 
 #[test]
 fn test_zero_byte_model_file_rejected_gracefully() {
-    let zero_path = std::env::temp_dir().join("nam_test_zero.nam");
+    let tmp_dir = crate::common::temp_dir::UniqueTempDir::new("nam_test_zero")
+        .expect("create unique temp dir");
+    let zero_path = tmp_dir.path().join("zero.nam");
     std::fs::write(&zero_path, []).unwrap();
 
     let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
@@ -296,8 +299,6 @@ fn test_zero_byte_model_file_rejected_gracefully() {
     let handle = instance.plugin_handle();
     let result = state_ext.load(&handle, &mut bad_bytes.as_slice());
     assert!(result.is_err(), "Zero-byte model file must return Err");
-
-    let _ = std::fs::remove_file(&zero_path);
 }
 
 #[test]
@@ -339,8 +340,9 @@ fn test_cross_machine_restore_via_basename_search_succeeds() {
 
 #[test]
 fn test_cross_machine_basename_not_found_is_rejected() {
-    let non_existent_dir = std::env::temp_dir().join("nam_test_empty");
-    let _ = std::fs::create_dir_all(&non_existent_dir);
+    let tmp_dir = crate::common::temp_dir::UniqueTempDir::new("nam_test_empty")
+        .expect("create unique temp dir");
+    let non_existent_dir = tmp_dir.path().to_path_buf();
 
     let (_entry, _host_info, mut instance) = test_util::make_test_plugin();
     let state_ext = test_util::get_state_ext(&mut instance);
@@ -348,7 +350,7 @@ fn test_cross_machine_basename_not_found_is_rejected() {
     let mut cross_params = ProcessingParams::default();
     cross_params.model_path = Some(PathBuf::from("/home/otheruser/models/unknown.nam"));
     cross_params.model_basename = Some("unknown.nam".to_string());
-    cross_params.model_search_paths = vec![non_existent_dir.clone()];
+    cross_params.model_search_paths = vec![non_existent_dir];
     cross_params.input_gain_db = 0.0;
     cross_params.output_gain_db = 0.0;
     cross_params.gate_threshold_db = -90.0;
@@ -358,8 +360,39 @@ fn test_cross_machine_basename_not_found_is_rejected() {
     let handle = instance.plugin_handle();
     let result = state_ext.load(&handle, &mut state_bytes.as_slice());
     assert!(result.is_err(), "Basename not found must return Err");
+}
 
-    let _ = std::fs::remove_dir_all(&non_existent_dir);
+#[test]
+fn t9_2_unique_temp_dir_preserves_preexisting_sentinel_and_isolates_parallel() {
+    let sentinel = std::env::temp_dir().join(format!(
+        "nam_sentinel_check_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&sentinel).expect("create sentinel dir");
+    let sentinel_file = sentinel.join("keep.txt");
+    std::fs::write(&sentinel_file, b"do-not-delete").expect("write sentinel file");
+
+    let dir_a =
+        crate::common::temp_dir::UniqueTempDir::new("nam_test_empty").expect("unique dir A");
+    let dir_b =
+        crate::common::temp_dir::UniqueTempDir::new("nam_test_empty").expect("unique dir B");
+    assert_ne!(dir_a.path(), dir_b.path(), "concurrent dirs must differ");
+    let path_a = dir_a.path().to_path_buf();
+    let path_b = dir_b.path().to_path_buf();
+    drop(dir_a);
+    drop(dir_b);
+
+    assert!(!path_a.exists(), "dir A must be cleaned up on drop");
+    assert!(!path_b.exists(), "dir B must be cleaned up on drop");
+    assert_eq!(
+        std::fs::read(&sentinel_file).expect("sentinel file must survive"),
+        b"do-not-delete"
+    );
+    let _ = std::fs::remove_dir_all(&sentinel);
 }
 
 #[test]

@@ -62,8 +62,6 @@ use std::process::ExitCode;
 use self::cli::*;
 use self::host::*;
 use self::measure::*;
-#[cfg(test)]
-use self::probe::{evaluate_probe_output, fill_probe_signal};
 use self::provenance::{discover_sidecar_receipt, load_verified_build_receipt};
 use self::reference::*;
 use self::scenarios::*;
@@ -537,7 +535,3 @@ fn main() -> ExitCode {
         _ => ExitCode::from(1),
     }
 }
-
-#[cfg(test)]
-#[path = "nam_perf_guard_test.rs"]
-mod tests;

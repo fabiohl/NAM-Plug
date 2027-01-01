@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::str::FromStr;
 
-use nam_plug::receipt::clap_validator::validate_clap_validator_json;
+use nam_plug::receipt::clap_validator::validate_clap_validator_report;
 use nam_plug::receipt::long_artifact::{
-    ARTIFACT_PATH_KEY, ARTIFACT_SHA256_KEY, ArtifactConsistency, declared_artifact,
+    ARTIFACT_PATH_KEY, ARTIFACT_SHA256_KEY, ArtifactConsistency, declared_artifact, sha256_file,
     verify_receipt_artifact, verify_receipt_declared_sha,
 };
 use neural_amp_modeler_rs::testing::receipt::{
@@ -361,6 +361,22 @@ pub(crate) fn cmd_validate_clap_validator(args: &[String]) {
         Ok(v) => v.clone(),
         Err(e) => die_usage("validate-clap-validator", &e),
     };
+    let list_tests_path = match required(&flags, "list-tests") {
+        Ok(v) => v.clone(),
+        Err(e) => die_usage("validate-clap-validator", &e),
+    };
+    let version_file = match required(&flags, "version-file") {
+        Ok(v) => v.clone(),
+        Err(e) => die_usage("validate-clap-validator", &e),
+    };
+    let expected_version = match required(&flags, "expected-version") {
+        Ok(v) => v.clone(),
+        Err(e) => die_usage("validate-clap-validator", &e),
+    };
+    let artifact = match required(&flags, "artifact") {
+        Ok(v) => v.clone(),
+        Err(e) => die_usage("validate-clap-validator", &e),
+    };
     let json = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) => {
@@ -368,11 +384,44 @@ pub(crate) fn cmd_validate_clap_validator(args: &[String]) {
             exit(1);
         }
     };
-    match validate_clap_validator_json(&json) {
+    let list_json = match fs::read_to_string(&list_tests_path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("CLAP_VALIDATOR: FAIL cannot read {list_tests_path}: {e}");
+            exit(1);
+        }
+    };
+    let version_output = match fs::read_to_string(&version_file) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("CLAP_VALIDATOR: FAIL cannot read {version_file}: {e}");
+            exit(1);
+        }
+    };
+    let artifact_sha256 = match sha256_file(Path::new(&artifact)) {
+        Ok(hex) => hex,
+        Err(e) => {
+            eprintln!("CLAP_VALIDATOR: FAIL cannot hash {artifact}: {e}");
+            exit(1);
+        }
+    };
+    match validate_clap_validator_report(
+        &json,
+        &list_json,
+        &version_output,
+        &expected_version,
+        &artifact,
+    ) {
         Ok(summary) => {
             println!(
-                "CLAP_VALIDATOR: PASS total={} passed={} allowed_skips={} failed=0 warnings=0 log={path}",
-                summary.total, summary.passed, summary.allowed_skips
+                "CLAP_VALIDATOR: PASS version={} expected={} total={} passed={} allowed_skips={} failed=0 warnings=0 artifact={} sha256={} log={path}",
+                summary.version,
+                summary.expected_tests,
+                summary.total,
+                summary.passed,
+                summary.allowed_skips,
+                artifact,
+                artifact_sha256
             );
             exit(0);
         }

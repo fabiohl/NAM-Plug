@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 # dynamic-audit.sh — Out-of-band Miri, ASan, TSan and Fuzz dynamic audit. Classe D.
 # Uso: utils/dynamic-audit.sh [--only <fase[,…]>] [--fuzz-seconds <n>]
-# Orçamento: 245  # +45: assert_miri_many_seeds, llvm-symbolizer, asan-suppressions, asan-build-lib, ignored GC stress targets
+# Orçamento: 275  # +15: record_fail continue-on-failure; +10: per-seed sequential Miri verification
 set -x; PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
 set -eEuo pipefail
 cd "$(dirname "$0")/.."
@@ -69,6 +69,12 @@ fail_closed() {
   exit "$rc"
 }
 
+record_fail() {
+  local rc="$1" label="$2" msg="${3:-}"
+  FAILS+=("$label")
+  emit "PHASE: $label FAIL rc=$rc${msg:+ ($msg)}"
+}
+
 run_logged_phase() {
   local label="$1" min_tests="$2" log="$LOG_DIR/dynamic-audit-${1}.log" pst rc trc
   shift 2
@@ -78,21 +84,44 @@ run_logged_phase() {
   set -e; trap 'trap_fail $?' ERR
   [ "$trc" -eq 0 ] || fail_closed "$trc" "log-$label" "tee failed log=$log"
   if [ "$rc" -ne 0 ]; then
-    FAILS+=("$label"); emit "PHASE: $label FAIL rc=$rc log=$log"; finish || true; exit 1
+    record_fail "$rc" "$label" "log=$log"
+    return 1
   fi
   if [ "$min_tests" -gt 0 ] && ! assert_ran_tests "$log" "$min_tests"; then
-    FAILS+=("$label"); emit "PHASE: $label FAIL rc=1 log=$log (expected >= $min_tests passed tests)"; finish || true; exit 1
+    record_fail 1 "$label" "log=$log (expected >= $min_tests passed tests)"
+    return 1
   fi
   emit "PHASE: $label PASS log=$log"
 }
 
-assert_miri_many_seeds() {
-  local log="$1" min="$2" clean max_p
-  clean="$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$log")"
-  grep -qE 'Trying seed: [0-9]+' <<<"$clean" || return 1
-  grep -qE 'test result: FAILED' <<<"$clean" && return 1
-  max_p="$(grep -oE '[0-9]+ passed;' <<<"$clean" | awk '{if ($1+0 > m) m=$1+0} END {print m+0}')"
-  [ "${max_p:-0}" -ge "$min" ]
+run_miri_seeds() {
+  local label="$1" min="$2" base="$3" extra="$4" count=8
+  shift 4
+  local log="$LOG_DIR/dynamic-audit-${label}.log" seed seed_log pst rc trc failed=0
+  PHASE_NAME="$label"; CUR_LOG="$log"; : > "$log" || fail_closed 1 "log-$label" "cannot create $log"
+  emit "PHASE: $label"
+  for ((seed = 0; seed < count; seed++)); do
+    seed_log="$(mktemp "${TMPDIR:-/tmp}/nam-miri-seed.XXXXXX")" || fail_closed 1 "log-$label" "mktemp failed"
+    printf '=== miri seed %d ===\n' "$seed" >> "$log" || { rm -f "$seed_log"; fail_closed 1 "log-$label" "log write failed"; }
+    set +e; trap - ERR
+    env MIRIFLAGS="${base}${extra:+ $extra} -Zmiri-seed=$seed" CARGO_BUILD_WARNINGS=allow \
+      cargo +nightly miri test "$@" -- --quiet 2>&1 | tee "$seed_log"
+    pst=("${PIPESTATUS[@]}"); rc=${pst[0]}; trc=${pst[1]}
+    set -e; trap 'trap_fail $?' ERR
+    cat "$seed_log" >> "$log" || { rm -f "$seed_log"; fail_closed 1 "log-$label" "log append failed"; }
+    if [ "$trc" -ne 0 ]; then rm -f "$seed_log"; fail_closed "$trc" "log-$label" "tee failed log=$log"; fi
+    if [ "$rc" -ne 0 ] || ! assert_ran_tests "$seed_log" "$min"; then
+      echo "  Seed $seed FAILED (rc=$rc)" >&2
+      failed=1
+    fi
+    rm -f "$seed_log"
+    [ "$failed" -eq 0 ] || break
+  done
+  if [ "$failed" -ne 0 ]; then
+    record_fail 1 "$label" "log=$log (seed=$seed failed or < $min passed tests)"
+    return 1
+  fi
+  emit "PHASE: $label PASS log=$log"
 }
 
 run_miri_target() {
@@ -100,17 +129,11 @@ run_miri_target() {
   shift 3
   local base="-Zmiri-disable-isolation -Zmiri-strict-provenance"
   if [[ "$extra" == *-Zmiri-many-seeds* ]]; then
-    local log="$LOG_DIR/dynamic-audit-${label}.log" pst rc trc
-    PHASE_NAME="$label"; CUR_LOG="$log"; emit "PHASE: $label"
-    set +e; trap - ERR
-    env MIRIFLAGS="${base}${extra:+ $extra}" CARGO_BUILD_WARNINGS=allow \
-      cargo +nightly miri test "$@" -- --quiet 2>&1 | tee "$log"; pst=("${PIPESTATUS[@]}"); rc=${pst[0]}; trc=${pst[1]}
-    set -e; trap 'trap_fail $?' ERR
-    [ "$trc" -eq 0 ] || fail_closed "$trc" "log-$label" "tee failed log=$log"
-    [ "$rc" -eq 0 ] || fail_closed 1 "$label" "log=$log"
-    assert_miri_many_seeds "$log" "$min" || fail_closed 1 "$label" "log=$log (expected >= $min passed tests across seeds)"
-    emit "PHASE: $label PASS log=$log"
-    return 0
+    local stripped="${extra//-Zmiri-many-seeds=0..8/}"
+    stripped="${stripped# }"
+    stripped="${stripped% }"
+    run_miri_seeds "$label" "$min" "$base" "$stripped" "$@"
+    return $?
   fi
   run_logged_phase "$label" "$min" env \
     MIRIFLAGS="${base}${extra:+ $extra}" \
@@ -120,30 +143,30 @@ run_miri_target() {
 
 phase_miri() {
   PHASE_NAME="miri-preflight"
-  require_nightly miri rust-src || fail_closed $? "miri-preflight" "missing nightly/miri/rust-src"
+  require_nightly miri rust-src || { record_fail $? "miri-preflight" "missing nightly/miri/rust-src"; return 0; }
   export CARGO_TARGET_DIR="$PWD/target/dynamic-audit/miri"
-  run_logged_phase "miri-setup" 0 env CARGO_BUILD_WARNINGS=allow cargo +nightly miri setup
+  run_logged_phase "miri-setup" 0 env CARGO_BUILD_WARNINGS=allow cargo +nightly miri setup || return 0
 
   # -Zmiri-ignore-leaks is scoped strictly to retired_box (intentional RT overflow leak).
-  run_miri_target "miri-retired-box"       2  "-Zmiri-ignore-leaks -Zmiri-many-seeds=0..8" --locked --lib clap::plugin::retired_box::tests
-  run_miri_target "miri-retired-box-tb"    2  "-Zmiri-ignore-leaks -Zmiri-tree-borrows"      --locked --lib clap::plugin::retired_box::tests
-  run_miri_target "miri-gui-bridge"        1  "-Zmiri-many-seeds=0..8"                       --locked --lib clap::gui::tests::test_gui_host_bridge_roundtrip
-  run_miri_target "miri-gui-bridge-tb"     1  "-Zmiri-tree-borrows"                          --locked --lib clap::gui::tests::test_gui_host_bridge_roundtrip
-  run_miri_target "miri-quiescence"        11 "-Zmiri-many-seeds=0..8"                       --locked --lib clap::plugin::quiescence::quiescence_test
-  run_miri_target "miri-quiescence-tb"     11 "-Zmiri-tree-borrows"                          --locked --lib clap::plugin::quiescence::quiescence_test
+  run_miri_target "miri-retired-box"       2  "-Zmiri-ignore-leaks -Zmiri-many-seeds=0..8" --locked --lib clap::plugin::retired_box::tests || true
+  run_miri_target "miri-retired-box-tb"    2  "-Zmiri-ignore-leaks -Zmiri-tree-borrows"      --locked --lib clap::plugin::retired_box::tests || true
+  run_miri_target "miri-gui-bridge"        1  "-Zmiri-many-seeds=0..8"                       --locked --lib clap::gui::tests::test_gui_host_bridge_roundtrip || true
+  run_miri_target "miri-gui-bridge-tb"     1  "-Zmiri-tree-borrows"                          --locked --lib clap::gui::tests::test_gui_host_bridge_roundtrip || true
+  run_miri_target "miri-quiescence"        11 "-Zmiri-many-seeds=0..8"                       --locked --lib clap::plugin::quiescence::quiescence_test || true
+  run_miri_target "miri-quiescence-tb"     11 "-Zmiri-tree-borrows"                          --locked --lib clap::plugin::quiescence::quiescence_test || true
   # Calibrated against real runs; clack 0.2.0 requires -Zmiri-tree-borrows for
   # channels and shared_test (upstream Stacked Borrows violation).
-  run_miri_target "miri-channels"          6  "-Zmiri-tree-borrows" --locked --lib clap::processor::dsp::channels::tests
-  run_miri_target "miri-audio-output"      4  ""                    --locked --lib clap::processor::dsp::orchestrator::audio_loop::output::output_test
-  run_miri_target "miri-shared"            11 "-Zmiri-tree-borrows" --locked --lib clap::plugin::shared::shared_test
-  run_miri_target "miri-pending-loads"     2  ""                    --locked --lib clap::plugin::main_thread::housekeeping::pending_loads::tests
-  run_miri_target "miri-command-scheduler" 22 ""                    --locked --lib clap::plugin::command_scheduler::tests
+  run_miri_target "miri-channels"          6  "-Zmiri-tree-borrows" --locked --lib clap::processor::dsp::channels::tests || true
+  run_miri_target "miri-audio-output"      4  ""                    --locked --lib clap::processor::dsp::orchestrator::audio_loop::output::output_test || true
+  run_miri_target "miri-shared"            11 "-Zmiri-tree-borrows" --locked --lib clap::plugin::shared::shared_test || true
+  run_miri_target "miri-pending-loads"     2  ""                    --locked --lib clap::plugin::main_thread::housekeeping::pending_loads::tests || true
+  run_miri_target "miri-command-scheduler" 22 ""                    --locked --lib clap::plugin::command_scheduler::tests || true
 }
 
 phase_asan() {
   if [ "$OS_NAME" != "Linux" ]; then PHASE_NAME="asan"; gap "asan:unsupported-os"; return 0; fi
   PHASE_NAME="asan-preflight"
-  require_nightly rust-src || fail_closed $? "asan-preflight" "missing nightly/rust-src"
+  require_nightly rust-src || { record_fail $? "asan-preflight" "missing nightly/rust-src"; return 0; }
   local host_triple asan_flags asan_opts
   host_triple="$(rustc +nightly -vV | sed -n 's/^host: //p')"
   asan_flags="${ARCH_FLAGS:+$ARCH_FLAGS }-Zsanitizer=address -Copt-level=1 -Cdebug-assertions=on -Cdebuginfo=1 -Cforce-frame-pointers=yes -Clink-arg=-Wl,--export-dynamic"
@@ -153,26 +176,26 @@ phase_asan() {
   local asan_so="$CARGO_TARGET_DIR/$host_triple/debug/libnam_plug.so"
   run_logged_phase "asan-build-lib" 0 env \
     CARGO_BUILD_WARNINGS=allow RUSTFLAGS="$asan_flags" \
-    cargo +nightly build --locked -Zbuild-std --target "$host_triple" --lib --features testing
+    cargo +nightly build --locked -Zbuild-std --target "$host_triple" --lib --features testing || return 0
   run_logged_phase "asan" 700 env \
     CARGO_BUILD_WARNINGS=allow RUSTFLAGS="$asan_flags" ASAN_OPTIONS="$asan_opts" \
     CLAP_PLUGIN_UNDER_TEST="$asan_so" \
     ${SYM_BIN:+ASAN_SYMBOLIZER_PATH="$SYM_BIN"} \
     ${XVFB_PREFIX[@]+"${XVFB_PREFIX[@]}"} cargo +nightly test --locked -Zbuild-std \
-      --target "$host_triple" --lib --tests --features testing --no-fail-fast
+      --target "$host_triple" --lib --tests --features testing --no-fail-fast || true
   run_logged_phase "asan-gc-stress" 3 env \
     CARGO_BUILD_WARNINGS=allow RUSTFLAGS="$asan_flags" ASAN_OPTIONS="$asan_opts" \
     CLAP_PLUGIN_UNDER_TEST="$asan_so" \
     ${SYM_BIN:+ASAN_SYMBOLIZER_PATH="$SYM_BIN"} \
     ${XVFB_PREFIX[@]+"${XVFB_PREFIX[@]}"} cargo +nightly test --locked -Zbuild-std \
       --target "$host_triple" --lib clap::processor::tests::processor_gc_stress_test --features testing \
-      --no-fail-fast -- --include-ignored
+      --no-fail-fast -- --include-ignored || true
 }
 
 phase_tsan() {
   if [ "$OS_NAME" != "Linux" ]; then PHASE_NAME="tsan"; gap "tsan:unsupported-os"; return 0; fi
   PHASE_NAME="tsan-preflight"
-  require_nightly rust-src || fail_closed $? "tsan-preflight" "missing nightly/rust-src"
+  require_nightly rust-src || { record_fail $? "tsan-preflight" "missing nightly/rust-src"; return 0; }
   local host_triple tsan_flags tsan_opts
   host_triple="$(rustc +nightly -vV | sed -n 's/^host: //p')"
   tsan_flags="${ARCH_FLAGS:+$ARCH_FLAGS }-Zsanitizer=thread -Copt-level=1 -Cdebug-assertions=on -Cdebuginfo=1 -Cforce-frame-pointers=yes"
@@ -185,7 +208,7 @@ phase_tsan() {
       CARGO_BUILD_WARNINGS=allow RUSTFLAGS="$tsan_flags" TSAN_OPTIONS="$tsan_opts" \
       ${SYM_BIN:+TSAN_SYMBOLIZER_PATH="$SYM_BIN"} \
       ${XVFB_PREFIX[@]+"${XVFB_PREFIX[@]}"} setarch "$HOST_ARCH" -R cargo +nightly test \
-        --locked -Zbuild-std --target "$host_triple" --features testing --no-fail-fast "$@"
+        --locked -Zbuild-std --target "$host_triple" --features testing --no-fail-fast "$@" || true
   }
   run_tsan_target "tsan-plugin"         82  --lib clap::plugin
   run_tsan_target "tsan-gui"            30  --lib clap::gui
@@ -201,13 +224,13 @@ phase_tsan() {
 assert_fuzz_ran() {
   local log="$1" clean
   clean="$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$log")"
-  grep -qE 'stat::number_of_executed_units: [1-9]|\bDONE\b' <<<"$clean"
+  grep -qE 'stat::number_of_executed_units: [1-9][0-9]*' <<<"$clean"
 }
 
 phase_fuzz() {
   PHASE_NAME="fuzz-preflight"
-  require_nightly fuzz rust-src || fail_closed $? "fuzz-preflight" "missing nightly/fuzz/rust-src"
-  [ -f "fuzz/Cargo.toml" ] || fail_closed 2 "fuzz-preflight" "missing fuzz/Cargo.toml"
+  require_nightly fuzz rust-src || { record_fail $? "fuzz-preflight" "missing nightly/fuzz/rust-src"; return 0; }
+  [ -f "fuzz/Cargo.toml" ] || { record_fail 2 "fuzz-preflight" "missing fuzz/Cargo.toml"; return 0; }
   unset CARGO_TARGET_DIR
   local spec t dict_file seed_dir log pst rc trc
   for spec in fuzz_clap_state:clap_state.dict fuzz_cab_nam:cab_nam.dict fuzz_param_events:; do
@@ -227,10 +250,12 @@ phase_fuzz() {
     set -e; trap 'trap_fail $?' ERR
     [ "$trc" -eq 0 ] || fail_closed "$trc" "log-fuzz-$t" "tee failed log=$log"
     if [ "$rc" -ne 0 ]; then
-      FAILS+=("fuzz-$t"); emit "PHASE: fuzz-$t FAIL rc=$rc log=$log"; finish || true; exit 1
+      record_fail "$rc" "fuzz-$t" "log=$log"
+      continue
     fi
     if ! assert_fuzz_ran "$log"; then
-      FAILS+=("fuzz-$t"); emit "PHASE: fuzz-$t FAIL rc=1 log=$log (no libFuzzer execution proof)"; finish || true; exit 1
+      record_fail 1 "fuzz-$t" "log=$log (no libFuzzer execution proof)"
+      continue
     fi
     emit "PHASE: fuzz-$t PASS log=$log"
   done

@@ -165,8 +165,41 @@ fn silence_audio_ports(audio: &mut Audio) {
     }
 }
 
-/// Note: the entire `PluginAudioProcessor` impl must live in a single block
-/// (Rust E0119 — trait impls cannot be split across modules).
+thread_local! {
+    /// Per-thread nesting count of active `NamClapProcessor` instances executing
+    /// on the current audio thread. Keeps the engine's realtime panic-hook flag
+    /// asserted while ANY instance remains active on this thread.
+    static RT_THREAD_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn acquire_rt_thread_depth(held: &mut bool) {
+    if !*held {
+        *held = true;
+        RT_THREAD_DEPTH.with(|depth| {
+            let prev = depth.get();
+            depth.set(prev + 1);
+            if prev == 0 {
+                neural_amp_modeler_rs::common::panic_hook::set_current_thread_realtime(true);
+            }
+        });
+    }
+}
+
+fn release_rt_thread_depth(held: &mut bool) {
+    if *held {
+        *held = false;
+        RT_THREAD_DEPTH.with(|depth| {
+            let next = depth.get().saturating_sub(1);
+            depth.set(next);
+            if next == 0 {
+                neural_amp_modeler_rs::common::panic_hook::set_current_thread_realtime(false);
+            }
+        });
+    }
+}
+
+// Note: the entire `PluginAudioProcessor` impl must live in a single block
+// (Rust E0119 — trait impls cannot be split across modules).
 impl<'a> NamClapProcessor<'a> {
     /// Latches the poisoned containment state after a panic caught on the audio
     /// thread: later callbacks take the O(1) silence path, the status flag lets the
@@ -205,7 +238,7 @@ impl<'a> NamClapProcessor<'a> {
     #[inline(never)]
     pub(crate) fn apply_rt_thread_setup(&mut self) {
         self.rt_thread_setup_done = true;
-        neural_amp_modeler_rs::common::panic_hook::set_current_thread_realtime(true);
+        acquire_rt_thread_depth(&mut self.rt_depth_held);
         self.shared
             .cold
             .is_processing
@@ -309,7 +342,7 @@ impl<'a> PluginAudioProcessor<'a, NamClapShared, NamClapMainThread<'a>> for NamC
             .is_processing
             .store(false, Ordering::Relaxed);
         self.rt_thread_setup_done = false;
-        neural_amp_modeler_rs::common::panic_hook::set_current_thread_realtime(false);
+        release_rt_thread_depth(&mut self.rt_depth_held);
     }
 
     fn process(
@@ -584,3 +617,33 @@ impl<'a> NamClapProcessor<'a> {
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::processor_poisoning_test;
+
+#[cfg(test)]
+mod rt_depth_tests {
+    use super::*;
+
+    #[test]
+    fn t9_2_rt_thread_depth_nesting_balanced() {
+        let before = RT_THREAD_DEPTH.with(std::cell::Cell::get);
+        let mut a = false;
+        let mut b = false;
+
+        acquire_rt_thread_depth(&mut a);
+        acquire_rt_thread_depth(&mut a); // idempotent double acquire
+        assert_eq!(RT_THREAD_DEPTH.with(std::cell::Cell::get), before + 1);
+
+        acquire_rt_thread_depth(&mut b);
+        assert_eq!(RT_THREAD_DEPTH.with(std::cell::Cell::get), before + 2);
+
+        release_rt_thread_depth(&mut a);
+        release_rt_thread_depth(&mut a); // idempotent double release
+        assert_eq!(
+            RT_THREAD_DEPTH.with(std::cell::Cell::get),
+            before + 1,
+            "stopping instance A must keep RT depth active while instance B runs"
+        );
+
+        release_rt_thread_depth(&mut b);
+        assert_eq!(RT_THREAD_DEPTH.with(std::cell::Cell::get), before);
+    }
+}

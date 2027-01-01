@@ -92,6 +92,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/dev') }}
       - name: Record provenance
         uses: ./.github/actions/record-provenance
+      - name: Install clap-validator (pinned x86_64 archive)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 "$CLAP_VALIDATOR_URL" -o /tmp/clap-val.zip
+          echo "$CLAP_VALIDATOR_SHA256  /tmp/clap-val.zip" | sha256sum -c -
+          unzip -p /tmp/clap-val.zip | sudo tar -xz -C /usr/local/bin clap-validator
+          sudo chmod +x /usr/local/bin/clap-validator
+          rm -f /tmp/clap-val.zip
+          test -x /usr/local/bin/clap-validator
+          actual_ver=$(clap-validator --version)
+          test "$actual_ver" = "clap-validator $CLAP_VALIDATOR_VERSION"
       - name: Provision preset discovery fixtures
         run: |
           mkdir -p "$HOME/.nam/models"

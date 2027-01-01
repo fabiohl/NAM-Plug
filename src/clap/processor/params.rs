@@ -44,21 +44,38 @@ impl<'a> NamClapProcessor<'a> {
             smoother_cal_in: &mut self.smoother_cal_in,
             smoother_cal_out: &mut self.smoother_cal_out,
             gate_dirty: &mut self.gate_dirty,
+            gate_active_enabled: &mut self.gate_active_enabled,
             gate_profile_enabled: &mut self.gate_profile_enabled,
             gate_mode: &mut self.gate_mode,
             musical_gate: &mut self.musical_gate,
+            dc_blocker: &mut self.dc_blocker,
+            dc_blocker_enabled: &mut self.dc_blocker_enabled,
+            output_limiter: &mut self.output_limiter,
             mod_input_gain: &mut self.mod_input_gain,
             mod_output_gain: &mut self.mod_output_gain,
             mod_gate_thresh: &mut self.mod_gate_thresh,
             adaptive_compute: &mut self.adaptive_compute,
             rt_status: &self.rt_status,
             ui_to_rt: &self.shared.ui_to_rt,
+            cold: &self.shared.cold,
+            ir_policy_rebuild_wanted: &mut self.ir_policy_rebuild_wanted,
             buffer_size: self.shared.cold.buffer_size.load(Ordering::Relaxed),
             pending_restart_os_factor: &self.shared.cold.pending_restart_os_factor,
             restart_wanted: &self.shared.cold.restart_wanted,
             render_mode: &self.shared.cold.render_mode,
             realtime_activation: &mut self.realtime_activation,
             silence_hyst: &mut self.silence_hyst,
+        }
+    }
+
+    /// Notifies the host once per callback when `PARAM_IR_LEVEL_POLICY` changed
+    /// inside `process()` or audio `flush()` so the main thread rebuilds the IR
+    /// off-RT.
+    #[inline]
+    pub(crate) fn maybe_request_ir_policy_rebuild(&mut self) {
+        if self.ir_policy_rebuild_wanted {
+            self.ir_policy_rebuild_wanted = false;
+            self.host.request_callback();
         }
     }
 

@@ -131,7 +131,9 @@ fn test_cabsim_ir_changes_audio_release_artifact() {
     let model = crate::common::fixtures::model_path("lstm.nam");
     assert!(model.exists(), "lstm.nam fixture missing");
 
-    let ir_path = std::env::temp_dir().join("nam_plug_cabsim_ir_release.wav");
+    let tmp_dir = crate::common::temp_dir::UniqueTempDir::new("nam_plug_cabsim_ir_release")
+        .expect("create unique temp dir");
+    let ir_path = tmp_dir.path().join("ir.wav");
     write_synthetic_ir(&ir_path, 48000);
 
     // ── 1. Load model + IR and measure wet RMS ──
@@ -189,6 +191,5 @@ fn test_cabsim_ir_changes_audio_release_artifact() {
         "IR must measurably change the audio: wet_rms={wet_rms:.6}, dry_rms={dry_rms:.6}"
     );
 
-    let _ = std::fs::remove_file(&ir_path);
     instance.deactivate(started.stop_processing());
 }

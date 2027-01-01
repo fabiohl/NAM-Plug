@@ -356,3 +356,192 @@ fn test_restore_hash_rejected_keeps_previous_dsp() {
         "input gain must keep the previously restored value"
     );
 }
+
+#[test]
+fn t9_2_preset_b_updates_saved_identity_and_empty_preset_preserves_a() {
+    use clack_extensions::state_context::{PluginStateContext, StateContextType};
+
+    let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+    let shared_ptr = test_util::extract_shared(&mut plugin_instance);
+    let main_thread_ptr = main_thread_ptr(&mut plugin_instance);
+    // SAFETY: `plugin_instance` outlives `shared`.
+    let shared = unsafe { &*shared_ptr };
+
+    // 1. Load model A via Full restore (pre-activate local commit).
+    let model_a = model_path("lstm.nam");
+    let hash_a = test_util::asset_hash(&model_a).expect("hash model A");
+    let mut params_a = ProcessingParams::default();
+    params_a.model_path = Some(model_a.clone());
+    params_a.model_basename = Some("lstm.nam".to_string());
+    params_a.model_hash = Some(hash_a.clone());
+    params_a.input_gain_db = 1.0;
+    load_state(&mut plugin_instance, &params_a);
+
+    // 2. Load a preset carrying NO model: identity A must be preserved.
+    let state_ctx = plugin_instance
+        .plugin_handle()
+        .get_extension::<PluginStateContext>()
+        .expect("PluginStateContext missing");
+    let mut empty_preset = ProcessingParams::default();
+    empty_preset.input_gain_db = 2.0;
+    let empty_bytes = serde_json::to_vec(&empty_preset).unwrap();
+    {
+        let handle = plugin_instance.plugin_handle();
+        state_ctx
+            .load(
+                &handle,
+                &mut empty_bytes.as_slice(),
+                StateContextType::ForPreset,
+            )
+            .expect("empty preset load must succeed");
+    }
+    {
+        // SAFETY: `plugin_instance` outlives `mt`.
+        let mt = unsafe { &*main_thread_ptr };
+        assert_eq!(
+            mt.params.borrow().model_basename.as_deref(),
+            Some("lstm.nam")
+        );
+        assert_eq!(
+            mt.params.borrow().model_hash.as_deref(),
+            Some(hash_a.as_str())
+        );
+    }
+
+    // 3. Load preset B replacing the model (via ForPreset portable identity).
+    let model_b = model_path("wavenet_a1_standard.nam");
+    let hash_b = test_util::asset_hash(&model_b).expect("hash model B");
+    let mut preset_b = ProcessingParams::default();
+    preset_b.model_basename = Some("wavenet_a1_standard.nam".to_string());
+    preset_b.model_hash = Some(hash_b.clone());
+    preset_b.model_search_paths = vec![model_b.parent().unwrap().to_path_buf()];
+    preset_b.input_gain_db = 3.5;
+    let preset_b_bytes = serde_json::to_vec(&preset_b).unwrap();
+    {
+        let handle = plugin_instance.plugin_handle();
+        state_ctx
+            .load(
+                &handle,
+                &mut preset_b_bytes.as_slice(),
+                StateContextType::ForPreset,
+            )
+            .expect("preset B load must succeed");
+    }
+
+    // 4. Save Full state and verify persisted identity is B (never A).
+    let mut saved = Vec::new();
+    {
+        let state_ext = test_util::get_state_ext(&mut plugin_instance);
+        let handle = plugin_instance.plugin_handle();
+        state_ext
+            .save(&handle, &mut saved)
+            .expect("state.save must succeed");
+    }
+    let saved_json: serde_json::Value = serde_json::from_slice(&saved).expect("valid state JSON");
+    let params_val = saved_json.get("params").unwrap_or(&saved_json);
+    assert_eq!(
+        params_val.get("model_basename").and_then(|v| v.as_str()),
+        Some("wavenet_a1_standard.nam"),
+        "save after A -> preset B must persist model B, not A"
+    );
+    assert_eq!(
+        params_val.get("model_hash").and_then(|v| v.as_str()),
+        Some(hash_b.as_str()),
+        "save after A -> preset B must persist hash B, not A"
+    );
+    assert_eq!(
+        shared.cold.ui_model_name.lock().unwrap().as_str(),
+        "wavenet_a1_standard.nam"
+    );
+}
+
+#[test]
+fn t9_2_stale_ack_and_rt_automation_are_preserved() {
+    let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
+    let config = audio_config(SR_48K, N as u32);
+    let stopped = plugin_instance.activate(|_, _| (), config).unwrap();
+    let mut started = stopped.start_processing().unwrap();
+
+    let shared_ptr = test_util::extract_shared(&mut plugin_instance);
+    let main_thread_ptr = main_thread_ptr(&mut plugin_instance);
+    // SAFETY: `plugin_instance` outlives `shared`.
+    let shared = unsafe { &*shared_ptr };
+    let mut bufs = StereoTestBuffers::new(N, 0.0, 0.0);
+
+    // 1. Apply restore B on RT, then simulate host automation C arriving in
+    //    ui_to_rt before housekeeping processes B's ack.
+    let mut params_b = ProcessingParams::default();
+    params_b.input_gain_db = 4.0;
+    params_b.output_gain_db = -2.0;
+    load_state(&mut plugin_instance, &params_b);
+    process_block(&mut started, &mut bufs);
+    let applied_gen = shared.cold.last_applied_generation.load(Ordering::Acquire);
+    assert!(applied_gen > 0);
+
+    // Automation C updates input gain after RT applied B, before ack runs.
+    let auto_c = 7.25f32;
+    shared
+        .ui_to_rt
+        .param_input_gain
+        .store(auto_c.to_bits(), Ordering::Relaxed);
+    {
+        // SAFETY: `plugin_instance` outlives `mt`.
+        let mt = unsafe { &*main_thread_ptr };
+        mt.housekeeping();
+    }
+    assert_eq!(
+        f32::from_bits(shared.ui_to_rt.param_input_gain.load(Ordering::Relaxed)),
+        auto_c,
+        "ack publication must not overwrite newer RT automation"
+    );
+
+    // 2. Stale transaction below latest_restore_generation must be ignored.
+    let newer_gen = applied_gen + 10;
+    shared
+        .cold
+        .latest_restore_generation
+        .store(newer_gen, Ordering::Release);
+    shared
+        .cold
+        .rt_status
+        .clear_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED);
+    {
+        // SAFETY: `plugin_instance` outlives `mt`.
+        let mt = unsafe { &*main_thread_ptr };
+        let mut stale_params = ProcessingParams::default();
+        stale_params.input_gain_db = -19.0;
+        let stale_txn = crate::clap::plugin::RestoreTxn {
+            generation: applied_gen,
+            model: None,
+            ir: None,
+            params:
+                neural_amp_modeler_rs::common::params::RtProcessingParams::from_processing_params(
+                    &stale_params,
+                ),
+            calibration: Default::default(),
+            gate_mode: Default::default(),
+            cab_bypass: false,
+            conditioning: None,
+        };
+        assert!(
+            mt.cmd_producer
+                .borrow_mut()
+                .try_push_command(crate::clap::plugin::ClapParamPayload::RestoreTxn(stale_txn))
+                .is_ok(),
+            "push stale txn"
+        );
+    }
+    process_block(&mut started, &mut bufs);
+    assert!(
+        shared
+            .cold
+            .rt_status
+            .check_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_STRUCTURAL_SUPERSEDED),
+        "RT must flag superseded stale restore transaction"
+    );
+    assert_eq!(
+        f32::from_bits(shared.ui_to_rt.param_input_gain.load(Ordering::Relaxed)),
+        auto_c,
+        "stale restore transaction must not overwrite current input gain"
+    );
+}

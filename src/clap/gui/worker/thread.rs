@@ -179,12 +179,27 @@ pub(crate) fn open_window_on_gui_thread(
     job: GuiWindowJob,
     reply: mpsc::Sender<Result<slint::Weak<MainWindow>, &'static str>>,
 ) {
+    if job.cancelled.load(Ordering::Acquire) {
+        log::debug!(
+            "NAM-Plug: GUI open request {:?} cancelled before backend init",
+            job.gen_id
+        );
+        return;
+    }
     if let Err(msg) = x11_embed::ensure_backend_on_gui_thread(job.force_x11) {
         log::warn!("NAM-Plug: GUI backend unavailable: {msg}");
         let _ = reply.send(Err(msg));
         return;
     }
     GUI_THREAD_STATE.with(|cell| cell.borrow_mut().platform_ready = true);
+
+    if job.cancelled.load(Ordering::Acquire) {
+        log::debug!(
+            "NAM-Plug: GUI open request {:?} cancelled before window creation",
+            job.gen_id
+        );
+        return;
+    }
 
     if job.embed_parent != 0
         && let Err(msg) = x11_embed::check_embedded_allowed()
@@ -267,8 +282,8 @@ pub(crate) fn open_window_on_gui_thread(
         return;
     }
 
-    if reply.send(Ok(weak)).is_err() {
-        log::warn!("NAM-Plug: GUI open request dropped before window ready");
+    if job.cancelled.load(Ordering::Acquire) || reply.send(Ok(weak)).is_err() {
+        log::warn!("NAM-Plug: GUI open request cancelled or dropped before window ready");
         close_window_on_gui_thread(job.gen_id);
     }
 }

@@ -119,6 +119,13 @@ pub(crate) fn set_embed_target_for_creation(parent_id: u32) {
     EMBED_TARGET.store(parent_id, Ordering::Release);
 }
 
+/// Returns the current process-global XEmbed parent id (test inspection only).
+#[cfg(test)]
+#[inline]
+pub(crate) fn embed_target_for_test() -> u32 {
+    EMBED_TARGET.load(Ordering::Acquire)
+}
+
 /// Selects the winit backend on the GUI worker thread, exactly once per
 /// process, forcing the X11 event loop when `force_x11` is set and installing
 /// the dynamic embed hook.

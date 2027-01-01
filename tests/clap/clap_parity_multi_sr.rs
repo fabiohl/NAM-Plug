@@ -7,6 +7,18 @@
 //! with irregular buffers at 44.1 kHz, 48 kHz, and 96 kHz, and compares the output
 //! against the C++ NAMcore oracle using ESR/SNR metrics.
 //!
+//! # Shared-stage vs. independent-oracle boundary
+//!
+//! - **Amp model inference (`host_sr == model_sr`):** independent
+//!   cross-implementation oracle (C++ NAMCore vs. compiled Rust `.so`).
+//! - **Resampling (`host_sr != model_sr`) and half-band oversampling (2×/4×):**
+//!   both sides share the production `NamResampler` / `OversampleEngine` filter
+//!   implementations, so those cases isolate model parity across sample rates
+//!   and oversampling rather than providing an independent filter oracle.
+//! - **CabSim:** uses a direct time-domain FIR reference over the artifact's
+//!   IR-free output; steady-state alignment assumes equal partition size and
+//!   does not independently certify resampler group delay.
+//!
 //! # Reference resampling pipeline (`host_sr ≠ model_sr`)
 //!
 //! The stress signal is generated at the model's native rate (48 kHz) and the
@@ -692,19 +704,12 @@ fn run_multi_rate_parity(
         "  Calibration: input_mult_adj={input_mult_adj:.6}, output_mult_adj={output_mult_adj:.6}"
     );
 
-    struct TempDirGuard(std::path::PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
     let model_sr = get_model_sample_rate(&model_path);
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "nam_plug_clap_parity_{}_{model_name}_{model_sr}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&tmp_dir).ok();
-    let _tmp_dir_guard = TempDirGuard(tmp_dir.clone());
+    let _tmp_dir_guard = crate::common::temp_dir::UniqueTempDir::new(&format!(
+        "nam_plug_clap_parity_{model_name}_{model_sr}"
+    ))
+    .expect("create unique parity temp dir");
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
 
     // Oracle capability probe (E-D.1): the render tool rejects unsupported
     // topologies before any real signal is rendered. Probe with silence so a
@@ -982,19 +987,12 @@ fn run_oversample_parity(model_name: &str, factor: OversampleFactor) {
             &model_path,
         );
     let stress = generate_stress_signal(model_sr as f64, 0.5);
-    struct TempDirGuard(std::path::PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "nam_plug_clap_parity_os_{}_{}",
-        std::process::id(),
+    let _tmp_dir_guard = crate::common::temp_dir::UniqueTempDir::new(&format!(
+        "nam_plug_clap_parity_os_{}",
         factor.multiplier()
-    ));
-    std::fs::create_dir_all(&tmp_dir).ok();
-    let _tmp_dir_guard = TempDirGuard(tmp_dir.clone());
+    ))
+    .expect("create unique parity OS temp dir");
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
 
     let mult = factor.multiplier();
     let scaled_input: Vec<f32> = stress.iter().map(|s| s * input_mult_adj).collect();
@@ -1205,7 +1203,9 @@ fn test_clap_parity_cabsim() {
     );
 
     let ir = synthetic_cab_ir();
-    let ir_path = std::env::temp_dir().join("nam_plug_cabsim_parity_ir.wav");
+    let tmp_dir = crate::common::temp_dir::UniqueTempDir::new("nam_plug_cabsim_parity_ir")
+        .expect("create unique temp dir");
+    let ir_path = tmp_dir.path().join("parity_ir.wav");
     write_wav_mono(&ir_path, &ir, model_sr);
 
     // Warm-up prefix: gives the asynchronous IR load time to land before the
@@ -1416,16 +1416,9 @@ fn test_clap_parity_asymmetric_stereo() {
     let right = generate_stress_signal_right(HOST_SR, DURATION);
     assert_eq!(left.len(), right.len());
 
-    struct TempDirGuard(std::path::PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let tmp_dir =
-        std::env::temp_dir().join(format!("nam_plug_clap_parity_asym_{}", std::process::id()));
-    std::fs::create_dir_all(&tmp_dir).ok();
-    let _tmp_dir_guard = TempDirGuard(tmp_dir.clone());
+    let _tmp_dir_guard = crate::common::temp_dir::UniqueTempDir::new("nam_plug_clap_parity_asym")
+        .expect("create unique parity asym temp dir");
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
 
     let render_side = |label: &str, samples: &[f32]| -> Vec<f32> {
         let scaled: Vec<f32> = samples.iter().map(|s| s * input_mult_adj).collect();

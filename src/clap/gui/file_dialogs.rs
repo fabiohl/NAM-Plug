@@ -11,16 +11,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Spawns a model file-picker dialog in a background thread.
 ///
-/// All outcomes (selected, cancelled by user, timed out) set `pending_model`
-/// and call `host_static.request_callback()` so `housekeeping()` always
-/// processes the result — preventing stale `ui_dialog_open`/`ui_loading` flags.
+/// The OS picker (`rfd::FileDialog::pick_file`) is blocking and exposes no
+/// programmatic cancellation or deadline: this function does **not** enforce a
+/// timeout. When the picker completes (selected or cancelled by the user), it
+/// sets `pending_model` and calls `host_static.request_callback()` so
+/// `housekeeping()` clears `ui_dialog_open`/`ui_loading`.
 ///
 /// Teardown safety: if the plugin is destroyed while the picker is open (`alive_fence`
 /// drops), the outcome is **discarded**: the path is never written to
 /// `pending_model` and the host is never notified — `request_callback` on a
 /// destroyed instance would be a use-after-free in the host event loop.
 ///
-/// Returns the thread handle so the main thread can join it on teardown.
+/// Returns the thread handle so the main thread can join it on teardown (or pin
+/// the module with `RTLD_NODELETE` if an OS portal refuses to exit).
 pub(crate) fn spawn_file_dialog(
     state: Arc<DialogSharedState>,
     host: GuiHostBridge,

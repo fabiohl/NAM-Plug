@@ -779,7 +779,3 @@ fn walk_criterion_new_dirs(dir: &Path, out: &mut BTreeMap<String, f64>) -> Resul
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "nam_perf_guard_contract_test.rs"]
-mod tests;

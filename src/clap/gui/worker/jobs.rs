@@ -100,6 +100,9 @@ pub(crate) struct GuiWindowJob {
     pub(crate) shared_arc: Arc<GuiSharedState>,
     /// Host bridge for this plugin instance (fence-gated host calls).
     pub(crate) host: crate::clap::gui::GuiHostBridge,
+    /// Caller cancellation flag set if `open_window()` times out before taking
+    /// ownership of the created window generation.
+    pub(crate) cancelled: Arc<AtomicBool>,
 }
 
 /// Command sent from any host main thread to the shared GUI worker.

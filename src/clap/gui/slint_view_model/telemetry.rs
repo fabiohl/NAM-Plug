@@ -86,8 +86,37 @@ fn resolve_param_indication(bits: u8, packed_color: u32) -> (i32, slint::Color) 
 /// 0.0 meter fraction.
 const SILENCE_PEAK_AMP: f32 = 3.162_277_7e-5; // 10^(−90/20)
 
+/// Returns a bit-level signature of the calibration fields inside model
+/// metadata so changes to `input_level_dbu`, `output_level_dbu`, or `loudness`
+/// invalidate the readout even when presence flags stay identical.
+#[inline]
+pub(super) fn cal_meta_signature(
+    meta: Option<&crate::clap::plugin::NamModelMetadata>,
+) -> (Option<u32>, Option<u32>, Option<u32>) {
+    let norm = |v: f32| {
+        if v == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            v.to_bits()
+        }
+    };
+    match meta {
+        Some(m) => (
+            m.input_level_dbu.map(norm),
+            m.output_level_dbu.map(norm),
+            m.loudness.map(norm),
+        ),
+        None => (None, None, None),
+    }
+}
+
 #[inline]
 fn update_peak_ballistics(raw: f32, current: &mut f32, hold: &mut f32, timer: &mut u32) {
+    let raw = if raw.is_finite() && raw > 0.0 {
+        raw
+    } else {
+        0.0
+    };
     if raw > *current {
         *current = raw;
     } else {
@@ -160,6 +189,8 @@ pub(crate) struct SlintViewModelInner {
     pub(super) last_input_cal_level: f32,
     pub(super) last_output_mode: u32,
     pub(super) last_cal_flags: (bool, bool, bool),
+    pub(super) last_cal_meta_sig: (Option<u32>, Option<u32>, Option<u32>),
+    pub(super) cal_readout_dirty: bool,
     pub(super) last_model_name: String,
     pub(super) last_model_arch: String,
     pub(super) last_ir_path: Option<String>,
@@ -260,6 +291,9 @@ impl SlintViewModelInner {
     }
 
     fn read_param_indication(&self, idx: usize) -> (i32, slint::Color) {
+        use crate::clap::extensions::param_indication::{
+            INDICATION_AUTOMATING, INDICATION_OVERRIDING,
+        };
         let bits = self
             .shared
             .cold
@@ -267,13 +301,21 @@ impl SlintViewModelInner {
             .get(idx)
             .map(|a| a.load(Ordering::Relaxed))
             .unwrap_or(0);
-        let packed_color = self
-            .shared
-            .cold
-            .param_indication_color
-            .get(idx)
-            .map(|a| a.load(Ordering::Relaxed))
-            .unwrap_or(0);
+        let packed_color = if bits & (INDICATION_OVERRIDING | INDICATION_AUTOMATING) != 0 {
+            self.shared
+                .cold
+                .param_indication_color
+                .get(idx)
+                .map(|a| a.load(Ordering::Relaxed))
+                .unwrap_or(0)
+        } else {
+            self.shared
+                .cold
+                .param_indication_mapping_color
+                .get(idx)
+                .map(|a| a.load(Ordering::Relaxed))
+                .unwrap_or(0)
+        };
         resolve_param_indication(bits, packed_color)
     }
 
@@ -556,6 +598,7 @@ impl SlintViewModelInner {
             self.window.set_input_calibration_level_dbu(cal_level);
             self.window
                 .set_input_calibration_text(format_cal_dbu_text(cal_level).into());
+            self.cal_readout_dirty = true;
             self.refresh_calibration_readout(cal_level);
         }
 
@@ -572,14 +615,31 @@ impl SlintViewModelInner {
         }
     }
 
-    /// Refreshes the transparent calibration badge (`Model dBu | ADC dBu → Δ dB`).
-    fn refresh_calibration_readout(&self, adc_dbu: f32) {
-        let Ok(guard) = self.shared.cold.ui_model_metadata.try_lock() else {
-            return;
-        };
-        let (text, warn) = format_cal_readout(guard.as_ref(), adc_dbu);
+    /// Applies the transparent calibration badge (`Model dBu | ADC dBu → Δ dB`)
+    /// using an already-acquired metadata reference (no re-entrant locking).
+    fn apply_calibration_readout(
+        &self,
+        meta: Option<&crate::clap::plugin::NamModelMetadata>,
+        adc_dbu: f32,
+    ) {
+        let (text, warn) = format_cal_readout(meta, adc_dbu);
         self.window.set_calibration_readout(text.into());
         self.window.set_calibration_readout_warn(warn);
+    }
+
+    /// Refreshes the transparent calibration badge (`Model dBu | ADC dBu → Δ dB`).
+    /// Leaves `cal_readout_dirty` set when the metadata mutex is contended so the
+    /// next telemetry tick retries automatically.
+    fn refresh_calibration_readout(&mut self, adc_dbu: f32) {
+        let Ok(guard) = self.shared.cold.ui_model_metadata.try_lock() else {
+            self.cal_readout_dirty = true;
+            return;
+        };
+        let meta = guard.as_ref();
+        self.last_cal_flags = extract_cal_flags(meta);
+        self.last_cal_meta_sig = cal_meta_signature(meta);
+        self.apply_calibration_readout(meta, adc_dbu);
+        self.cal_readout_dirty = false;
     }
 
     fn sync_model_and_cab_status(&mut self) {
@@ -625,14 +685,21 @@ impl SlintViewModelInner {
                 self.last_model_arch = current_arch.clone();
                 self.window.set_model_arch(current_arch.into());
             }
-            let cal_flags = extract_cal_flags(meta_guard.as_ref());
-            if self.last_cal_flags != cal_flags {
-                self.last_cal_flags = cal_flags;
-                self.window.set_has_input_cal_meta(cal_flags.0);
-                self.window.set_has_output_cal_meta(cal_flags.1);
-                self.window.set_has_loudness_meta(cal_flags.2);
+            let meta = meta_guard.as_ref();
+            let cal_flags = extract_cal_flags(meta);
+            let meta_sig = cal_meta_signature(meta);
+            let flags_changed = self.last_cal_flags != cal_flags;
+            if flags_changed || self.last_cal_meta_sig != meta_sig || self.cal_readout_dirty {
+                if flags_changed {
+                    self.last_cal_flags = cal_flags;
+                    self.window.set_has_input_cal_meta(cal_flags.0);
+                    self.window.set_has_output_cal_meta(cal_flags.1);
+                    self.window.set_has_loudness_meta(cal_flags.2);
+                }
+                self.last_cal_meta_sig = meta_sig;
                 let level = self.window.get_input_calibration_level_dbu();
-                self.refresh_calibration_readout(level);
+                self.apply_calibration_readout(meta, level);
+                self.cal_readout_dirty = false;
             }
         }
 

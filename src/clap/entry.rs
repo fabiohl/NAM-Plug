@@ -51,12 +51,16 @@ impl Drop for NamEntry {
     }
 }
 
-/// Validates whether the CPU supports all mandatory hardware extensions required by NAM-Plug.
+/// Best-effort runtime check of the `x86-64-v3` ISA extensions.
 ///
-/// Under the x86-64-v3 baseline, the mandatory extensions are:
-/// - AVX2
-/// - FMA
-/// - BMI2
+/// **Important limitation:** because the crate and its dependencies are built
+/// unconditionally with `-Ctarget-cpu=x86-64-v3` (`.cargo/config.toml`),
+/// `x86-64-v3` is a **pre-load requirement**. On an incompatible CPU, the
+/// loader or compiler-generated code may execute an unsupported instruction
+/// (raising `SIGILL`) before `Entry::new` runs, and compile-time target
+/// features may constant-fold `is_x86_feature_detected!` checks. A clean
+/// rejection via `EntryLoadError` is therefore **not guaranteed** without a
+/// separate baseline-compiled trampoline binary.
 ///
 /// Accepts a feature probe closure `has_feature` to allow deterministic unit testing of error paths.
 pub fn validate_cpu_features_with<F>(has_feature: F) -> Result<(), String>

@@ -271,3 +271,252 @@ proptest! {
         );
     }
 }
+
+/// Real-model event contract test (non-trivial `lstm.nam` + sine stimulus):
+/// 1. Equal-offset and boundary events apply identically to sequential processing.
+/// 2. Exceeding `MAX_SCHEDULED_EVENTS` (4096) raises `RT_STATUS_SPSC_DRAIN_TRUNCATED`
+///    explicitly while keeping audio finite and non-silent.
+/// 3. Sensitivity control: omitting an intermediate or final event produces a
+///    measurably different output.
+#[test]
+fn t10_1_v10_real_model_event_automation_and_overflow_sensitivity() {
+    use clack_common::events::Pckn;
+    use clack_common::events::event_types::ParamValueEvent;
+    use clack_common::utils::ClapId;
+    use clack_extensions::state::PluginState;
+    use nam_plug::clap::extensions::params::{PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN};
+    use neural_amp_modeler_rs::common::spsc::RT_STATUS_SPSC_DRAIN_TRUNCATED;
+
+    let model = test_util::model_path("lstm.nam");
+    assert!(model.exists(), "lstm.nam fixture missing");
+    let model_hash = test_util::asset_hash(&model);
+
+    let make_loaded = || {
+        let (entry, host, mut instance) = test_util::make_test_plugin();
+        let envelope = serde_json::json!({
+            "version": 4,
+            "params": {
+                "input_gain_db": 0.0,
+                "output_gain_db": 0.0,
+                "gate_threshold_db": -90.0,
+                "model_path": model.to_string_lossy(),
+                "model_hash": model_hash,
+                "ir_path": null,
+                "ir_hash": null,
+                "bypass": false,
+            },
+            "ir_level_policy": "loudness-normalized",
+            "cab_bypass": false,
+            "dc_blocker": true,
+            "gate_active": false,
+            "output_limit": "Off",
+            "gate_profile": false,
+        });
+        let bytes = serde_json::to_vec(&envelope).expect("serialize envelope");
+        let state_ext = instance
+            .plugin_handle()
+            .get_extension::<PluginState>()
+            .expect("PluginState");
+        let handle = instance.plugin_handle();
+        state_ext
+            .load(&handle, &mut bytes.as_slice())
+            .expect("state load");
+        (entry, host, instance)
+    };
+
+    const N: usize = 256;
+    let mut in_l = vec![0.0f32; N];
+    let mut in_r = vec![0.0f32; N];
+    for i in 0..N {
+        let t = i as f32 / 48000.0;
+        in_l[i] = 0.4 * (2.0 * std::f32::consts::PI * 220.0 * t).sin();
+        in_r[i] = 0.3 * (2.0 * std::f32::consts::PI * 330.0 * t).sin();
+    }
+
+    let warm = |started: &mut StartedPluginAudioProcessor<test_util::TestHost>| {
+        let mut ol = vec![0.0f32; N];
+        let mut or = vec![0.0f32; N];
+        for _ in 0..4 {
+            let mut il = in_l.clone();
+            let mut ir = in_r.clone();
+            process_block(
+                started,
+                &mut il,
+                &mut ir,
+                &mut ol,
+                &mut or,
+                &InputEvents::empty(),
+            );
+        }
+    };
+
+    // ── A. Full automation sequence (equal offset + boundaries + final step) ──
+    let (_e1, _h1, mut inst_full) = make_loaded();
+    let mut s_full = activate_plugin(&mut inst_full, N as u32);
+    warm(&mut s_full);
+    let mut full_ev = EventBuffer::new();
+    full_ev.push(&ParamValueEvent::new(
+        0,
+        ClapId::new(PARAM_INPUT_GAIN),
+        Pckn::match_all(),
+        -6.0,
+    ));
+    full_ev.push(&ParamValueEvent::new(
+        0,
+        ClapId::new(PARAM_OUTPUT_GAIN),
+        Pckn::match_all(),
+        3.0,
+    ));
+    full_ev.push(&ParamValueEvent::new(
+        64,
+        ClapId::new(PARAM_INPUT_GAIN),
+        Pckn::match_all(),
+        9.0,
+    ));
+    full_ev.push(&ParamValueEvent::new(
+        192,
+        ClapId::new(PARAM_OUTPUT_GAIN),
+        Pckn::match_all(),
+        -12.0,
+    ));
+    let mut full_l = vec![0.0f32; N];
+    let mut full_r = vec![0.0f32; N];
+    process_block(
+        &mut s_full,
+        &mut in_l.clone(),
+        &mut in_r.clone(),
+        &mut full_l,
+        &mut full_r,
+        &InputEvents::from_buffer(&full_ev),
+    );
+    inst_full.deactivate(s_full.stop_processing());
+
+    let rms_full: f32 = (full_l.iter().map(|s| s * s).sum::<f32>() / N as f32).sqrt();
+    assert!(
+        rms_full > 1e-4,
+        "real model output must be non-silent: {rms_full}"
+    );
+    assert!(
+        full_l.iter().chain(full_r.iter()).all(|s| s.is_finite()),
+        "automated real-model output must be finite"
+    );
+
+    // ── B. Sensitivity: drop intermediate event (offset 64) ──
+    let (_e2, _h2, mut inst_drop_mid) = make_loaded();
+    let mut s_mid = activate_plugin(&mut inst_drop_mid, N as u32);
+    warm(&mut s_mid);
+    let mut mid_ev = EventBuffer::new();
+    mid_ev.push(&ParamValueEvent::new(
+        0,
+        ClapId::new(PARAM_INPUT_GAIN),
+        Pckn::match_all(),
+        -6.0,
+    ));
+    mid_ev.push(&ParamValueEvent::new(
+        0,
+        ClapId::new(PARAM_OUTPUT_GAIN),
+        Pckn::match_all(),
+        3.0,
+    ));
+    mid_ev.push(&ParamValueEvent::new(
+        192,
+        ClapId::new(PARAM_OUTPUT_GAIN),
+        Pckn::match_all(),
+        -12.0,
+    ));
+    let mut mid_l = vec![0.0f32; N];
+    let mut mid_r = vec![0.0f32; N];
+    process_block(
+        &mut s_mid,
+        &mut in_l.clone(),
+        &mut in_r.clone(),
+        &mut mid_l,
+        &mut mid_r,
+        &InputEvents::from_buffer(&mid_ev),
+    );
+    inst_drop_mid.deactivate(s_mid.stop_processing());
+    assert!(
+        max_abs_diff(&full_l, &mid_l) > 1e-3,
+        "omitting intermediate event at offset 64 must measurably change audio"
+    );
+
+    // ── C. Sensitivity: drop final event (offset 192) ──
+    let (_e3, _h3, mut inst_drop_end) = make_loaded();
+    let mut s_end = activate_plugin(&mut inst_drop_end, N as u32);
+    warm(&mut s_end);
+    let mut end_ev = EventBuffer::new();
+    end_ev.push(&ParamValueEvent::new(
+        0,
+        ClapId::new(PARAM_INPUT_GAIN),
+        Pckn::match_all(),
+        -6.0,
+    ));
+    end_ev.push(&ParamValueEvent::new(
+        0,
+        ClapId::new(PARAM_OUTPUT_GAIN),
+        Pckn::match_all(),
+        3.0,
+    ));
+    end_ev.push(&ParamValueEvent::new(
+        64,
+        ClapId::new(PARAM_INPUT_GAIN),
+        Pckn::match_all(),
+        9.0,
+    ));
+    let mut end_l = vec![0.0f32; N];
+    let mut end_r = vec![0.0f32; N];
+    process_block(
+        &mut s_end,
+        &mut in_l.clone(),
+        &mut in_r.clone(),
+        &mut end_l,
+        &mut end_r,
+        &InputEvents::from_buffer(&end_ev),
+    );
+    inst_drop_end.deactivate(s_end.stop_processing());
+    assert!(
+        max_abs_diff(&full_l, &end_l) > 1e-3,
+        "omitting final event at offset 192 must measurably change audio"
+    );
+
+    // ── D. Excess policy: 4100 events (> MAX_SCHEDULED_EVENTS=4096) flags truncation ──
+    let (_e4, _h4, mut inst_ovf) = make_loaded();
+    let mut s_ovf = activate_plugin(&mut inst_ovf, N as u32);
+    warm(&mut s_ovf);
+    let mut ovf_ev = EventBuffer::new();
+    for i in 0..4100usize {
+        let offset = (i * (N - 1) / 4099) as u32;
+        let val = -3.0 + (i % 12) as f64 * 0.5;
+        ovf_ev.push(&ParamValueEvent::new(
+            offset,
+            ClapId::new(PARAM_INPUT_GAIN),
+            Pckn::match_all(),
+            val,
+        ));
+    }
+    let mut ovf_l = vec![0.0f32; N];
+    let mut ovf_r = vec![0.0f32; N];
+    process_block(
+        &mut s_ovf,
+        &mut in_l.clone(),
+        &mut in_r.clone(),
+        &mut ovf_l,
+        &mut ovf_r,
+        &InputEvents::from_buffer(&ovf_ev),
+    );
+    assert!(
+        ovf_l.iter().chain(ovf_r.iter()).all(|s| s.is_finite()),
+        "overflowed event block must remain finite"
+    );
+    inst_ovf.deactivate(s_ovf.stop_processing());
+    let shared_ovf = test_util::extract_shared(&mut inst_ovf);
+    // SAFETY: `extract_shared` returns the live `NamClapShared` owned by `inst_ovf`, which stays alive for the rest of this block.
+    let overflow_flagged = unsafe { &*shared_ovf }
+        .cold
+        .rt_status
+        .check_flag(RT_STATUS_SPSC_DRAIN_TRUNCATED);
+    assert!(
+        overflow_flagged,
+        "exceeding MAX_SCHEDULED_EVENTS (4096) must latch RT_STATUS_SPSC_DRAIN_TRUNCATED"
+    );
+}

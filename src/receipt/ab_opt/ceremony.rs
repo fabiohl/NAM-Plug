@@ -100,22 +100,27 @@ pub fn derive_provenance(dir: &Path, bench_core: Option<&str>) -> CeremonyProven
         .args(["rev-parse", "HEAD"])
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
 
+    // Fail closed: if git status fails or returns non-zero, treat the tree as dirty.
     let git_dirty = std::process::Command::new("git")
         .args(["status", "--porcelain"])
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
+        .unwrap_or(true);
 
     let cargo_lock_sha256 = std::process::Command::new("sha256sum")
         .arg("Cargo.lock")
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .and_then(|s| s.split_whitespace().next().map(|h| h.to_string()))
         .unwrap_or_else(|| "unknown".to_string());

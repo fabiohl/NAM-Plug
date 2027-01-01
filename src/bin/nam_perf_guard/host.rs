@@ -166,10 +166,8 @@ pub(crate) fn apply_bench_rt_hardening() {
     }
 }
 
-pub(crate) fn irqs_sharing_core(core: usize) -> Vec<String> {
-    let Ok(entries) = fs::read_dir("/proc/irq") else {
-        return Vec::new();
-    };
+pub(crate) fn irqs_sharing_core(core: usize) -> Option<Vec<String>> {
+    let entries = fs::read_dir("/proc/irq").ok()?;
     let mut sharing = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -189,7 +187,7 @@ pub(crate) fn irqs_sharing_core(core: usize) -> Vec<String> {
         }
     }
     sharing.sort_by_key(|irq| irq.parse::<usize>().unwrap_or(usize::MAX));
-    sharing
+    Some(sharing)
 }
 
 pub(crate) fn probe_host() -> HostEnvironment {
@@ -216,15 +214,11 @@ pub(crate) fn probe_host() -> HostEnvironment {
     });
 
     let (irq_isolation, irqs_sharing_bench_core) = match bench_core {
-        Some(core) => {
-            let sharing = irqs_sharing_core(core);
-            let status = if sharing.is_empty() {
-                "isolated"
-            } else {
-                "shared"
-            };
-            (status.to_string(), sharing)
-        }
+        Some(core) => match irqs_sharing_core(core) {
+            Some(sharing) if sharing.is_empty() => ("isolated".to_string(), sharing),
+            Some(sharing) => ("shared".to_string(), sharing),
+            None => ("unknown".to_string(), Vec::new()),
+        },
         None => ("unknown".to_string(), Vec::new()),
     };
 
@@ -260,6 +254,8 @@ pub(crate) fn host_degradation_reasons(host: &HostEnvironment) -> Vec<String> {
                     core,
                     host.irqs_sharing_bench_core.len()
                 ));
+            } else if host.irq_isolation != "isolated" {
+                reasons.push(format!("irq_isolation_unknown:{core}"));
             }
         }
         None => reasons.push("bench_core_unresolved".to_string()),

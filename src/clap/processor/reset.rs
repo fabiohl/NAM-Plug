@@ -194,6 +194,11 @@ impl<'a> NamClapProcessor<'a> {
             self.cached_gate_params = GateParams::default();
             self.gate_dirty = true;
             self.musical_gate.reset();
+
+            // 13. Post-processing temporal filters: clear DC blocker history
+            //     and output safety limiter envelope/lookahead state.
+            self.dc_blocker.reset();
+            self.output_limiter.reset();
         }));
         if let Err(err) = result {
             self.latch_poisoned();

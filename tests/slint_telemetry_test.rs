@@ -184,4 +184,74 @@ fn test_telemetry_timer_cadence_and_ballistics() {
 
     // The synthetic sequence keeps the cadence at the calibrated 60 Hz rate.
     assert_eq!(vm.telemetry_period(), TELEMETRY_PERIOD_FULL);
+
+    // ── Phase 4: V31 calibration readout convergence & +inf meter guard ──
+    let make_meta = |dbu: f32| nam_plug::clap::plugin::NamModelMetadata {
+        architecture: "LSTM".to_string(),
+        topology: "1x1".to_string(),
+        sample_rate: 48_000,
+        modeled_by: None,
+        gear_make: None,
+        gear_model: None,
+        gear_type: None,
+        tone_type: None,
+        date: None,
+        input_level_dbu: Some(dbu),
+        output_level_dbu: None,
+        loudness: None,
+    };
+
+    // 4a. Initial model with input_level_dbu = 12.0 dBu.
+    *shared.cold.ui_model_metadata.lock().unwrap() = Some(make_meta(12.0));
+    vm.tick_telemetry();
+    let r1 = window.get_calibration_readout().to_string();
+    assert!(
+        r1.contains("12.0"),
+        "expected readout to include 12.0 dBu, got: {r1}"
+    );
+
+    // 4b. Replace metadata with identical flags but DIFFERENT input_level_dbu (18.0 dBu).
+    *shared.cold.ui_model_metadata.lock().unwrap() = Some(make_meta(18.0));
+    vm.tick_telemetry();
+    let r2 = window.get_calibration_readout().to_string();
+    assert!(
+        r2.contains("18.0"),
+        "same-flag metadata swap must update readout to 18.0 dBu, got: {r2}"
+    );
+
+    // 4c. Lock contention during ADC level change must retry on the next tick.
+    {
+        let _held = shared.cold.ui_model_metadata.lock().unwrap();
+        shared
+            .ui_to_rt
+            .param_input_calibration_level
+            .store(15.0f32.to_bits(), Ordering::Relaxed);
+        vm.tick_telemetry();
+    }
+    vm.tick_telemetry();
+    let r3 = window.get_calibration_readout().to_string();
+    assert!(
+        r3.contains("15.0") && r3.contains("18.0"),
+        "readout must converge after lock contention clears, got: {r3}"
+    );
+
+    // 4d. Removing metadata clears readout cleanly.
+    *shared.cold.ui_model_metadata.lock().unwrap() = None;
+    vm.tick_telemetry();
+    let r4 = window.get_calibration_readout().to_string();
+    assert!(
+        r4.contains("No metadata"),
+        "cleared metadata must show fallback readout, got: {r4}"
+    );
+
+    // 4e. Defensive +inf guard in peak ballistics: meter must stay finite and recover.
+    shared
+        .rt_to_ui
+        .ui_peak_l
+        .store(f32::INFINITY.to_bits(), Ordering::Relaxed);
+    vm.tick_telemetry();
+    assert!(
+        window.get_peak_l().is_finite() && window.get_peak_hold_l().is_finite(),
+        "peak meters must stay finite even if +inf bit pattern appears in atomic"
+    );
 }

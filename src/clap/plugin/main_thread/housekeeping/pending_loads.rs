@@ -190,13 +190,13 @@ impl<'a> NamClapMainThread<'a> {
             .store(true, Ordering::Relaxed);
 
         if let ModelRequestOrigin::Preset { location, load_key } = origin {
-            notify_preset_error(
-                &self.host,
-                location,
-                load_key.as_deref(),
-                e.error_code() as i32,
-                &err_msg,
-            );
+            let code_str = e.error_code().code();
+            let preset_msg = if err_msg.contains(code_str) {
+                err_msg.clone()
+            } else {
+                format!("[{code_str}] {err_msg}")
+            };
+            notify_preset_error(&self.host, location, load_key.as_deref(), 0, &preset_msg);
         }
 
         log::error!("Failed to load model: {e:?}");

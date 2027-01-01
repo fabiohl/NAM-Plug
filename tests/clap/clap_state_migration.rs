@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
+use clack_extensions::params::PluginParams;
 use clack_extensions::state::PluginState;
 use clack_host::prelude::*;
-use nam_plug::clap::plugin::NamClapPlugin;
+use nam_plug::clap::extensions::params::{
+    PARAM_ACTIVE_MODEL, PARAM_BYPASS, PARAM_GATE_THRESH, PARAM_INPUT_GAIN, PARAM_OUTPUT_GAIN,
+};
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -57,35 +60,17 @@ fn create_plugin_instance() -> PluginInstance<TestHost> {
     .expect("Failed to instantiate plugin")
 }
 
-/// Returns a validated (non-null, aligned) pointer to the plugin's `NamClapShared`.
-///
-/// Raw pointer (not a reference) so callers can keep using `instance`; they must
-/// dereference it only while the instance is alive.
-///
-/// The plugin is loaded from a separately compiled `.so`, while this test
-/// reinterprets its `PluginWrapper<NamClapPlugin>` with the layout of the test
-/// binary's own copy of the types (unstable `repr(Rust)`). A stale artifact or
-/// mismatched build flags yields a garbage pointer (observed: ASCII bytes as
-/// address); fail early with a clear diagnostic instead of undefined behavior.
-fn plugin_shared(
-    instance: &mut PluginInstance<TestHost>,
-) -> *const nam_plug::clap::plugin::NamClapShared {
-    let raw_plugin_ptr = instance.plugin_handle().as_raw_ptr();
-    // SAFETY: `raw_plugin_ptr` is the live plugin handle from this test's instance; `PluginWrapper::handle` invokes the closure synchronously while the instance stays alive, and the returned raw pointer is only dereferenced while that instance remains in scope.
-    let shared_ptr = unsafe {
-        clack_plugin::extensions::wrapper::PluginWrapper::<NamClapPlugin>::handle(
-            raw_plugin_ptr,
-            |wrapper| Ok(wrapper.shared() as *const nam_plug::clap::plugin::NamClapShared),
-        )
-        .expect("Failed to obtain plugin wrapper")
-    };
-    assert!(
-        !shared_ptr.is_null() && shared_ptr.is_aligned(),
-        "NamClapShared pointer {shared_ptr:p} is null or misaligned: the loaded .so is likely \
-         stale or built with a different layout than this test binary. Rebuild the CLAP \
-         artifact (cargo build --release) and re-run."
-    );
-    shared_ptr
+/// Reads a parameter value strictly through the public CLAP `params` ABI
+/// (no private Rust layout casts across the loaded `.so` boundary).
+fn get_param_value(instance: &mut PluginInstance<TestHost>, param_id: u32) -> f64 {
+    let params_ext = instance
+        .plugin_handle()
+        .get_extension::<PluginParams>()
+        .expect("PluginParams extension not found");
+    let handle = instance.plugin_handle();
+    params_ext
+        .get_value(&handle, ClapId::new(param_id))
+        .unwrap_or_else(|| panic!("Failed to read param {param_id} via CLAP ABI"))
 }
 
 #[test]
@@ -106,44 +91,10 @@ fn test_integration_v0_legacy_load() {
             .expect("Failed to load v0 state");
     }
 
-    // Verify that internal state on the main thread was properly updated and migrated
-    // SAFETY: validated by `plugin_shared`; `instance` outlives `shared`.
-    let shared = unsafe { &*plugin_shared(&mut instance) };
-
-    assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_input_gain
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        3.0
-    );
-    assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_output_gain
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        -6.0
-    );
-    assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_gate_thresh
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        -50.0
-    );
-    assert_eq!(
-        shared
-            .ui_to_rt
-            .param_bypass
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
+    assert_eq!(get_param_value(&mut instance, PARAM_INPUT_GAIN), 3.0);
+    assert_eq!(get_param_value(&mut instance, PARAM_OUTPUT_GAIN), -6.0);
+    assert_eq!(get_param_value(&mut instance, PARAM_GATE_THRESH), -50.0);
+    assert_eq!(get_param_value(&mut instance, PARAM_BYPASS), 1.0);
 }
 
 #[test]
@@ -154,28 +105,27 @@ fn test_integration_v1_round_trip() {
         .get_extension::<PluginState>()
         .expect("PluginState extension not found");
 
-    // 1. Modify atomic values on the plugin simulating user action
-    // SAFETY: validated by `plugin_shared`; `instance` outlives `shared`.
-    let shared = unsafe { &*plugin_shared(&mut instance) };
+    // 1. Load known state via public CLAP state ABI
+    let initial_json = r#"{
+        "version": 1,
+        "params": {
+            "input_gain_db": 1.5,
+            "output_gain_db": -2.0,
+            "gate_threshold_db": -65.0,
+            "model_path": null,
+            "model_basename": null,
+            "model_search_paths": [],
+            "bypass": false
+        }
+    }"#;
+    {
+        let handle = instance.plugin_handle();
+        state_ext
+            .load(&handle, &mut initial_json.as_bytes())
+            .expect("Failed to load initial v1 state");
+    }
 
-    shared
-        .ui_to_rt
-        .param_input_gain
-        .store(1.5f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    shared
-        .ui_to_rt
-        .param_output_gain
-        .store((-2.0f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
-    shared
-        .ui_to_rt
-        .param_gate_thresh
-        .store((-65.0f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
-    shared
-        .ui_to_rt
-        .param_bypass
-        .store(0, std::sync::atomic::Ordering::Relaxed);
-
-    // 2. Save state
+    // 2. Save state through the plugin's CLAP state ABI
     let mut output_buf = Vec::new();
     {
         let handle = instance.plugin_handle();
@@ -184,25 +134,28 @@ fn test_integration_v1_round_trip() {
             .expect("Failed to save state");
     }
 
-    // 3. Reset atomic values in the plugin
-    shared
-        .ui_to_rt
-        .param_input_gain
-        .store(0.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    shared
-        .ui_to_rt
-        .param_output_gain
-        .store(0.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    shared
-        .ui_to_rt
-        .param_gate_thresh
-        .store(0.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    shared
-        .ui_to_rt
-        .param_bypass
-        .store(1, std::sync::atomic::Ordering::Relaxed);
+    // 3. Overwrite parameters with distinct values via CLAP state ABI
+    let overwrite_json = r#"{
+        "version": 1,
+        "params": {
+            "input_gain_db": 0.0,
+            "output_gain_db": 0.0,
+            "gate_threshold_db": 0.0,
+            "model_path": null,
+            "model_basename": null,
+            "model_search_paths": [],
+            "bypass": true
+        }
+    }"#;
+    {
+        let handle = instance.plugin_handle();
+        state_ext
+            .load(&handle, &mut overwrite_json.as_bytes())
+            .expect("Failed to overwrite state");
+    }
+    assert_eq!(get_param_value(&mut instance, PARAM_BYPASS), 1.0);
 
-    // 4. Load saved state
+    // 4. Restore the saved blob
     {
         let handle = instance.plugin_handle();
         state_ext
@@ -210,48 +163,15 @@ fn test_integration_v1_round_trip() {
             .expect("Failed to load saved state");
     }
 
-    // 5. Verify that values were properly restored
+    // 5. Verify values were properly restored strictly via public CLAP ABI
+    assert_eq!(get_param_value(&mut instance, PARAM_INPUT_GAIN), 1.5);
+    assert_eq!(get_param_value(&mut instance, PARAM_OUTPUT_GAIN), -2.0);
+    assert_eq!(get_param_value(&mut instance, PARAM_GATE_THRESH), -65.0);
+    assert_eq!(get_param_value(&mut instance, PARAM_BYPASS), 0.0);
     assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_input_gain
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        1.5
-    );
-    assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_output_gain
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        -2.0
-    );
-    assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_gate_thresh
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        -65.0
-    );
-    assert_eq!(
-        shared
-            .ui_to_rt
-            .param_bypass
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0
-    );
-    assert_eq!(
-        shared
-            .cold
-            .model_load_counter
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "model_load_counter must remain 0 when restoring state without a model"
+        get_param_value(&mut instance, PARAM_ACTIVE_MODEL),
+        0.0,
+        "active model parameter must remain 0 when restoring state without a model"
     );
 }
 
@@ -286,41 +206,8 @@ fn test_integration_forward_v1_to_v2() {
             .expect("Failed to process future v2 envelope");
     }
 
-    // SAFETY: validated by `plugin_shared`; `instance` outlives `shared`.
-    let shared = unsafe { &*plugin_shared(&mut instance) };
-
-    assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_input_gain
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        4.5
-    );
-    assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_output_gain
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        -5.0
-    );
-    assert_eq!(
-        f32::from_bits(
-            shared
-                .ui_to_rt
-                .param_gate_thresh
-                .load(std::sync::atomic::Ordering::Relaxed)
-        ),
-        -60.0
-    );
-    assert_eq!(
-        shared
-            .ui_to_rt
-            .param_bypass
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0
-    );
+    assert_eq!(get_param_value(&mut instance, PARAM_INPUT_GAIN), 4.5);
+    assert_eq!(get_param_value(&mut instance, PARAM_OUTPUT_GAIN), -5.0);
+    assert_eq!(get_param_value(&mut instance, PARAM_GATE_THRESH), -60.0);
+    assert_eq!(get_param_value(&mut instance, PARAM_BYPASS), 0.0);
 }

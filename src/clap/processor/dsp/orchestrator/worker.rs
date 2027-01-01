@@ -132,15 +132,21 @@ pub(crate) struct ParamTarget<'p> {
     pub(crate) smoother_cal_in: &'p mut ParamSmoother,
     pub(crate) smoother_cal_out: &'p mut ParamSmoother,
     pub(crate) gate_dirty: &'p mut bool,
+    pub(crate) gate_active_enabled: &'p mut bool,
     pub(crate) gate_profile_enabled: &'p mut bool,
     pub(crate) gate_mode: &'p mut GateMode,
     pub(crate) musical_gate: &'p mut GateStage,
+    pub(crate) dc_blocker: &'p mut neural_amp_modeler_rs::dsp::dc_blocker::DcBlocker,
+    pub(crate) dc_blocker_enabled: &'p mut bool,
+    pub(crate) output_limiter: &'p mut neural_amp_modeler_rs::dsp::limiter::OutputLimiter,
     pub(crate) mod_input_gain: &'p mut f32,
     pub(crate) mod_output_gain: &'p mut f32,
     pub(crate) mod_gate_thresh: &'p mut f32,
     pub(crate) adaptive_compute: &'p mut AdaptiveCompute,
     pub(crate) rt_status: &'p RtStatusFlags,
     pub(crate) ui_to_rt: &'p UiToRt,
+    pub(crate) cold: &'p crate::clap::plugin::ColdShared,
+    pub(crate) ir_policy_rebuild_wanted: &'p mut bool,
     pub(crate) buffer_size: u32,
     pub(crate) pending_restart_os_factor: &'p AtomicU32,
     pub(crate) restart_wanted: &'p AtomicBool,
@@ -486,25 +492,33 @@ impl<'p> ParamTarget<'p> {
             }
             PARAM_IR_LEVEL_POLICY => {
                 let policy = IrLevelPolicy::from_u8(val.round().clamp(0.0, 4.0) as u8);
+                let encoded = policy.to_u8();
                 if publish {
                     self.ui_to_rt
                         .param_ir_level_policy
-                        .store(policy.to_u8(), Ordering::Relaxed);
+                        .store(encoded, Ordering::Relaxed);
+                    let prev = self.cold.ir_level_policy.swap(encoded, Ordering::Relaxed);
+                    if prev != encoded {
+                        self.cold
+                            .ui_ir_policy_rebuild_pending
+                            .store(true, Ordering::Release);
+                        *self.ir_policy_rebuild_wanted = true;
+                    }
                 }
                 None
             }
             PARAM_DC_BLOCKER => {
                 let on = bypass_f32_to_bool(val);
+                if on != *self.dc_blocker_enabled {
+                    *self.dc_blocker_enabled = on;
+                    self.dc_blocker.set_enabled(on);
+                }
                 if publish {
                     let prev = self
                         .ui_to_rt
                         .param_dc_blocker
                         .swap(u32::from(on), Ordering::Relaxed);
                     if prev != u32::from(on) {
-                        // The conditioning cache is refreshed from this atomic
-                        // on the next generation check; publish a generation
-                        // bump so a host event applied mid-process is not
-                        // delayed until some unrelated GUI interaction.
                         self.ui_to_rt
                             .gui_param_generation
                             .fetch_add(1, Ordering::Release);
@@ -514,6 +528,10 @@ impl<'p> ParamTarget<'p> {
             }
             PARAM_GATE_ACTIVE => {
                 let on = bypass_f32_to_bool(val);
+                if on != *self.gate_active_enabled {
+                    *self.gate_active_enabled = on;
+                    *self.gate_dirty = true;
+                }
                 if publish {
                     let prev = self
                         .ui_to_rt
@@ -548,7 +566,11 @@ impl<'p> ParamTarget<'p> {
             }
             PARAM_OUTPUT_LIMIT => {
                 let idx = val.round().clamp(0.0, 2.0) as u8;
-                let encoded = output_limit_to_u8(output_limit_from_u8(idx));
+                let policy = output_limit_from_u8(idx);
+                let encoded = output_limit_to_u8(policy);
+                if policy != self.output_limiter.policy() {
+                    self.output_limiter.set_policy(policy);
+                }
                 if publish {
                     let prev = self
                         .ui_to_rt

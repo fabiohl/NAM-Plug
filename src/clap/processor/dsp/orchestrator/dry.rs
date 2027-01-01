@@ -83,6 +83,7 @@ impl<'a> NamClapProcessor<'a> {
         );
 
         self.maybe_request_restart();
+        self.maybe_request_ir_policy_rebuild();
 
         self.process_telemetry(start_nanos);
 

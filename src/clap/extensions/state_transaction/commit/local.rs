@@ -180,6 +180,7 @@ pub(super) fn local_commit(
             calibration,
             gate_mode,
             cab_bypass,
+            publish_rt_atomics: true,
         },
     );
     store_conditioning_atomics(&main_thread.shared.ui_to_rt, conditioning);

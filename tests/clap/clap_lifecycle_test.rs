@@ -114,3 +114,77 @@ fn test_clap_lifecycle() {
     let stopped_processor = started_processor.stop_processing();
     plugin_instance.deactivate(stopped_processor);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn t9_1_real_so_unload_leaves_zero_plugin_threads() {
+    const CHILD_ENV: &str = "NAM_T9_1_UNLOAD_CHILD";
+    if std::env::var(CHILD_ENV).as_deref() == Ok("1") {
+        let artifact = super::artifact_validator::TestedArtifact::resolve_and_hash();
+        // SAFETY: `PluginEntry::load` dynamically loads the freshly built CLAP
+        // artifact for this isolated subprocess; we drop all instances and the
+        // entry before verifying zero plugin threads remain live.
+        let entry = unsafe {
+            PluginEntry::load(&artifact.path).expect("Failed to load plugin entry in subprocess")
+        };
+        let host_info = HostInfo::new(
+            "NAM-Plug Unload Test",
+            "NAM",
+            "https://github.com/fabiohl/NAM-Plug",
+            "0.1.0",
+        )
+        .expect("Failed to create HostInfo");
+        let mut instance = PluginInstance::<MyHost>::new(
+            |_| MyHostShared {
+                _restart_was_called: Arc::new(AtomicBool::new(false)),
+            },
+            |_| (),
+            &entry,
+            c"br.eti.fabiolima.nam-plug",
+            &host_info,
+        )
+        .expect("Failed to instantiate plugin");
+        let cfg = PluginAudioConfiguration {
+            sample_rate: 48000.0,
+            min_frames_count: 64,
+            max_frames_count: 256,
+        };
+        let stopped = instance.activate(|_, _| (), cfg).expect("activate");
+        let started = stopped.start_processing().expect("start_processing");
+        instance.deactivate(started.stop_processing());
+        drop(instance);
+        drop(entry);
+
+        let mut survivors = Vec::new();
+        for entry in std::fs::read_dir("/proc/self/task").expect("read /proc/self/task") {
+            let entry = entry.expect("task dir entry");
+            if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+                let name = comm.trim();
+                if name.starts_with("nam-slint-gui")
+                    || name.starts_with("nam-gui-reaper")
+                    || name.starts_with("nam-dialog-reaper")
+                    || name.starts_with("nam-model-loader")
+                {
+                    survivors.push(name.to_string());
+                }
+            }
+        }
+        assert!(
+            survivors.is_empty(),
+            "plugin threads survived unload: {survivors:?}"
+        );
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let status = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("clap_lifecycle_test::t9_1_real_so_unload_leaves_zero_plugin_threads")
+        .env(CHILD_ENV, "1")
+        .status()
+        .expect("spawn unload quiescence subprocess");
+    assert!(
+        status.success(),
+        "unload quiescence subprocess failed: {status:?}"
+    );
+}

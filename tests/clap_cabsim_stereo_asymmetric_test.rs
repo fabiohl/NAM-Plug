@@ -193,6 +193,15 @@ fn test_cabsim_stereo_asymmetric_inputs_channels_independent() {
     }
 
     // ── Assertions ──
+    assert!(
+        out2_l
+            .iter()
+            .chain(out2_r.iter())
+            .chain(out3_l.iter())
+            .chain(out3_r.iter())
+            .all(|s| s.is_finite()),
+        "stereo CabSim outputs must be finite before error metrics"
+    );
     // 1. Channel R must NOT be a copy of Channel L (regression check).
     let block2_diff = max_abs_diff(&out2_l, &out2_r);
     assert!(
@@ -306,6 +315,10 @@ fn test_cabsim_mono_input_bit_exact_with_reference() {
     let mut ref2 = vec![0.0f32; n];
     ref_adapter.process_block(&mut ref2, None);
 
+    assert!(
+        out2_l.iter().all(|s| s.is_finite()),
+        "mono CabSim output must be finite before error metrics"
+    );
     let diff = max_abs_diff(&out2_l, &ref2);
     assert!(
         diff < 1e-4,

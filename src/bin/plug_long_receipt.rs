@@ -115,7 +115,9 @@ fn print_help() {
     println!("  plug_long_receipt validate [--out <file>] [--strict]");
     println!("  plug_long_receipt verify-artifact --out <file> --artifact <path>");
     println!("  plug_long_receipt artifact-status --out <file> --expected-sha256 <hex>");
-    println!("  plug_long_receipt validate-clap-validator --path <report.json>");
+    println!(
+        "  plug_long_receipt validate-clap-validator --path <report.json> --list-tests <list.json> --version-file <ver.txt> --expected-version <ver> --artifact <abs-path>"
+    );
     println!("  plug_long_receipt build-env-audit [--project-dir <dir>]");
     println!(
         "  plug_long_receipt capture-compile --target-dir <dir> --out <file> [--project-dir <dir>] [--profile <name>] [--soname <name>] [--bolt-relocs] [--pgo-profile <path>]"

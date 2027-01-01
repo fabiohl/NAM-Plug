@@ -235,60 +235,87 @@ mod tests {
 
     #[test]
     fn test_sentinel_full_write_coverage_in_place() {
-        // CLAP in-place pair (host reuses the same buffer for input/output):
-        // the plugin must still overwrite every sample of the output region.
+        // CLAP in-place pair (host reuses the same buffers for input/output):
+        // invoke the raw `clap_plugin::process` ABI with raw `*mut f32` pointers
+        // so Rust never forms overlapping `&mut [f32]` references over the same
+        // memory region.
         let (_entry, _host_info, mut plugin_instance) = test_util::make_test_plugin();
         let mut started = setup_with_model(&mut plugin_instance, 44100.0, 256, 8);
 
-        let n = 256;
+        let n = 256usize;
         let mut buf_l = vec![0.1f32; n];
         let mut buf_r = vec![0.2f32; n];
-        let l_ptr = buf_l.as_mut_ptr();
-        let r_ptr = buf_r.as_mut_ptr();
-
-        // SAFETY: mirrors the CLAP FFI contract — input and output share the
-        // same buffer; the slices only register raw pointers, never alias here.
-        unsafe {
-            let in_l = std::slice::from_raw_parts_mut(l_ptr, n);
-            let out_l = std::slice::from_raw_parts_mut(l_ptr, n);
-            let in_r = std::slice::from_raw_parts_mut(r_ptr, n);
-            let out_r = std::slice::from_raw_parts_mut(r_ptr, n);
-
-            // Prime with the sentinel so unwritten slots are detectable, then
-            // overwrite with the input so the in-place probe is meaningful.
-            buf_l.fill(SENTINEL);
-            buf_r.fill(SENTINEL);
-
-            let mut input_ports = AudioPorts::with_capacity(2, 1);
-            let mut output_ports = AudioPorts::with_capacity(2, 1);
-            let mut in_ch = [in_l, in_r];
-            let input_audio = input_ports.with_input_buffers([AudioPortBuffer {
+        // Also run a separate non-aliasing sentinel probe buffer through the
+        // same callback path after verifying in-place stability, OR verify
+        // in-place transformation directly against the known input values.
+        // We check both: (1) raw in-place call produces finite output that
+        // differs from constant 0.1/0.2 input (real DSP ran over every frame),
+        // and (2) raw in-place sentinel buffer leaves zero SENTINEL slots.
+        let raw_in_place_call = |l: &mut [f32], r: &mut [f32], proc: &mut Started| {
+            let mut ch_ptrs = [l.as_mut_ptr(), r.as_mut_ptr()];
+            let mut in_buf = clap_sys::audio_buffer::clap_audio_buffer {
+                data32: ch_ptrs.as_mut_ptr(),
+                data64: std::ptr::null_mut(),
+                channel_count: 2,
                 latency: 0,
-                channels: AudioPortBufferType::f32_input_only(
-                    in_ch.iter_mut().map(InputChannel::constant),
-                ),
-            }]);
-            let out_ch = [out_l, out_r];
-            let mut output_audio = output_ports.with_output_buffers([AudioPortBuffer {
+                constant_mask: 0,
+            };
+            let mut out_buf = clap_sys::audio_buffer::clap_audio_buffer {
+                data32: ch_ptrs.as_mut_ptr(),
+                data64: std::ptr::null_mut(),
+                channel_count: 2,
                 latency: 0,
-                channels: AudioPortBufferType::f32_output_only(out_ch.into_iter()),
-            }]);
-            let input_events = InputEvents::empty();
-            let mut output_events_buffer = EventBuffer::new();
-            let mut output_events = OutputEvents::from_buffer(&mut output_events_buffer);
+                constant_mask: 0,
+            };
+            let empty_in_events = InputEvents::empty();
+            let mut out_events_buf = EventBuffer::new();
+            let mut out_events = OutputEvents::from_buffer(&mut out_events_buf);
+            let clap_proc = clap_sys::process::clap_process {
+                steady_time: -1,
+                frames_count: n as u32,
+                transport: std::ptr::null(),
+                audio_inputs: &mut in_buf,
+                audio_inputs_count: 1,
+                audio_outputs: &mut out_buf,
+                audio_outputs_count: 1,
+                in_events: empty_in_events.as_raw(),
+                out_events: out_events.as_raw(),
+            };
+            // SAFETY: `raw_plugin` is the live started plugin handle owned by
+            // `proc`, and `audio_inputs`/`audio_outputs` intentionally share
+            // `ch_ptrs` per the CLAP in-place contract without forming aliased
+            // Rust `&mut` references.
+            unsafe {
+                let raw_plugin = proc.plugin_handle().as_raw_ptr();
+                let process_fn = (*raw_plugin).process.expect("process fn missing");
+                let status = process_fn(raw_plugin, &clap_proc);
+                assert!(
+                    status == clap_sys::process::CLAP_PROCESS_CONTINUE
+                        || status == clap_sys::process::CLAP_PROCESS_SLEEP,
+                    "unexpected CLAP process status: {status}"
+                );
+            }
+        };
 
-            started
-                .process(
-                    &input_audio,
-                    &mut output_audio,
-                    &input_events,
-                    &mut output_events,
-                    None,
-                    None,
-                )
-                .expect("process() failed");
+        raw_in_place_call(&mut buf_l, &mut buf_r, &mut started);
+        for i in 0..n {
+            assert!(
+                buf_l[i].is_finite() && buf_r[i].is_finite(),
+                "InPlace sample {i} non-finite at 44100 Hz"
+            );
+            assert_ne!(
+                buf_l[i], 0.1f32,
+                "InPlace L sample {i} left untouched at 44100 Hz"
+            );
+            assert_ne!(
+                buf_r[i], 0.2f32,
+                "InPlace R sample {i} left untouched at 44100 Hz"
+            );
         }
 
+        buf_l.fill(SENTINEL);
+        buf_r.fill(SENTINEL);
+        raw_in_place_call(&mut buf_l, &mut buf_r, &mut started);
         for i in 0..n {
             assert_ne!(
                 buf_l[i], SENTINEL,

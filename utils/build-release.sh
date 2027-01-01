@@ -688,29 +688,102 @@ DELIVER_LOG="$LOG_DIR/build-release-deliver_artifact.log"
 # Staged delivery: the published pair (artifact + SHA) changes only after every check passes.
 STAGE_DIR=$(mktemp -d "$DIST_DIR/.nam-plug-stage.XXXXXX")
 STAGE_CLAP="$STAGE_DIR/nam_plug.clap"
-if {
-    echo "Staging canonical artifact in $STAGE_DIR..."
-    cp "$ACTIVE_SO" "$STAGE_CLAP"
-    strip --strip-all "$STAGE_CLAP"
-    chmod 0755 "$STAGE_CLAP"
-    STAGE_SHA=$(sha256sum "$STAGE_CLAP" | cut -d' ' -f1)
-    echo "Staged artifact SHA-256: $STAGE_SHA"
-    echo "Verifying symbols (clap_entry) and SONAME..."
-    nm -D "$STAGE_CLAP" | grep -w "clap_entry" >/dev/null || { echo "Missing clap_entry symbol!"; exit 1; }
-    readelf -d "$STAGE_CLAP" | grep SONAME >/dev/null || { echo "Missing SONAME!"; exit 1; }
-    echo "Running dynamic linker smoke test (smoke-load)..."
-    "$RECEIPT_BIN" smoke-load --artifact "$STAGE_CLAP"
-    mv -f "$STAGE_CLAP" "$CLAP_TARGET"
-    printf '%s\n' "$STAGE_SHA" > "$CLAP_SHA_FILE"
-    [ "$(sha256sum "$CLAP_TARGET" | cut -d' ' -f1)" = "$STAGE_SHA" ] || { echo "published SHA-256 differs from staged artifact"; exit 1; }
-} 2>&1 | tee "$DELIVER_LOG"; then
-    rm -rf "$STAGE_DIR"
-    emit "PHASE: deliver_artifact PASS log=$DELIVER_LOG"
-else
+STAGE_SHA_FILE="$STAGE_DIR/nam_plug.clap.sha256"
+PREV_CLAP="$STAGE_DIR/prev.clap"
+PREV_SHA="$STAGE_DIR/prev.sha256"
+# Run inside an explicit `set -euo pipefail` subshell (not `if { ... } | tee`,
+# which suppresses `set -e` in bash) and guard every promotion step explicitly.
+# Two renames preserve the prior pair across normal failures, though they are
+# not a single crash-atomic filesystem transaction against power loss or
+# concurrent readers.
+if ! (: > "$DELIVER_LOG"); then
     rm -rf "$STAGE_DIR"
     rm -f "$BUILD_RECEIPT"
     FAILS+=("deliver_artifact")
     emit "PHASE: deliver_artifact FAIL rc=1 log=$DELIVER_LOG"
+    finish
+    exit 1
+fi
+set +e
+(
+    set -euo pipefail
+    echo "Staging canonical artifact in $STAGE_DIR..."
+    cp "$ACTIVE_SO" "$STAGE_CLAP" || { echo "ERROR: cp failed"; exit 1; }
+    strip --strip-all "$STAGE_CLAP" || { echo "ERROR: strip failed"; exit 1; }
+    chmod 0755 "$STAGE_CLAP" || { echo "ERROR: chmod failed"; exit 1; }
+    STAGE_SHA=$(sha256sum "$STAGE_CLAP" | cut -d' ' -f1) || { echo "ERROR: sha256sum failed"; exit 1; }
+    [ -n "$STAGE_SHA" ] || { echo "ERROR: empty staged SHA-256"; exit 1; }
+    echo "Staged artifact SHA-256: $STAGE_SHA"
+    echo "Verifying symbols (clap_entry) and SONAME..."
+    nm -D "$STAGE_CLAP" | grep -w "clap_entry" >/dev/null || { echo "ERROR: Missing clap_entry symbol!"; exit 1; }
+    readelf -d "$STAGE_CLAP" | grep SONAME >/dev/null || { echo "ERROR: Missing SONAME!"; exit 1; }
+    echo "Running dynamic linker smoke test (smoke-load)..."
+    "$RECEIPT_BIN" smoke-load --artifact "$STAGE_CLAP" || { echo "ERROR: smoke-load failed"; exit 1; }
+    printf '%s\n' "$STAGE_SHA" > "$STAGE_SHA_FILE" || { echo "ERROR: failed to write staged SHA-256"; exit 1; }
+    had_prev_clap=0
+    had_prev_sha=0
+    clap_moved=0
+    sha_moved=0
+    rollback_pair() {
+        local rb_rc=0
+        if [ "$sha_moved" -eq 1 ]; then
+            if [ "$had_prev_sha" -eq 1 ]; then
+                mv -f "$PREV_SHA" "$CLAP_SHA_FILE" || { echo "ERROR: failed to restore $CLAP_SHA_FILE"; rb_rc=1; }
+            else
+                rm -f "$CLAP_SHA_FILE" || { echo "ERROR: failed to remove partial $CLAP_SHA_FILE"; rb_rc=1; }
+            fi
+        fi
+        if [ "$clap_moved" -eq 1 ]; then
+            if [ "$had_prev_clap" -eq 1 ]; then
+                mv -f "$PREV_CLAP" "$CLAP_TARGET" || { echo "ERROR: failed to restore $CLAP_TARGET"; rb_rc=1; }
+            else
+                rm -f "$CLAP_TARGET" || { echo "ERROR: failed to remove partial $CLAP_TARGET"; rb_rc=1; }
+            fi
+        fi
+        return "$rb_rc"
+    }
+    if [ -f "$CLAP_TARGET" ]; then
+        ln "$CLAP_TARGET" "$PREV_CLAP" || { echo "ERROR: failed to snapshot previous artifact"; exit 1; }
+        had_prev_clap=1
+    fi
+    if [ -f "$CLAP_SHA_FILE" ]; then
+        ln "$CLAP_SHA_FILE" "$PREV_SHA" || { echo "ERROR: failed to snapshot previous SHA-256"; exit 1; }
+        had_prev_sha=1
+    fi
+    mv -f "$STAGE_CLAP" "$CLAP_TARGET" || { echo "ERROR: failed to promote $CLAP_TARGET"; exit 1; }
+    clap_moved=1
+    if ! mv -f "$STAGE_SHA_FILE" "$CLAP_SHA_FILE"; then
+        rollback_pair || echo "ERROR: rollback incomplete after SHA-256 promotion failure"
+        echo "ERROR: failed to promote $CLAP_SHA_FILE"; exit 1
+    fi
+    sha_moved=1
+    PUB_SHA=$(sha256sum "$CLAP_TARGET" | cut -d' ' -f1) || {
+        rollback_pair || echo "ERROR: rollback incomplete after published artifact hash failure"
+        echo "ERROR: failed to hash published artifact"; exit 1
+    }
+    if [ "$PUB_SHA" != "$STAGE_SHA" ]; then
+        rollback_pair || echo "ERROR: rollback incomplete after artifact SHA-256 mismatch"
+        echo "ERROR: published SHA-256 differs from staged artifact"; exit 1
+    fi
+    PUB_SHA_FILE=""
+    if ! IFS= read -r PUB_SHA_FILE < "$CLAP_SHA_FILE" || [ "$PUB_SHA_FILE" != "$STAGE_SHA" ]; then
+        rollback_pair || echo "ERROR: rollback incomplete after SHA-256 file verification failure"
+        echo "ERROR: published SHA-256 file differs from staged artifact"; exit 1
+    fi
+) 2>&1 | tee "$DELIVER_LOG"
+DELIVER_PST=("${PIPESTATUS[@]}")
+set -e
+DELIVER_RC=${DELIVER_PST[0]}
+DELIVER_TRC=${DELIVER_PST[1]}
+if [ "$DELIVER_RC" -eq 0 ] && [ "$DELIVER_TRC" -eq 0 ]; then
+    rm -rf "$STAGE_DIR"
+    emit "PHASE: deliver_artifact PASS log=$DELIVER_LOG"
+else
+    [ "$DELIVER_RC" -eq 0 ] && DELIVER_RC="$DELIVER_TRC"
+    rm -rf "$STAGE_DIR"
+    rm -f "$BUILD_RECEIPT"
+    FAILS+=("deliver_artifact")
+    emit "PHASE: deliver_artifact FAIL rc=$DELIVER_RC log=$DELIVER_LOG"
     finish
     exit 1
 fi

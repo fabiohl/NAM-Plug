@@ -645,3 +645,192 @@ fn test_ramp_input_clip_boundary_matrix_is_strictly_greater_than_one() {
         }
     }
 }
+
+#[test]
+fn t10_2_drain_tail_clears_stale_scratch_and_advances_smoothers_and_dc_blocker() {
+    use crate::clap::processor::dsp::dry_delay::DryDelayLine;
+    use crate::clap::processor::dsp::orchestrator::audio_loop::chunked::drain_tail_into;
+    use crate::clap::processor::dsp::orchestrator::worker::GainStep;
+    use crate::clap::processor::state::BypassCrossfader;
+    use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
+    use neural_amp_modeler_rs::dsp::adaptive::AdaptiveCompute;
+    use neural_amp_modeler_rs::dsp::dc_blocker::DcBlocker;
+    use neural_amp_modeler_rs::dsp::gate::{DynamicHysteresis, GateParams};
+    use neural_amp_modeler_rs::dsp::limiter::OutputLimiter;
+    use neural_amp_modeler_rs::dsp::oversample::OversampleEngine;
+    use neural_amp_modeler_rs::dsp::resampler::NamResampler;
+    use neural_amp_modeler_rs::loader::ChannelMode;
+    use std::sync::atomic::AtomicU64;
+
+    const N: usize = 64;
+    let mut resampler = Box::new(NamResampler::new(48000, 48000).expect("resampler"));
+    let mut os_l = Box::new(
+        OversampleEngine::new(
+            neural_amp_modeler_rs::dsp::oversample::OversampleFactor::Off,
+            N,
+        )
+        .expect("os_l"),
+    );
+    let mut os_r = Box::new(
+        OversampleEngine::new(
+            neural_amp_modeler_rs::dsp::oversample::OversampleFactor::Off,
+            N,
+        )
+        .expect("os_r"),
+    );
+    let mut model_l = None;
+    let mut model_r = None;
+    let mut silence_hyst = DynamicHysteresis::new();
+    let mut mono_hyst = DynamicHysteresis::new();
+    let mut process_mono = false;
+    let rt_status = RtStatusFlags::default();
+    let mut adaptive =
+        AdaptiveCompute::new(neural_amp_modeler_rs::common::params::AdaptiveComputeMode::Off);
+    let gate_params = GateParams::default();
+
+    let mut ctx = DspPipelineContext {
+        resampler: &mut resampler,
+        os_l: &mut os_l,
+        os_r: &mut os_r,
+        active_model_l: &mut model_l,
+        active_model_r: &mut model_r,
+        input_gain_mult: 1.0,
+        output_gain_mult: 1.0,
+        gate_params: &gate_params,
+        silence_hysteresis: &mut silence_hyst,
+        mono_hysteresis: &mut mono_hyst,
+        threshold_open_sq: 0.0,
+        threshold_close_sq: 0.0,
+        process_mono: &mut process_mono,
+        rt_status: &rt_status,
+        adaptive: &mut adaptive,
+        bridge_writer: None,
+        conv: None,
+        conv_pair: None,
+        sri_l: None,
+        sri_r: None,
+        channel_mode: ChannelMode::DualMono,
+    };
+
+    let mut host_l = [0.0f32; N];
+    let mut host_r = [0.0f32; N];
+    // Fill output scratch with non-zero sentinel representing stale wet audio.
+    let mut out_l = [0.75f32; N];
+    let mut out_r = [-0.5f32; N];
+    let mut os_in_l = [0.0f32; N];
+    let mut os_in_r = [0.0f32; N];
+    let mut os_model_l = [0.0f32; N];
+    let mut os_model_r = [0.0f32; N];
+    let mut xfade_dry_l = [0.0f32; N];
+    let mut xfade_dry_r = [0.0f32; N];
+    let mut xfd_l = [0.0f32; N];
+    let mut xfd_r = [0.0f32; N];
+
+    let mut scratch = SubBlockScratch {
+        buf_host_l: &mut host_l,
+        buf_host_r: &mut host_r,
+        buf_out_l: &mut out_l,
+        buf_out_r: &mut out_r,
+        buf_os_in_l: &mut os_in_l,
+        buf_os_in_r: &mut os_in_r,
+        buf_os_model_l: &mut os_model_l,
+        buf_os_model_r: &mut os_model_r,
+        buf_xfade_dry_l: &mut xfade_dry_l,
+        buf_xfade_dry_r: &mut xfade_dry_r,
+        buf_xfd_scratch_l: &mut xfd_l,
+        buf_xfd_scratch_r: &mut xfd_r,
+    };
+
+    let mut cab_slot = None;
+    let mut cab_needs_reset = false;
+    let mut cab_nam_dirty = false;
+    let mut cab_nam_generation = 0u64;
+    let mut cab_nam_rebuild_in_flight = false;
+    let cab_nam_rebuild_req = AtomicU64::new(0);
+    let mut cab_bypass_xfade = BypassCrossfader::new(false);
+    let mut cab_dry_delay = DryDelayLine::new(N, 0);
+    let mut buf_cab_dry_l = [0.0f32; N];
+    let mut buf_cab_dry_r = [0.0f32; N];
+    let mut buf_cab_nam_in_l = [0.0f32; N];
+    let mut buf_cab_nam_in_r = [0.0f32; N];
+    let buf_cab_zero_l = [0.0f32; N];
+    let buf_cab_zero_r = [0.0f32; N];
+    let mut dc_blocker = DcBlocker::new();
+    dc_blocker.set_enabled(true);
+    // Seed non-zero DC state so we verify the filter actually advances on silence.
+    let mut seed_l = [0.5f32; 16];
+    let mut seed_r = [0.5f32; 16];
+    dc_blocker.process_stereo(&mut seed_l, &mut seed_r);
+    let mut output_limiter = OutputLimiter::new(48000);
+
+    let mut cab = CabinetStage {
+        cab_slot: &mut cab_slot,
+        cab_bypass: false,
+        cab_needs_reset: &mut cab_needs_reset,
+        cab_nam_dirty: &mut cab_nam_dirty,
+        cab_nam_generation: &mut cab_nam_generation,
+        cab_nam_rebuild_in_flight: &mut cab_nam_rebuild_in_flight,
+        cab_nam_rebuild_req: &cab_nam_rebuild_req,
+        cab_bypass_xfade: &mut cab_bypass_xfade,
+        cab_dry_delay: &mut cab_dry_delay,
+        buf_cab_dry_l: &mut buf_cab_dry_l,
+        buf_cab_dry_r: &mut buf_cab_dry_r,
+        buf_cab_nam_in_l: &mut buf_cab_nam_in_l,
+        buf_cab_nam_in_r: &mut buf_cab_nam_in_r,
+        buf_cab_zero_l: &buf_cab_zero_l,
+        buf_cab_zero_r: &buf_cab_zero_r,
+        dc_blocker: &mut dc_blocker,
+        dc_blocker_enabled: true,
+        output_limiter: &mut output_limiter,
+    };
+
+    let mut smoother_out = ParamSmoother::new(1.0, 48000.0, 5.0);
+    let mut smoother_cal_out = ParamSmoother::new(1.0, 48000.0, 5.0);
+    smoother_cal_out.set_target(2.0);
+    let steps = [GainStep {
+        offset: 16,
+        target: 0.25,
+        is_input: false,
+    }];
+
+    let drained = drain_tail_into(
+        N,
+        &mut ctx,
+        false,
+        &mut smoother_out,
+        &mut smoother_cal_out,
+        &mut scratch,
+        &mut cab,
+        48000,
+        &steps,
+    );
+
+    assert_eq!(
+        drained, N,
+        "non-zero DC blocker tail during silence must be reported for emission"
+    );
+    assert!(
+        scratch
+            .buf_out_l
+            .iter()
+            .chain(scratch.buf_out_r.iter())
+            .all(|s| s.is_finite()),
+        "drained silence tail must be finite"
+    );
+    assert!(
+        scratch.buf_out_l[0].abs() < 0.6 && scratch.buf_out_r[0].abs() < 0.6,
+        "stale wet scratch (0.75 / -0.5) must never survive drain_tail_into: L={}, R={}",
+        scratch.buf_out_l[0],
+        scratch.buf_out_r[0]
+    );
+    assert!(
+        smoother_out.current_value() < 1.0 && smoother_out.current_value() > 0.25,
+        "smoother_out must advance partway toward 0.25 without snapping prematurely: {}",
+        smoother_out.current_value()
+    );
+    assert!(
+        smoother_cal_out.current_value() > 1.0 && smoother_cal_out.current_value() < 2.0,
+        "smoother_cal_out must advance without snapping prematurely: {}",
+        smoother_cal_out.current_value()
+    );
+}

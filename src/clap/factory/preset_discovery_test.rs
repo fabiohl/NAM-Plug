@@ -367,4 +367,79 @@ mod tests {
             assert_eq!(bitwig_provider.indexer().declared_is_plugin, vec![false]);
         }
     }
+
+    #[test]
+    fn t10_2_rejecting_indexer_fails_create_provider() {
+        use crate::clap::entry::NamEntry;
+        use clack_extensions::preset_discovery::prelude::{IndexerImpl, Provider};
+        use clack_host::prelude::{HostError, HostInfo, PluginEntry};
+
+        struct RejectingIndexer;
+        impl IndexerImpl for RejectingIndexer {
+            fn declare_filetype(&mut self, _file_type: FileType) -> Result<(), HostError> {
+                Err(HostError::Message("rejected filetype"))
+            }
+            fn declare_location(&mut self, _location: LocationInfo) -> Result<(), HostError> {
+                Ok(())
+            }
+            fn declare_soundpack(&mut self, _soundpack: Soundpack) -> Result<(), HostError> {
+                Ok(())
+            }
+        }
+
+        let entry =
+            PluginEntry::load_from_clack::<NamEntry>(c"/test").expect("load NamEntry for test");
+        let provider_id = CString::new(NAM_PROVIDER_ID).unwrap();
+        let host = HostInfo::new("RejectHost", "Test", "https://example.invalid", "1.0.0")
+            .expect("HostInfo");
+        let res = Provider::instantiate(RejectingIndexer, &entry, &provider_id, &host);
+        assert!(
+            res.is_err(),
+            "host rejection of filetype declaration must fail provider initialization"
+        );
+    }
+
+    #[test]
+    fn t10_2_metadata_with_only_gear_type_or_tone_type_is_preserved_and_nested_dirs_scanned() {
+        let dir = std::env::temp_dir().join(format!(
+            "nam-plug-preset-t10-2-{}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let nested = dir.join("high_gain");
+        std::fs::create_dir_all(&nested).expect("create nested dir");
+
+        let root_file = dir.join("a_gear_only.nam");
+        std::fs::write(
+            &root_file,
+            r#"{"version":"0.6.0","config":{},"metadata":{"gear_type":"Amp"}}"#,
+        )
+        .expect("write root model");
+
+        let nested_file = nested.join("b_tone_only.nam");
+        std::fs::write(
+            &nested_file,
+            r#"{"version":"0.6.0","config":{},"metadata":{"tone_type":"Lead"}}"#,
+        )
+        .expect("write nested model");
+
+        let mut receiver = MockMetadataReceiver::default();
+        emit_plugin_location_presets_from_dir(Some(&dir), &mut receiver)
+            .expect("recursive scan should succeed");
+
+        assert_eq!(receiver.presets.len(), 2);
+        assert_eq!(receiver.presets[0].name.as_deref(), Some("a_gear_only"));
+        assert!(
+            receiver.presets[0]
+                .extra_info
+                .contains(&("gear_type".to_string(), "Amp".to_string()))
+        );
+        assert_eq!(receiver.presets[1].name.as_deref(), Some("b_tone_only"));
+        assert_eq!(receiver.presets[1].features, vec!["tone:Lead"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

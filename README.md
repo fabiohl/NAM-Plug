@@ -240,7 +240,7 @@ To maintain real-time determinism, modularity, and zero-allocation execution, ce
 
 | Requirement          | Specification                                                                     | Verification Command |
 |:-------------------- |:--------------------------------------------------------------------------------- |:-------------------- |
-| **Operating System** | Linux (Kernel $\ge 5.10$)                                                         | `uname -r`           |
+| **Operating System** | Linux (Kernel $\ge 6.3$ or backport with `MFD_NOEXEC_SEAL`)                        | `uname -r`           |
 | **CPU Architecture** | `x86_64` with AVX2/FMA/BMI2 (`x86-64-v3` baseline); `aarch64` (NEON) CI-validated | `lscpu`              |
 | **Rust Toolchain**   | $\ge 1.99.0$ (Edition 2024)                                                       | `rustc --version`    |
 | **CLAP Host / DAW**  | Bitwig Studio, REAPER, Fender Studio Pro, etc.                                    | Host application     |
@@ -369,7 +369,7 @@ When running in a host or display server environment where the custom graphical 
 * **Remote-Control Pages:** Hosts without the GUI get three eight-slot pages — *Gain & Gate*, *Calibration & Cabinet* and *Quality & Protection*.
 * **Model Selection in Generic Hosts:**
   * Place `.nam` or `.namb` model files (or symlinks) inside `~/.nam/models`.
-  * NAM-Plug's CLAP preset discovery provider automatically adapts to the host indexer: hosts identifying as PreSonus/Fender receive `CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN` entries with per-file `load_key` metadata, whereas Bitwig Studio and other standard hosts receive `CLAP_PRESET_DISCOVERY_LOCATION_FILE`. Both location kinds are supported identically by `clap_plugin_preset_load`.
+  * NAM-Plug's CLAP preset discovery provider automatically adapts to the host indexer: hosts identifying as PreSonus/Fender receive `CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN` entries (recursively scanned up to depth 8 with symlink-cycle protection) with per-file `load_key` metadata, whereas Bitwig Studio and other standard hosts receive `CLAP_PRESET_DISCOVERY_LOCATION_FILE` (host-driven directory crawling). Both location kinds are supported identically by `clap_plugin_preset_load`.
   * In **Fender Studio Pro 8.2**, all models in `~/.nam/models` appear in the FX Browser (`Effects > Fabio Lima > NAM-Plug`) and in the generic editor's preset selector, and load asynchronously on selection. Adding new `.nam`/`.namb` files to `~/.nam/models` is picked up automatically when reopening the host (or immediately via **Plug-in Manager → Update Plug-in List**).
 * **Session Persistence & State Restores:**
   * When a DAW project (`.song`), track template, or host preset (`.clappreset`) is saved, the host serializes the full plugin state (`StateEnvelope` v4, including the active amp model path, basename, and 64-character SHA-256 hash).

@@ -1438,6 +1438,12 @@ mod tests {
                 bufs.in_l.copy_from_slice(&pattern);
                 bufs.in_r.copy_from_slice(&pattern);
                 process_stereo_block_prealloc(&mut started, &mut bufs, None);
+                for (i, (&a, &b)) in ref_out_l.iter().zip(bufs.out_l.iter()).enumerate() {
+                    assert!(
+                        a.is_finite() && b.is_finite(),
+                        "{fixture_name}: non-finite sample at index {i} (ref={a:?}, out={b:?})"
+                    );
+                }
                 let max_err: f32 = ref_out_l
                     .iter()
                     .zip(bufs.out_l.iter())
@@ -1520,6 +1526,12 @@ mod tests {
 
                 // Invariant: parity post-reset — the last iteration's wet probe
                 // block against the fresh-instance reference.
+                for (i, (&a, &b)) in ref_out_l.iter().zip(bufs.out_l.iter()).enumerate() {
+                    assert!(
+                        a.is_finite() && b.is_finite(),
+                        "{fixture_name}: non-finite sample at index {i} (ref={a:?}, out={b:?})"
+                    );
+                }
                 let max_err: f32 = ref_out_l
                     .iter()
                     .zip(bufs.out_l.iter())
@@ -1655,5 +1667,59 @@ mod tests {
             0,
             "prewarm hook must be cleared upon processing"
         );
+    }
+
+    #[test]
+    fn t9_2_reset_clears_dc_blocker_and_limiter_state() {
+        let config = PluginAudioConfiguration {
+            sample_rate: 48000.0,
+            min_frames_count: BLOCK as u32,
+            max_frames_count: BLOCK as u32,
+        };
+
+        let run_probe = |pollute_before_reset: bool| -> Vec<f32> {
+            let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
+            // Enable DC blocker and SoftClip output limiter on the instance.
+            {
+                let shared_ptr = extract_plugin_shared(&mut instance);
+                // SAFETY: `instance` outlives `shared`.
+                let shared = unsafe { &*shared_ptr };
+                shared.ui_to_rt.param_dc_blocker.store(1, Ordering::Relaxed);
+                shared.ui_to_rt.param_output_limit.store(
+                    crate::clap::extensions::params::output_limit_to_u8(
+                        neural_amp_modeler_rs::dsp::limiter::OutputLimitPolicy::SoftClip,
+                    ),
+                    Ordering::Relaxed,
+                );
+            }
+            let stopped = instance
+                .activate(|_, _| make_harness_audio_processor(&state), config)
+                .expect("activate");
+            let mut started = stopped.start_processing().expect("start");
+            if pollute_before_reset {
+                // Strong DC offset + transient to populate DC blocker and limiter state.
+                let hot = [2.5f32; BLOCK];
+                for _ in 0..8 {
+                    let _ = process_block(&mut started, &hot);
+                }
+                started.reset();
+            }
+
+            let probe = noise_pattern(BLOCK, 0xBEEF, 0.4);
+            process_block(&mut started, &probe)
+        };
+
+        let fresh = run_probe(false);
+        let reset = run_probe(true);
+        for (i, (&a, &b)) in fresh.iter().zip(reset.iter()).enumerate() {
+            assert!(
+                a.is_finite() && b.is_finite(),
+                "non-finite sample at {i}: fresh={a:?}, reset={b:?}"
+            );
+            assert!(
+                (a - b).abs() < 1e-6,
+                "DC blocker / limiter state leaked across reset at sample {i}: fresh={a}, reset={b}"
+            );
+        }
     }
 }

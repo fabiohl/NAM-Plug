@@ -422,7 +422,13 @@ pub struct NamClapProcessor<'a> {
     /// re-armed by `reset()` so a host that migrates the audio thread re-runs
     /// the setup on the new thread. `process()` keeps a cheap flag re-check as
     /// a defensive fallback for hosts that skip `start_processing()`.
+    /// True once `apply_rt_thread_setup()` has run on the current audio thread.
     pub(crate) rt_thread_setup_done: bool,
+    /// Tracks whether this processor instance currently holds one count in the
+    /// thread-local `RT_THREAD_DEPTH` guard so overlapping `start_processing`/
+    /// `stop_processing` calls across instances on the same thread keep the
+    /// engine's realtime panic-hook flag accurate.
+    pub(crate) rt_depth_held: bool,
     /// Monotonic generation counter for GUI param synchronization.
     /// Guard: only load atomics from UiToRt when generation differs.
     pub(crate) last_seen_generation: u32,
@@ -432,6 +438,13 @@ pub struct NamClapProcessor<'a> {
     pub(crate) min_frames_count: usize,
     /// Host audio sample rate, captured in activate() for RT-budget scaling.
     pub(crate) sample_rate: f64,
+    /// Integer host sample rate installed for this activation (clamped to `[4000, MAX_DSP_SAMPLE_RATE]`).
+    pub(crate) installed_host_rate: u32,
+    /// Sample rate of the model currently installed on the audio thread (never read from `ColdShared`).
+    pub(crate) installed_model_rate: u32,
+    /// One-shot latch set when `PARAM_IR_LEVEL_POLICY` changes inside `process()`/`flush()`,
+    /// consumed at block boundary to notify the host via `request_callback()`.
+    pub(crate) ir_policy_rebuild_wanted: bool,
     /// Set when the host rate exceeds `MAX_DSP_SAMPLE_RATE`: the DSP is built at the
     /// clamped rate, so every block is routed through the latency-compensated dry
     /// path instead of running the engine against a mismatched stream.

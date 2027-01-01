@@ -94,7 +94,11 @@ pub struct ColdShared {
     /// Bit 0: Mapped, Bit 1: Automating, Bit 2: Override.
     pub param_indication: [AtomicU8; PARAM_COUNT],
     /// Indicated/mapped parameter colors (packed ARGB).
+    /// Automation / override color (`INDICATION_AUTOMATING` / `INDICATION_OVERRIDING`).
     pub param_indication_color: [AtomicU32; PARAM_COUNT],
+    /// Mapping color (`INDICATION_MAPPED`), stored separately so clearing
+    /// automation never erases an active mapping color (and vice versa).
+    pub param_indication_mapping_color: [AtomicU32; PARAM_COUNT],
     /// Model load counter (incremented on each successful model load).
     pub model_load_counter: AtomicU32,
     /// Monotonic model-generation allocator (`0` is reserved for "no model installed yet").
@@ -206,6 +210,10 @@ pub struct ColdShared {
     pub recovered_commands: Mutex<RecoveredCommands>,
     /// Generation of the most recent restore transaction applied atomically by RT.
     pub last_applied_generation: AtomicU64,
+    /// Highest restore-transaction generation accepted on the main thread
+    /// (continuous or restart-staged). Any transaction with a smaller
+    /// generation is stale and ignored by both RT and ack publication.
+    pub latest_restore_generation: AtomicU64,
     /// Pending restart oversampling request (`PendingRestartOs` encoding).
     pub pending_restart_os_factor: AtomicU32,
     /// Set by every writer of `pending_restart_os_factor` that runs while the

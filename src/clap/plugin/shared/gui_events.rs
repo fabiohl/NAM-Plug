@@ -280,7 +280,7 @@ impl GuiSharedState {
                 let ev = ParamValueEvent::new(
                     0,
                     ClapId::new(param_id),
-                    clack_plugin::events::Pckn::new(0u8, 0u8, 0u8, 0u8),
+                    clack_plugin::events::Pckn::match_all(),
                     val,
                 );
                 if output.try_push(ev).is_err() {

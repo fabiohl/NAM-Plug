@@ -8,7 +8,7 @@
 //! handles are closed on the process-shared GUI worker without stopping the
 //! shared event loop.
 
-use super::{spawn_reaper, try_join_until};
+use super::{join_or_pin_reap, try_join_until};
 use crate::clap::gui::worker::{
     GuiWindowJob, is_worker_running_for_test, next_window_gen_id, open_window,
 };
@@ -64,10 +64,10 @@ fn test_try_join_until_times_out_and_returns_handle_for_reaper() {
     let deadline = Instant::now() + Duration::from_millis(50);
     let still_running = try_join_until(handle, deadline)
         .expect("a still-running thread must be returned to the caller");
-    // Last resort: the reaper reclaims the thread once it exits.
-    spawn_reaper("test-reaper", still_running);
+    // Release the test thread before calling join_or_pin_reap so the test
+    // never permanently pins the test binary or leaks a background thread.
     let _ = tx.send(());
-    std::thread::sleep(Duration::from_millis(50));
+    join_or_pin_reap("test-reaper", still_running);
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +213,7 @@ fn test_open_window_emits_timing_or_unavailable_log() {
         backend_text: "Test".to_string(),
         shared_arc,
         host,
+        cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     if result.is_ok() {
         crate::clap::gui::worker::close_window(gen_id);

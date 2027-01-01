@@ -3,8 +3,11 @@
 
 use super::*;
 
-fn mock_host_bridge() -> (clap_sys::host::clap_host, crate::clap::gui::GuiHostBridge) {
-    let mut mock_host = clap_sys::host::clap_host {
+fn mock_host_bridge() -> (
+    Box<clap_sys::host::clap_host>,
+    crate::clap::gui::GuiHostBridge,
+) {
+    let mut mock_host = Box::new(clap_sys::host::clap_host {
         clap_version: clap_sys::version::CLAP_VERSION,
         host_data: std::ptr::null_mut(),
         name: c"Test Host".as_ptr(),
@@ -15,11 +18,12 @@ fn mock_host_bridge() -> (clap_sys::host::clap_host, crate::clap::gui::GuiHostBr
         request_restart: None,
         request_process: None,
         request_callback: None,
-    };
-    let raw = std::ptr::NonNull::new(&mut mock_host).unwrap();
+    });
+    let raw = std::ptr::NonNull::new(mock_host.as_mut()).unwrap();
     let shared_handle =
-        // SAFETY: `raw` points to the live mock `clap_host` owned by the caller
-        // for the duration of the test; `from_raw` only wraps that pointer.
+        // SAFETY: `mock_host` is heap-allocated in a `Box`, so its address stays
+        // stable when returned by value to the caller; callers keep it alive for
+        // the duration of the test and `from_raw` only wraps that pointer.
         unsafe { clack_plugin::host::HostAudioProcessorHandle::from_raw(raw).shared() };
     let bridge = crate::clap::gui::GuiHostBridge::new(&shared_handle);
     (mock_host, bridge)
@@ -59,6 +63,7 @@ fn test_shared_worker_close_window_is_idempotent_and_preserves_loop() {
 
 #[test]
 fn test_embed_target_reset_guard_resets_even_on_panic() {
+    let _serial = lock_worker_window_test();
     x11_embed::set_embed_target_for_creation(0xDEAD_BEEF);
     let result = std::panic::catch_unwind(|| {
         let _guard = EmbedTargetResetGuard;
@@ -68,12 +73,11 @@ fn test_embed_target_reset_guard_resets_even_on_panic() {
     });
     assert!(result.is_err());
 
-    // After unwinding, the guard must have restored the embed target to 0.
-    // We verify by setting up a fresh worker-side embed hook check indirectly:
-    // the next floating creation sees 0 (no dangling XID).
-    // Calling set_embed_target_for_creation(0) again is safe; asserting via
-    // the internal helper confirms the contract compiles and resets cleanly.
-    x11_embed::set_embed_target_for_creation(0);
+    assert_eq!(
+        x11_embed::embed_target_for_test(),
+        0,
+        "EmbedTargetResetGuard must restore EMBED_TARGET to 0 even after unwind"
+    );
 }
 
 #[test]
@@ -111,6 +115,7 @@ fn test_shared_worker_sequential_open_attempt_and_close_never_hang() {
         backend_text: "Test-1".to_string(),
         shared_arc: shared_1,
         host: bridge,
+        cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     close_window(gen_1);
 
@@ -121,6 +126,7 @@ fn test_shared_worker_sequential_open_attempt_and_close_never_hang() {
         backend_text: "Test-2".to_string(),
         shared_arc: shared_2,
         host: bridge,
+        cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     close_window(gen_2);
 
@@ -133,6 +139,9 @@ fn test_shared_worker_sequential_open_attempt_and_close_never_hang() {
         res_1.err(),
         res_2.err()
     );
+    if res_1.is_err() {
+        eprintln!("TEST_RESULT[gui_sequential_open_close]=GAP:no_gui_backend_available");
+    }
     assert_eq!(
         open_window_count(),
         0,
@@ -156,6 +165,7 @@ fn test_shared_worker_concurrent_two_generations_open_and_close_independently() 
         backend_text: "Test-Concurrent-1".to_string(),
         shared_arc: shared_1,
         host: bridge,
+        cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     let res_2 = open_window(GuiWindowJob {
         gen_id: gen_2,
@@ -164,6 +174,7 @@ fn test_shared_worker_concurrent_two_generations_open_and_close_independently() 
         backend_text: "Test-Concurrent-2".to_string(),
         shared_arc: shared_2,
         host: bridge,
+        cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
 
     assert_eq!(
@@ -182,6 +193,8 @@ fn test_shared_worker_concurrent_two_generations_open_and_close_independently() 
             .expect("worker must remain responsive after closing the first of two generations");
         rx.recv_timeout(Duration::from_secs(10))
             .expect("closing one generation must keep the shared worker alive for the sibling");
+    } else {
+        eprintln!("TEST_RESULT[gui_concurrent_open_close]=GAP:no_gui_backend_available");
     }
 
     close_window(gen_2);
@@ -230,9 +243,10 @@ fn test_show_failure_rolls_back_only_the_failed_generation() {
         backend_text: "Sibling".to_string(),
         shared_arc: GuiSharedState::new_test(),
         host: bridge,
+        cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     let Ok(_sibling_weak) = sibling else {
-        eprintln!("GAP: no GUI backend available; show() rollback not exercised");
+        eprintln!("TEST_RESULT[gui_show_rollback]=GAP:no_gui_backend_available");
         return;
     };
     let baseline = open_window_count();
@@ -259,6 +273,7 @@ fn test_show_failure_rolls_back_only_the_failed_generation() {
             backend_text: "Failed".to_string(),
             shared_arc: GuiSharedState::new_test(),
             host: bridge,
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         assert_eq!(
             outcome.err(),
@@ -282,5 +297,66 @@ fn test_show_failure_rolls_back_only_the_failed_generation() {
         open_window_count(),
         0,
         "closing the sibling must leave no registered window"
+    );
+}
+
+#[test]
+fn test_shutdown_worker_handle_joins_past_soft_timeout_without_reaper() {
+    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let exited_worker = Arc::clone(&exited);
+    let handle = std::thread::Builder::new()
+        .name("nam-test-slow-worker".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            exited_worker.store(true, Ordering::Release);
+        })
+        .expect("spawn slow worker");
+
+    let within_timeout = shutdown_worker_handle(handle, Duration::from_millis(20));
+    assert!(
+        !within_timeout,
+        "worker sleeping past soft_timeout must report post-timeout synchronous join"
+    );
+    assert!(
+        exited.load(Ordering::Acquire),
+        "worker must have completely exited before shutdown_worker_handle returns"
+    );
+}
+
+#[test]
+fn test_open_window_pre_cancelled_leaves_zero_windows() {
+    let _serial = lock_worker_window_test();
+    let (_mock_host, bridge) = mock_host_bridge();
+    let gen_id = next_window_gen_id();
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (reply, rx) = mpsc::channel();
+    enqueue_for_test(GuiWorkerJob::OpenWindow {
+        job: GuiWindowJob {
+            gen_id,
+            embed_parent: 0,
+            force_x11: false,
+            backend_text: "Cancelled".to_string(),
+            shared_arc: GuiSharedState::new_test(),
+            host: bridge,
+            cancelled,
+        },
+        reply,
+    })
+    .expect("enqueue cancelled OpenWindow");
+
+    let (probe_tx, probe_rx) = mpsc::channel();
+    enqueue_for_test(GuiWorkerJob::LivenessProbe { reply: probe_tx })
+        .expect("enqueue liveness probe");
+    probe_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("worker must process cancelled OpenWindow and stay responsive");
+    assert!(
+        rx.try_recv().is_err(),
+        "pre-cancelled OpenWindow must abort without replying Ok"
+    );
+    assert_eq!(
+        open_window_count(),
+        0,
+        "pre-cancelled OpenWindow must leave zero registered windows"
     );
 }

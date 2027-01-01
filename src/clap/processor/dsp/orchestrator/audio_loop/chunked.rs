@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
-use super::cabinet::blend_cabinet_crossfade;
+use super::cabinet::{apply_dc_blocker, blend_cabinet_crossfade};
 use super::*;
 
 #[cold]
@@ -132,17 +132,51 @@ pub(super) fn drain_tail_into(
         buf_xfd_scratch_l: _,
         buf_xfd_scratch_r: _,
     } = scratch;
-    let Some(ref mut slot) = *cab.cab_slot else {
-        cab.cab_bypass_xfade.active = false;
-        return 0;
-    };
     let amp_is_stereo_out = ctx
         .active_model_l
         .as_deref()
         .is_some_and(|m| m.num_output_channels() > 1);
     let drain_mono = process_mono && !amp_is_stereo_out;
-    let cab_is_stereo_out = matches!(slot, CabSlotDsp::NamModel(nam) if nam.is_stereo_out());
+    let cab_is_stereo_out =
+        matches!(*cab.cab_slot, Some(CabSlotDsp::NamModel(ref nam)) if nam.is_stereo_out());
     let tail_out_mono = drain_mono && !cab_is_stereo_out;
+
+    // Early-exit helper state: always leave `buf_out_l/r[..n_samples]` clean
+    // (zeroed or DC-blocker-decayed) and advance calibration/output smoothers
+    // through the full block so mid-silence gain events are never dropped and
+    // callers like `crossfade.rs` can never mix stale scratch.
+    let advance_silence_tail = |cab: &mut CabinetStage<'_>,
+                                buf_out_l: &mut [f32],
+                                buf_out_r: &mut [f32],
+                                smoother_cal_out: &mut ParamSmoother,
+                                smoother_out: &mut ParamSmoother|
+     -> usize {
+        buf_out_l[..n_samples].fill(0.0);
+        buf_out_r[..n_samples].fill(0.0);
+        apply_dc_blocker(cab, buf_out_l, buf_out_r, n_samples, tail_out_mono);
+        let has_dc_tail = cab.dc_blocker_enabled
+            && (buf_out_l[..n_samples].iter().any(|&s| s != 0.0)
+                || (!tail_out_mono && buf_out_r[..n_samples].iter().any(|&s| s != 0.0)));
+        advance_smoother_if_active(smoother_cal_out, n_samples);
+        apply_gain_ramp_with_steps(
+            smoother_out,
+            buf_out_l,
+            buf_out_r,
+            0,
+            n_samples,
+            gain_steps,
+            false,
+            false,
+            &mut false,
+            tail_out_mono,
+        );
+        if has_dc_tail { n_samples } else { 0 }
+    };
+
+    let Some(ref mut slot) = *cab.cab_slot else {
+        cab.cab_bypass_xfade.active = false;
+        return advance_silence_tail(cab, buf_out_l, buf_out_r, smoother_cal_out, smoother_out);
+    };
     cab.cab_dry_delay.process_block(
         &cab.buf_cab_zero_l[..n_samples],
         &cab.buf_cab_zero_r[..n_samples],
@@ -153,7 +187,7 @@ pub(super) fn drain_tail_into(
     );
     if cab.cab_bypass && !cab.cab_bypass_xfade.active {
         *cab.cab_needs_reset = true;
-        return 0;
+        return advance_silence_tail(cab, buf_out_l, buf_out_r, smoother_cal_out, smoother_out);
     }
     let drain = n_samples.min(slot.remaining_tail_samples(drain_mono));
 
@@ -200,6 +234,12 @@ pub(super) fn drain_tail_into(
                 *cab.cab_needs_reset = true;
             }
         }
+        if drain < n_samples {
+            buf_out_l[drain..n_samples].fill(0.0);
+            buf_out_r[drain..n_samples].fill(0.0);
+        }
+        // Match the open-gate stage order: DC blocker -> calibrated output -> output gain.
+        apply_dc_blocker(cab, buf_out_l, buf_out_r, n_samples, tail_out_mono);
         apply_output_stage_calibrated(
             &mut buf_out_l[..drain],
             &mut buf_out_r[..drain],
@@ -219,35 +259,17 @@ pub(super) fn drain_tail_into(
             buf_out_l,
             buf_out_r,
             0,
-            drain,
+            n_samples,
             gain_steps,
             false,
             false,
             &mut false,
             tail_out_mono,
         );
-    } else {
-        advance_smoother_if_active(smoother_cal_out, n_samples);
-        apply_gain_ramp_with_steps(
-            smoother_out,
-            buf_out_l,
-            buf_out_r,
-            0,
-            0,
-            gain_steps,
-            false,
-            false,
-            &mut false,
-            tail_out_mono,
-        );
+        return drain;
     }
 
-    if drain < n_samples {
-        buf_out_l[drain..n_samples].fill(0.0);
-        buf_out_r[drain..n_samples].fill(0.0);
-    }
-
-    drain
+    advance_silence_tail(cab, buf_out_l, buf_out_r, smoother_cal_out, smoother_out)
 }
 
 #[cold]

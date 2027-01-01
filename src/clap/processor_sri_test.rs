@@ -829,3 +829,237 @@ fn test_sri_coupled_1x2_clear_model_resets_latency() {
     instance.deactivate(stopped);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn t2_1_linear_oversample_no_restart_loop_and_preserves_request_for_lstm() {
+    use crate::clap::extensions::params::PARAM_OUTPUT_LIMIT;
+    use crate::clap::host_harness::{
+        HostEvent, extract_plugin_main_thread, extract_plugin_shared, make_harness_audio_processor,
+        make_test_plugin_with_harness,
+    };
+    use clack_common::events::Pckn;
+    use clack_common::events::event_types::ParamValueEvent;
+    use clack_common::utils::ClapId;
+    use clack_host::prelude::*;
+    use std::sync::atomic::Ordering;
+
+    fn run_case(
+        model_file: &str,
+        requested: OversampleFactor,
+        expect_applied: OversampleFactor,
+        expect_os_latency: u32,
+        then_switch_to_lstm: Option<(OversampleFactor, u32)>,
+    ) {
+        let (_entry, _host_info, mut instance, state) = make_test_plugin_with_harness();
+        let model_path = test_util::model_path(model_file);
+        let mut params = test_util::make_default_params(Some(model_path));
+        params.oversample = requested;
+        let state_bytes = serde_json::to_vec(&params).expect("serialize params");
+        let state_ext = instance
+            .plugin_handle()
+            .get_extension::<clack_extensions::state::PluginState>()
+            .expect("PluginState extension");
+        state_ext
+            .load(&instance.plugin_handle(), &mut state_bytes.as_slice())
+            .expect("PluginState::load");
+        instance.call_on_main_thread_callback();
+
+        let cfg = PluginAudioConfiguration {
+            sample_rate: 48_000.0,
+            min_frames_count: 1,
+            max_frames_count: 256,
+        };
+        let stopped = instance
+            .activate(
+                {
+                    let state = state.clone();
+                    move |_, _| make_harness_audio_processor(&state)
+                },
+                cfg,
+            )
+            .expect("activate");
+        let started = stopped.start_processing().expect("start_processing");
+
+        let shared_ptr = extract_plugin_shared(&mut instance);
+        // SAFETY: `shared_ptr` points into the live `instance` owned by this test.
+        let shared = unsafe { &*shared_ptr };
+        assert_eq!(
+            shared
+                .cold
+                .applied_oversample_factor
+                .load(Ordering::Relaxed),
+            expect_applied.to_f32() as u32,
+            "{model_file} ({requested:?}): applied_oversample_factor mismatch"
+        );
+        assert_eq!(
+            shared.cold.current_os_latency.load(Ordering::Relaxed),
+            expect_os_latency,
+            "{model_file} ({requested:?}): current_os_latency mismatch"
+        );
+
+        let mut bufs = test_util::StereoTestBuffers::new(256, 0.1, 0.1);
+        let mut restarts = 0usize;
+        let mut active = Some(started);
+
+        for block in 0..500usize {
+            let mut in_buf = EventBuffer::new();
+            if block == 20 {
+                in_buf.push(&ParamValueEvent::new(
+                    0,
+                    ClapId::new(PARAM_OUTPUT_LIMIT),
+                    Pckn::match_all(),
+                    1.0,
+                ));
+            }
+            let proc = active.as_mut().expect("processor active");
+            {
+                let mut in_ch = [bufs.in_l.as_mut_slice(), bufs.in_r.as_mut_slice()];
+                let in_audio = bufs.input_ports.with_input_buffers([AudioPortBuffer {
+                    latency: 0,
+                    channels: AudioPortBufferType::f32_input_only(
+                        in_ch.iter_mut().map(InputChannel::constant),
+                    ),
+                }]);
+                let out_ch = [bufs.out_l.as_mut_slice(), bufs.out_r.as_mut_slice()];
+                let mut out_audio = bufs.output_ports.with_output_buffers([AudioPortBuffer {
+                    latency: 0,
+                    channels: AudioPortBufferType::f32_output_only(out_ch.into_iter()),
+                }]);
+                let in_ev = InputEvents::from_buffer(&in_buf);
+                let mut out_ev = OutputEvents::from_buffer(&mut bufs.output_events_buffer);
+                proc.process(&in_audio, &mut out_audio, &in_ev, &mut out_ev, None, None)
+                    .expect("process");
+            }
+            for &s in bufs.out_l.iter().chain(bufs.out_r.iter()) {
+                assert!(
+                    s.is_finite(),
+                    "{model_file} ({requested:?}) block {block}: non-finite"
+                );
+            }
+            if state.restart_requested.swap(false, Ordering::SeqCst) {
+                restarts += 1;
+                assert!(
+                    restarts <= 5,
+                    "{model_file} ({requested:?}): restart loop detected (restarts={restarts} at block {block})"
+                );
+                let st = active.take().expect("active").stop_processing();
+                instance.deactivate(st);
+                instance.call_on_main_thread_callback();
+                let st2 = instance
+                    .activate(
+                        {
+                            let state = state.clone();
+                            move |_, _| make_harness_audio_processor(&state)
+                        },
+                        cfg,
+                    )
+                    .expect("reactivate");
+                active = Some(st2.start_processing().expect("restart_processing"));
+            }
+        }
+
+        assert_eq!(
+            restarts, 0,
+            "{model_file} ({requested:?}): PARAM_OUTPUT_LIMIT must not trigger oversample restart loop"
+        );
+        let restart_events = state
+            .snapshot()
+            .into_iter()
+            .filter(|e| matches!(e, HostEvent::RestartRequested))
+            .count();
+        assert_eq!(
+            restart_events, 0,
+            "{model_file} ({requested:?}): unexpected RestartRequested events"
+        );
+
+        let st = active.take().expect("active").stop_processing();
+        let mut proc_stopped = st;
+        if let Some((lstm_factor, lstm_latency)) = then_switch_to_lstm {
+            let lstm_path = test_util::model_path("lstm.nam");
+            let mt = extract_plugin_main_thread(&mut instance);
+            // SAFETY: `mt` points into the live `instance` owned by this test.
+            unsafe { &*mt }
+                .load_model(&lstm_path)
+                .expect("load lstm.nam");
+            // Handle the staged restart triggered by latency 0 -> 12/18.
+            instance.deactivate(proc_stopped);
+            state.restart_requested.store(false, Ordering::SeqCst);
+            instance.call_on_main_thread_callback();
+            proc_stopped = instance
+                .activate(
+                    {
+                        let state = state.clone();
+                        move |_, _| make_harness_audio_processor(&state)
+                    },
+                    cfg,
+                )
+                .expect("activate after switching to lstm");
+            assert_eq!(
+                shared
+                    .cold
+                    .applied_oversample_factor
+                    .load(Ordering::Relaxed),
+                lstm_factor.to_f32() as u32,
+                "{model_file} -> lstm ({requested:?}): preserved oversample request was lost"
+            );
+            assert_eq!(
+                shared.cold.current_os_latency.load(Ordering::Relaxed),
+                lstm_latency,
+                "{model_file} -> lstm ({requested:?}): OS latency mismatch after switch"
+            );
+        }
+
+        instance.deactivate(proc_stopped);
+    }
+
+    run_case(
+        "linear_mono.nam",
+        OversampleFactor::X2,
+        OversampleFactor::Off,
+        0,
+        Some((OversampleFactor::X2, OS_NATIVE_X2)),
+    );
+    run_case(
+        "linear_mono.nam",
+        OversampleFactor::X4,
+        OversampleFactor::Off,
+        0,
+        Some((OversampleFactor::X4, OS_NATIVE_X4)),
+    );
+    run_case(
+        "linear_1x2.nam",
+        OversampleFactor::X2,
+        OversampleFactor::Off,
+        0,
+        Some((OversampleFactor::X2, OS_NATIVE_X2)),
+    );
+    run_case(
+        "linear_1x2.nam",
+        OversampleFactor::X4,
+        OversampleFactor::Off,
+        0,
+        Some((OversampleFactor::X4, OS_NATIVE_X4)),
+    );
+    // Controls: Off and LSTM
+    run_case(
+        "linear_mono.nam",
+        OversampleFactor::Off,
+        OversampleFactor::Off,
+        0,
+        None,
+    );
+    run_case(
+        "lstm.nam",
+        OversampleFactor::X2,
+        OversampleFactor::X2,
+        OS_NATIVE_X2,
+        None,
+    );
+    run_case(
+        "lstm.nam",
+        OversampleFactor::X4,
+        OversampleFactor::X4,
+        OS_NATIVE_X4,
+        None,
+    );
+}

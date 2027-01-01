@@ -14,7 +14,6 @@ pub(super) fn advance_smoother_if_active(smoother: &mut ParamSmoother, n_samples
         for _ in 0..n_samples {
             smoother.tick();
         }
-        smoother.snap_to_target();
     }
 }
 

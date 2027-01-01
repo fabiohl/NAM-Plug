@@ -83,15 +83,18 @@ impl<'a> NamClapMainThread<'a> {
         if gc_saturated {
             return Err(boxed);
         }
+        // Reserve before pushing so the RT thread cannot observe `0` and skip
+        // decrementing if it consumes the rebuild immediately after `push`.
+        self.shared
+            .cold
+            .slimmable_in_flight
+            .fetch_add(1, Ordering::AcqRel);
         match self.slimmable_tx.borrow_mut().push(boxed) {
-            Ok(()) => {
-                self.shared
-                    .cold
-                    .slimmable_in_flight
-                    .fetch_add(1, Ordering::Release);
-                Ok(())
+            Ok(()) => Ok(()),
+            Err(rtrb::PushError::Full(retained)) => {
+                self.shared.cold.decrement_slimmable_in_flight();
+                Err(retained)
             }
-            Err(rtrb::PushError::Full(retained)) => Err(retained),
         }
     }
 

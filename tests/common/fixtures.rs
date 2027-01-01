@@ -12,14 +12,14 @@ use std::path::PathBuf;
 /// Resolves a test model under NAM-Plug's own fixture tree.
 ///
 /// Search order:
-/// 1. `NAM_FIXTURES_DIR/{name}` when set
+/// 1. `NAM_FIXTURES_DIR/{name}` when `NAM_FIXTURES_DIR` is explicitly set (no
+///    silent fallback to the checkout tree, so certified runs cannot mix assets)
 /// 2. `{CARGO_MANIFEST_DIR}/tests/fixtures/models/{name}`
 pub fn model_path(name: &str) -> PathBuf {
-    if let Ok(dir) = std::env::var("NAM_FIXTURES_DIR") {
-        let p = PathBuf::from(dir).join(name);
-        if p.exists() {
-            return p;
-        }
+    if let Ok(dir) = std::env::var("NAM_FIXTURES_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join(name);
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/models")

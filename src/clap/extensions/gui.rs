@@ -59,19 +59,33 @@ fn try_join_until(
 /// Spawns a lightweight "reaper" thread whose sole responsibility is to join
 /// `handle` when the target thread finishes, reclaiming its OS resources.
 ///
-/// # Last resort thread resource cleanup
+/// # Unload safety
 ///
-/// The reaper must only be spawned after every raw pointer held by the target
-/// thread has been invalidated (`alive_fence` lowered): from that point on the
-/// window/dialog event loops are guaranteed no-ops, so the detached interval
-/// can never dereference freed memory.
-fn spawn_reaper(name: &'static str, handle: std::thread::JoinHandle<()>) {
-    std::thread::Builder::new()
+/// Before detaching a thread from teardown, the caller must have both lowered
+/// `alive_fence` (so host/shared pointers are never dereferenced) **and**
+/// pinned this DSO with `RTLD_NODELETE` (so `dlclose()` cannot unmap plugin
+/// code while the thread finishes). If pinning fails, this falls back to a
+/// synchronous `join()` instead of detaching.
+fn join_or_pin_reap(name: &'static str, handle: std::thread::JoinHandle<()>) {
+    let pinned = crate::clap::gui::worker::pin_current_module_for_unload();
+    if !pinned {
+        log::warn!(
+            "NAM-Plug: could not pin DSO with RTLD_NODELETE for {name} — \
+             waiting synchronously so no plugin thread outlives dlclose()"
+        );
+        let _ = handle.join();
+        return;
+    }
+    if let Err(err) = std::thread::Builder::new()
         .name(name.to_string())
         .spawn(move || {
             let _ = handle.join();
         })
-        .ok(); // Spawn failure — the handle is dropped and the OS reclaims.
+    {
+        log::warn!(
+            "NAM-Plug: failed to spawn {name} ({err}); module remains pinned with RTLD_NODELETE"
+        );
+    }
 }
 
 /// Returns true when an environment variable exists and is non-empty.
@@ -156,7 +170,7 @@ impl<'a> NamClapMainThread<'a> {
             if let Some(h) = lock_cold(sink, "dialog_handle_sink").take() {
                 let deadline = std::time::Instant::now() + TEARDOWN_JOIN_TIMEOUT;
                 if let Some(still_running) = try_join_until(h, deadline) {
-                    spawn_reaper("nam-dialog-reaper", still_running);
+                    join_or_pin_reap("nam-dialog-reaper", still_running);
                 }
             }
         }
@@ -173,11 +187,11 @@ impl<'a> NamClapMainThread<'a> {
         {
             log::warn!(
                 "NAM-Plug: model loader thread did not exit within {:?} — \
-                 handing it to the reaper (thread holds no valid raw pointers \
+                 pinning module / reaping (thread holds no valid raw pointers \
                  once the fence is lowered)",
                 TEARDOWN_JOIN_TIMEOUT
             );
-            spawn_reaper("nam-model-loader-reaper", still_running);
+            join_or_pin_reap("nam-model-loader-reaper", still_running);
         }
     }
 
@@ -294,6 +308,7 @@ impl<'a> NamClapMainThread<'a> {
                 backend_text,
                 shared_arc,
                 host,
+                cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             });
         match open_result {
             Ok(weak) => {
@@ -558,24 +573,36 @@ impl<'a> PluginGuiImpl for NamClapMainThread<'a> {
             );
             return Ok(());
         }
-        if let Some(weak) = self.slint_window.borrow().as_ref().cloned() {
-            let lifecycle = self.gui_lifecycle.get();
-            if let Err(e) = weak.upgrade_in_event_loop(move |w| {
-                if let Err(e) = w.show() {
-                    log::warn!(
-                        "NAM-Plug: Slint window show failed (gui_lifecycle={lifecycle:?}): {e}"
-                    );
-                }
-                // re-arm the telemetry timer with the window.
-                w.invoke_set_telemetry_active(true);
-            }) {
-                log::warn!(
-                    "NAM-Plug: show dispatch failed \
-                     (gui_lifecycle={lifecycle:?}, event loop unavailable): {e:?}"
-                );
+        let Some(weak) = self.slint_window.borrow().as_ref().cloned() else {
+            log::warn!(
+                "NAM-Plug: show() called without an open backend window (gui_lifecycle={lifecycle:?})"
+            );
+            return Ok(());
+        };
+        if let Err(e) = weak.upgrade_in_event_loop(move |w| {
+            if let Err(e) = w.show() {
+                log::warn!("NAM-Plug: Slint window show failed (gui_lifecycle={lifecycle:?}): {e}");
             }
-            self.promote_window_ready();
+            // re-arm the telemetry timer with the window.
+            w.invoke_set_telemetry_active(true);
+        }) {
+            let mut current = self.gui_lifecycle.get();
+            if current == GuiLifecycle::ShowRequested {
+                if let Err(fsm_err) = current.transition(GuiEvent::WindowFailed) {
+                    log::warn!(
+                        "NAM-Plug: failed to roll back ShowRequested after show dispatch error: {fsm_err}"
+                    );
+                } else {
+                    self.gui_lifecycle.set(current);
+                }
+            }
+            log::warn!(
+                "NAM-Plug: show dispatch failed \
+                 (gui_lifecycle={current:?}, event loop unavailable): {e:?}"
+            );
+            return Err(PluginError::Message("GUI event loop unavailable"));
         }
+        self.promote_window_ready();
         Ok(())
     }
 

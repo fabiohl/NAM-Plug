@@ -85,7 +85,9 @@ mod tests {
             // Two distinct pinned cores are required for the exact-CPU
             // telemetry assertions; single-core environments cannot provide
             // them (the sentinel-based assertions below still hold).
-            eprintln!("skipping: fewer than 2 CPUs available");
+            eprintln!(
+                "TEST_RESULT[rt_thread_migration]=GAP:fewer_than_2_cpus (available_parallelism < 2)"
+            );
             return;
         }
 

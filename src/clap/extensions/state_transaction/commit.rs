@@ -30,6 +30,41 @@ use local::local_commit;
 /// Monotonic generation tag for restore transactions.
 static NEXT_RESTORE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+/// Stores the core processing parameter values into their UI-to-RT atomics.
+/// Shared by the audio thread (when applying a `RestoreTxn` in-block so any
+/// subsequent host automation is preserved across the ack phase) and main-thread
+/// local commits. Performs relaxed atomic stores only — never allocates or locks.
+pub(crate) fn store_param_atomics(
+    ui_to_rt: &crate::clap::plugin::UiToRt,
+    params: &RtProcessingParams,
+) {
+    use crate::clap::extensions::params::bypass_bool_to_u32;
+    ui_to_rt
+        .param_input_gain
+        .store(params.input_gain_db.to_bits(), Ordering::Relaxed);
+    ui_to_rt
+        .param_output_gain
+        .store(params.output_gain_db.to_bits(), Ordering::Relaxed);
+    ui_to_rt
+        .param_gate_thresh
+        .store(params.gate_threshold_db.to_bits(), Ordering::Relaxed);
+    ui_to_rt
+        .param_bypass
+        .store(bypass_bool_to_u32(params.bypass), Ordering::Relaxed);
+    ui_to_rt
+        .param_adaptive_compute
+        .store(params.adaptive_compute as u32, Ordering::Relaxed);
+    ui_to_rt
+        .param_slim_override
+        .store(params.slim_override as u32, Ordering::Relaxed);
+    ui_to_rt
+        .param_oversample
+        .store(params.oversample.to_f32() as u32, Ordering::Relaxed);
+    ui_to_rt
+        .param_activation
+        .store(params.activation_precision as u32, Ordering::Relaxed);
+}
+
 /// Stores the conditioning flags into their UI-to-RT atomics. Shared by the audio thread
 /// (which applies the package in-block) and the main-thread publication paths; it only
 /// performs relaxed atomic stores and never allocates or locks.
@@ -162,6 +197,12 @@ fn atomic_commit(
     let latency_differs =
         stream_latency_differs || cabsim_latency_differs || os_differs || sri_os_latency_differs;
 
+    main_thread
+        .shared
+        .cold
+        .latest_restore_generation
+        .fetch_max(txn.generation, Ordering::AcqRel);
+
     if !latency_differs {
         // Same latency ⇒ continuous atomic restore through SPSC (ack-gated).
         // Clear any superseded staged items on the main thread.
@@ -188,6 +229,9 @@ fn atomic_commit(
                 Ordering::Release,
             );
         }
+        // Supersede any pending continuous restore so its delayed ack can
+        // never publish stale state over the newly staged restart package.
+        *main_thread.pending_restore.borrow_mut() = None;
         *main_thread.staged_swap.borrow_mut() = None;
         *main_thread.staged_restore.borrow_mut() = Some(StagedRestore { txn, publish });
         main_thread.host.request_restart();

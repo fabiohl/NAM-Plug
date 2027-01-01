@@ -86,31 +86,10 @@ impl NamClapProcessor<'_> {
                     PARAM_GATE_MODE => self.set_gate_mode(val),
                     PARAM_GATE_PROFILE => self.set_gate_profile(val),
                     PARAM_CAB_BYPASS => self.set_cab_bypass(val),
-                    PARAM_IR_LEVEL_POLICY => {
-                        let prev = self
-                            .shared
-                            .cold
-                            .ir_level_policy
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        let _ = self.param_target().apply(id, val, false, true);
-                        let next = self
-                            .shared
-                            .ui_to_rt
-                            .param_ir_level_policy
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        if next != prev {
-                            self.shared
-                                .cold
-                                .ir_level_policy
-                                .store(next, std::sync::atomic::Ordering::Relaxed);
-                            self.shared
-                                .cold
-                                .ui_ir_policy_rebuild_pending
-                                .store(true, std::sync::atomic::Ordering::Release);
-                            self.host.request_callback();
-                        }
-                    }
-                    PARAM_DC_BLOCKER | PARAM_GATE_ACTIVE | PARAM_OUTPUT_LIMIT => {
+                    PARAM_IR_LEVEL_POLICY
+                    | PARAM_DC_BLOCKER
+                    | PARAM_GATE_ACTIVE
+                    | PARAM_OUTPUT_LIMIT => {
                         let _ = self.param_target().apply(id, val, false, true);
                     }
                     _ => continue,
@@ -148,5 +127,6 @@ impl NamClapProcessor<'_> {
         // reach the orchestrator's block-boundary hook, so consume the restart
         // latch on this off-DSP flush path too.
         self.maybe_request_restart();
+        self.maybe_request_ir_policy_rebuild();
     }
 }

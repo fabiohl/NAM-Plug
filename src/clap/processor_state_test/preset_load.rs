@@ -454,13 +454,24 @@ fn test_preset_load_from_plugin_location_error_notifies_plugin_location() {
     assert_eq!(error_events.len(), 1);
     match error_events[0] {
         HostEvent::PresetLoadError {
-            location, load_key, ..
+            location,
+            load_key,
+            os_error,
+            message,
         } => {
             assert_eq!(
                 location, "",
                 "Error callback must notify Location::Plugin (empty location string)"
             );
             assert_eq!(load_key.as_deref(), Some(path_str.as_str()));
+            assert_eq!(
+                *os_error, 0,
+                "Non-OS preset load failure must report os_error=0 per CLAP preset-load.h"
+            );
+            assert!(
+                message.contains("[E"),
+                "Host preset error message must preserve NAM error code, got: {message}"
+            );
         }
         _ => unreachable!(),
     }
@@ -538,14 +549,22 @@ fn test_toctou_rejection_on_file_modification_during_load() {
         HostEvent::PresetLoadError {
             location,
             load_key,
+            os_error,
             message,
-            ..
         } => {
             assert_eq!(location, temp_c.to_str().unwrap());
             assert_eq!(load_key, &Some("toctou-key".to_string()));
+            assert_eq!(
+                *os_error, 0,
+                "Non-OS TOCTOU preset failure must report os_error=0 per CLAP preset-load.h"
+            );
             assert!(
                 message.contains("arquivo modificado durante a carga"),
                 "Host error message was: {message}"
+            );
+            assert!(
+                message.contains("[E"),
+                "Host preset error message must preserve NAM error code, got: {message}"
             );
         }
         _ => unreachable!(),

@@ -145,11 +145,11 @@ pub(super) fn build_oversample(
     };
 
     let sri = match resolution.build {
-        Some(build) => Some(Box::new(SriBankPair {
+        Some(build) => Some(Box::new(Some(SriBankPair {
             generation,
             l: build.l,
             r: build.r,
-        })),
+        }))),
         None => None,
     };
     OversampleRebuildOutcome::Ready(Box::new(engines.0), Box::new(engines.1), sri)
@@ -278,11 +278,11 @@ pub(crate) fn build_oversample_inline(
     let resolution = resolve_rebuild_factor(cold, requested);
     let factor = resolution.factor;
     let sri = match resolution.build {
-        Some(build) => Some(Box::new(SriBankPair {
+        Some(build) => Some(Box::new(Some(SriBankPair {
             generation,
             l: build.l,
             r: build.r,
-        })),
+        }))),
         None => None,
     };
     match (

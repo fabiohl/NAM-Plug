@@ -205,7 +205,10 @@ pub enum ClapParamPayload {
         /// model is `Linear` (intelligent bypass) or the topology is coupled
         /// and therefore not representable by the mono-only bank (D1). In that
         /// state the legacy half-band engines above carry the oversampling.
-        sri: Option<Box<neural_amp_modeler_rs::dsp::oversample::SriBankPair>>,
+        ///
+        /// Wrapped in `Box<Option<_>>` so the audio thread can move the pair
+        /// out and retire the empty shell off-RT via `RetiredBox::SriEnvelope`.
+        sri: Option<Box<Option<neural_amp_modeler_rs::dsp::oversample::SriBankPair>>>,
     },
     /// A complete state restore delivered as ONE command.
     ///

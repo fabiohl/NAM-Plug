@@ -78,11 +78,13 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                     Some(0.0)
                 } else {
                     Some(
-                        self.shared
+                        (self
+                            .shared
                             .cold
                             .model_load_counter
                             .load(std::sync::atomic::Ordering::Relaxed)
-                            as f64,
+                            as f64)
+                            .clamp(0.0, 1000.0),
                     )
                 }
             }
@@ -302,15 +304,21 @@ impl PluginMainThreadParams for NamClapMainThread<'_> {
                         Some(0.0)
                     } else {
                         Some(
-                            self.shared
+                            (self
+                                .shared
                                 .cold
                                 .model_load_counter
                                 .load(std::sync::atomic::Ordering::Relaxed)
-                                as f64,
+                                as f64)
+                                .clamp(0.0, 1000.0),
                         )
                     }
                 } else if let Ok(val) = text_str.parse::<f64>() {
-                    if val.is_finite() { Some(val) } else { None }
+                    if val.is_finite() {
+                        Some(val.clamp(0.0, 1000.0))
+                    } else {
+                        None
+                    }
                 } else {
                     Some(0.0)
                 }

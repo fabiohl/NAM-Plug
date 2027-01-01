@@ -8,21 +8,23 @@
 //! drifts, disappears, or is left unregistered fails the build legibly instead
 //! of silently invalidating downstream parity evidence.
 
+#[path = "common/temp_dir.rs"]
+mod temp_dir;
+
 use neural_amp_modeler_rs::testing::freshness::{FreshnessMode, FreshnessReason, check_freshness};
 use std::path::PathBuf;
+use temp_dir::UniqueTempDir;
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn temp_root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "nam-plug-fixture-freshness-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("tests/fixtures/models")).expect("create temp fixture tree");
-    dir
+fn temp_root(tag: &str) -> UniqueTempDir {
+    let root = UniqueTempDir::new(&format!("nam-plug-fixture-freshness-{tag}"))
+        .expect("create unique temp root");
+    std::fs::create_dir_all(root.path().join("tests/fixtures/models"))
+        .expect("create temp fixture tree");
+    root
 }
 
 #[test]
@@ -47,15 +49,13 @@ fn absent_fixtures_fail_closed() {
     let root = temp_root("fail-closed");
     std::fs::copy(
         manifest_dir().join("tests/fixtures/.manifest.sha256"),
-        root.join("tests/fixtures/.manifest.sha256"),
+        root.path().join("tests/fixtures/.manifest.sha256"),
     )
     .expect("copy manifest into temp root");
 
-    let outcome =
-        check_freshness(&root, FreshnessMode::HardFail).expect("manifest parses in temp root");
+    let outcome = check_freshness(root.path(), FreshnessMode::HardFail)
+        .expect("manifest parses in temp root");
     assert!(!outcome.is_ok());
     assert_eq!(outcome.reason, FreshnessReason::MissingFixtures);
     assert!(!outcome.missing.is_empty());
-
-    let _ = std::fs::remove_dir_all(&root);
 }

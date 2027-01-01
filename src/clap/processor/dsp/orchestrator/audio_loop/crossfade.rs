@@ -150,7 +150,7 @@ pub(super) fn process_crossfade_sub_block(
         let cab_is_stereo_out =
             matches!(*cab.cab_slot, Some(CabSlotDsp::NamModel(ref nam)) if nam.is_stereo_out());
         let tail_mono = process_mono && !amp_is_1to2 && !cab_is_stereo_out;
-        let _drained = drain_tail_into(
+        let drained = drain_tail_into(
             n_samples,
             ctx,
             process_mono,
@@ -161,6 +161,10 @@ pub(super) fn process_crossfade_sub_block(
             shared_sample_rate,
             &[],
         );
+        debug_assert!(drained <= n_samples);
+        // `drain_tail_into` guarantees `buf_out_l/r[..n_samples]` is completely
+        // populated (drained tail + DC decay or clean zeros); crossfade the full
+        // sub-block without exposing stale scratch.
         (n_samples, tail_mono)
     } else {
         let n_o = run_inference_streaming(

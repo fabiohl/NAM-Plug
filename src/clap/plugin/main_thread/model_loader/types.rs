@@ -75,7 +75,7 @@ pub(crate) enum OversampleRebuildOutcome {
     Ready(
         Box<OversampleEngine>,
         Box<OversampleEngine>,
-        Option<Box<SriBankPair>>,
+        Option<Box<Option<SriBankPair>>>,
     ),
     /// `OversampleEngine::new` failed (OOM): the request flag is cleared and a
     /// diagnostic is emitted by the main thread.

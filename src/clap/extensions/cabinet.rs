@@ -17,6 +17,8 @@
 //! Cabinet neural models run at unity gain without applying amp-slot calibration
 //! (`input_level_dbu`, `output_level_dbu`, `loudness`) or WAV `IrLevelPolicy`.
 
+pub use crate::clap::plugin::retired_box::CabMixBuf;
+use crate::clap::plugin::retired_box::RetiredBox;
 use neural_amp_modeler_rs::common::diagnostics::{NamDiagnostic, NamErrorCode, SystemSnapshot};
 use neural_amp_modeler_rs::common::spsc::GcItem;
 use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimPair;
@@ -27,6 +29,11 @@ use neural_amp_modeler_rs::loader::{ChannelMode, ModelLoader, validate_host_mode
 use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// Upper bound matching `StreamingResampleBuffer`'s internal `MAX_MODEL_CAP`
+/// (`MAX_STREAM_BLOCK * 8`). Prevents silent truncation at `MAX_STREAM_BLOCK`
+/// while bounding off-RT scratch allocations.
+const MAX_CAB_MODEL_BLOCK: usize = MAX_STREAM_BLOCK.saturating_mul(8);
 
 /// Supported file formats for the single cabinet slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -195,8 +202,9 @@ impl CabUiMeta {
 /// Neural cabinet processor state stored inside [`CabSlotDsp::NamModel`].
 ///
 /// Kept unboxed intentionally so RT GC retirement decomposes its heap-allocated
-/// members (`model_l`, `model_r`, `stream`) directly into [`GcItem::Model`] and
-/// [`GcItem::Streaming`] with **zero** audio-thread deallocations and no engine changes.
+/// members (`model_l`, `model_r`, `stream`, `mono_mix_buf`) directly into
+/// [`GcItem::Model`], [`GcItem::Streaming`], and [`RetiredBox::CabMixBuf`] with
+/// **zero** audio-thread deallocations and no engine changes.
 pub struct CabNamSlot {
     /// Left-channel (or coupled `1 -> 2`) neural cabinet model.
     pub model_l: Box<StaticModel>,
@@ -205,7 +213,10 @@ pub struct CabNamSlot {
     /// Dedicated bidirectional host<->model streaming resampler (strict block cardinality).
     pub stream: Box<StreamingResampleBuffer>,
     /// Pre-allocated mono-downmix scratch (`0.5 * (L + R)`) for `1 -> 2` models fed stereo audio.
-    pub mono_mix_buf: Box<[f32]>,
+    /// Retired off-RT via [`RetiredBox::CabMixBuf`] so no heap drop ever runs on the audio thread.
+    pub mono_mix_buf: Option<Box<CabMixBuf>>,
+    /// Worst-case model-rate chunk size configured on `model_l` (and `model_r`).
+    pub max_model_block: usize,
     /// Native sample rate of the neural cabinet model (Hz).
     pub model_rate: u32,
     /// Host sample rate this slot's resampler was built for (Hz).
@@ -288,6 +299,7 @@ impl CabNamSlot {
             return;
         }
         let max_chunk = self.stream.max_block().max(1);
+        let max_model_block = self.max_model_block;
         let model_l = &mut self.model_l;
         let model_r = &mut self.model_r;
         let mono_mix_buf = &mut self.mono_mix_buf;
@@ -301,37 +313,79 @@ impl CabNamSlot {
                 &mut out_l[offset..end],
                 &mut out_r[offset..end],
                 |ml_in, mr_in, ml_out, mr_out| {
-                    let n_mod = ml_out.len();
+                    let n_mod = ml_out
+                        .len()
+                        .min(ml_in.len())
+                        .min(mr_in.len())
+                        .min(mr_out.len());
+                    if n_mod == 0 || max_model_block == 0 {
+                        return 0;
+                    }
                     if is_one_to_two {
-                        let in_ptr = if process_mono {
-                            ml_in.as_ptr()
+                        let chunk_cap = if process_mono {
+                            max_model_block
                         } else {
-                            let mix_n = n_mod
-                                .min(ml_in.len())
-                                .min(mr_in.len())
-                                .min(mono_mix_buf.len());
-                            for i in 0..mix_n {
-                                mono_mix_buf[i] = 0.5 * (ml_in[i] + mr_in[i]);
-                            }
-                            mono_mix_buf.as_ptr()
+                            let mix_len = mono_mix_buf.as_deref().map_or(0, CabMixBuf::len);
+                            max_model_block.min(mix_len)
                         };
-                        let in_ptrs = [in_ptr];
-                        let out_ptrs = [ml_out.as_mut_ptr(), mr_out.as_mut_ptr()];
-                        // SAFETY: `in_ptrs` holds 1 valid mono buffer and `out_ptrs` holds
-                        // 2 disjoint writable stereo planes covering `n_mod` frames.
-                        unsafe {
-                            model_l.process_raw(in_ptrs.as_ptr(), out_ptrs.as_ptr(), n_mod);
+                        if chunk_cap == 0 {
+                            return 0;
+                        }
+                        let mut sub_off = 0usize;
+                        while sub_off < n_mod {
+                            let sub_n = (n_mod - sub_off).min(chunk_cap);
+                            let sub_end = sub_off + sub_n;
+                            let in_ptr = if process_mono {
+                                ml_in[sub_off..sub_end].as_ptr()
+                            } else {
+                                let Some(mix) = mono_mix_buf.as_deref_mut() else {
+                                    return sub_off;
+                                };
+                                let mix_slice = &mut mix.as_mut_slice()[..sub_n];
+                                for ((dst, &l), &r) in mix_slice
+                                    .iter_mut()
+                                    .zip(&ml_in[sub_off..sub_end])
+                                    .zip(&mr_in[sub_off..sub_end])
+                                {
+                                    *dst = 0.5 * (l + r);
+                                }
+                                mix_slice.as_ptr()
+                            };
+                            let in_ptrs = [in_ptr];
+                            let out_ptrs = [
+                                ml_out[sub_off..sub_end].as_mut_ptr(),
+                                mr_out[sub_off..sub_end].as_mut_ptr(),
+                            ];
+                            // SAFETY: `in_ptrs` holds 1 valid mono buffer covering at least
+                            // `sub_n` frames (`sub_n <= mix.len()` in stereo mode and
+                            // `sub_n <= max_model_block`), and `out_ptrs` holds 2 disjoint
+                            // writable stereo planes covering `sub_n` frames.
+                            unsafe {
+                                model_l.process_raw(in_ptrs.as_ptr(), out_ptrs.as_ptr(), sub_n);
+                            }
+                            sub_off = sub_end;
                         }
                     } else {
-                        model_l.process(ml_in, ml_out);
-                        if !process_mono {
-                            if let Some(mr) = model_r.as_mut() {
-                                mr.process(mr_in, mr_out);
+                        let mut sub_off = 0usize;
+                        while sub_off < n_mod {
+                            let sub_n = (n_mod - sub_off).min(max_model_block);
+                            let sub_end = sub_off + sub_n;
+                            model_l
+                                .process(&ml_in[sub_off..sub_end], &mut ml_out[sub_off..sub_end]);
+                            if !process_mono {
+                                if let Some(mr) = model_r.as_mut() {
+                                    mr.process(
+                                        &mr_in[sub_off..sub_end],
+                                        &mut mr_out[sub_off..sub_end],
+                                    );
+                                } else {
+                                    mr_out[sub_off..sub_end]
+                                        .copy_from_slice(&ml_out[sub_off..sub_end]);
+                                }
                             } else {
-                                mr_out.copy_from_slice(ml_out);
+                                mr_out[sub_off..sub_end].copy_from_slice(&ml_out[sub_off..sub_end]);
                             }
-                        } else {
-                            mr_out.copy_from_slice(ml_out);
+                            sub_off = sub_end;
                         }
                     }
                     n_mod
@@ -361,14 +415,21 @@ impl CabNamSlot {
         count
     }
 
-    /// Retires all owned heap allocations into `GcItem`s on the SPSC GC ring. RT-safe.
+    /// Retires all owned heap allocations into `GcItem` / `RetiredBox` sinks off-RT. RT-safe.
     #[inline]
-    pub fn retire_to_gc(self, mut sink: impl FnMut(GcItem)) {
-        sink(GcItem::Model(self.model_l));
+    pub(crate) fn retire_to_gc_and_box(
+        self,
+        mut gc_sink: impl FnMut(GcItem),
+        mut box_sink: impl FnMut(RetiredBox),
+    ) {
+        gc_sink(GcItem::Model(self.model_l));
         if let Some(mr) = self.model_r {
-            sink(GcItem::Model(mr));
+            gc_sink(GcItem::Model(mr));
         }
-        sink(GcItem::Streaming(self.stream));
+        gc_sink(GcItem::Streaming(self.stream));
+        if let Some(buf) = self.mono_mix_buf {
+            box_sink(RetiredBox::CabMixBuf(buf));
+        }
     }
 }
 
@@ -461,7 +522,16 @@ impl CabSlotDsp {
             Self::WavIr(pair) => pair.sample_rate == host_rate,
             Self::NamModel(nam) => {
                 let required = max_block.clamp(1, MAX_STREAM_BLOCK.min(MAX_RESAMP_BUF));
-                nam.host_rate == host_rate && nam.stream.max_block() >= required
+                let required_model =
+                    StreamingResampleBuffer::max_model_samples(required, host_rate, nam.model_rate);
+                nam.host_rate == host_rate
+                    && nam.stream.max_block() >= required
+                    && nam.max_model_block >= required_model
+                    && (!nam.is_stereo_out()
+                        || nam
+                            .mono_mix_buf
+                            .as_deref()
+                            .is_some_and(|b| b.len() >= required_model))
             }
         }
     }
@@ -477,17 +547,30 @@ impl CabSlotDsp {
             }
             Self::NamModel(nam) => {
                 let required = max_block.clamp(1, MAX_STREAM_BLOCK.min(MAX_RESAMP_BUF));
-                nam.host_rate == host_rate && nam.stream.max_block() >= required
+                let required_model =
+                    StreamingResampleBuffer::max_model_samples(required, host_rate, nam.model_rate);
+                nam.host_rate == host_rate
+                    && nam.stream.max_block() >= required
+                    && nam.max_model_block >= required_model
+                    && (!nam.is_stereo_out()
+                        || nam
+                            .mono_mix_buf
+                            .as_deref()
+                            .is_some_and(|b| b.len() >= required_model))
             }
         }
     }
 
     /// Retires all heap-allocated DSP objects off-RT without dropping anything on the audio thread.
     #[inline]
-    pub fn retire_to_gc(self, mut sink: impl FnMut(GcItem)) {
+    pub(crate) fn retire_to_gc_and_box(
+        self,
+        mut gc_sink: impl FnMut(GcItem),
+        box_sink: impl FnMut(RetiredBox),
+    ) {
         match self {
-            Self::WavIr(pair) => sink(GcItem::CabSimPair(pair)),
-            Self::NamModel(nam) => nam.retire_to_gc(sink),
+            Self::WavIr(pair) => gc_sink(GcItem::CabSimPair(pair)),
+            Self::NamModel(nam) => nam.retire_to_gc_and_box(gc_sink, box_sink),
         }
     }
 }
@@ -605,11 +688,18 @@ pub fn build_cab_nam_from_bytes(
             )
         })?;
 
-    // Compute worst-case resampled inner block size so model_l/model_r buffers never overflow.
-    let max_model_block = (((clamped_block as u64 * u64::from(model_rate))
-        .div_ceil(u64::from(safe_host_rate))) as usize
-        + 64)
-        .clamp(64, MAX_STREAM_BLOCK);
+    // Compute exact worst-case model-rate block size matching StreamingResampleBuffer
+    // so model buffers and 1->2 mono-mix scratch never truncate at MAX_STREAM_BLOCK.
+    let max_model_block =
+        StreamingResampleBuffer::max_model_samples(clamped_block, safe_host_rate, model_rate);
+    if max_model_block == 0 || max_model_block > MAX_CAB_MODEL_BLOCK {
+        return Err(Box::new(
+            NamDiagnostic::new(NamErrorCode::OutOfMemory, sys).message(format!(
+                "Cabinet NAM model-rate block size {max_model_block} exceeds limit {MAX_CAB_MODEL_BLOCK} \
+                 (host_rate={safe_host_rate}, model_rate={model_rate}, max_block={clamped_block})"
+            )),
+        ));
+    }
 
     model_l.set_max_buffer_size(max_model_block).map_err(|e| {
         Box::new(
@@ -651,9 +741,13 @@ pub fn build_cab_nam_from_bytes(
     };
 
     let mono_mix_buf = if cab_out_ch == 2 {
-        vec![0.0f32; max_model_block].into_boxed_slice()
+        Some(CabMixBuf::try_new_zeroed(max_model_block).map_err(|e| {
+            Box::new(NamDiagnostic::new(NamErrorCode::OutOfMemory, sys).message(format!(
+                "Failed to allocate cabinet 1->2 mono mix buffer ({max_model_block} samples): {e}"
+            )))
+        })?)
     } else {
-        Box::new([])
+        None
     };
 
     let slot = CabNamSlot {
@@ -661,6 +755,7 @@ pub fn build_cab_nam_from_bytes(
         model_r,
         stream,
         mono_mix_buf,
+        max_model_block,
         model_rate,
         host_rate: safe_host_rate,
         latency_samples,

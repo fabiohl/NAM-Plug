@@ -121,10 +121,15 @@ pub(super) struct ParamCommitPayload {
     pub(super) calibration: crate::clap::extensions::calibration::CalibrationConfig,
     pub(super) gate_mode: crate::clap::extensions::gate_mode::GateMode,
     pub(super) cab_bypass: bool,
+    /// When `false` (ack path for a transaction the audio thread already
+    /// applied), RT parameter atomics are left untouched so host automation
+    /// applied between push and ack is never overwritten.
+    pub(super) publish_rt_atomics: bool,
 }
 
-/// Applies restored parameters to `main_thread.params`, publishes RT atomics,
-/// clears in-flight mirrors, and returns after releasing every `RefCell` borrow.
+/// Applies restored parameters to `main_thread.params`, publishes RT atomics
+/// (when not already applied on RT), clears in-flight mirrors, and returns
+/// after releasing every `RefCell` borrow.
 pub(super) fn commit_params_and_rt_atomics(
     main_thread: &NamClapMainThread,
     mode: &RestoreMode,
@@ -150,7 +155,12 @@ pub(super) fn commit_params_and_rt_atomics(
             }
         }
 
-        if let RestoreMode::Full = mode {
+        // Update persisted model identity on Full restores (including clear)
+        // AND on Preset restores that actually replaced the loaded model. A
+        // preset without a model preserves the existing model identity.
+        let update_model_identity =
+            matches!(mode, RestoreMode::Full) || payload.model_path_on_disk.is_some();
+        if update_model_identity {
             mt_params.model_path = payload.model_path_on_disk;
             mt_params.model_basename = payload.model_basename;
             mt_params.model_hash = payload.model_hash;
@@ -161,61 +171,65 @@ pub(super) fn commit_params_and_rt_atomics(
             }
         }
 
-        use crate::clap::extensions::params::bypass_bool_to_u32;
-        main_thread
-            .shared
-            .ui_to_rt
-            .param_input_gain
-            .store(mt_params.input_gain_db.to_bits(), Ordering::Relaxed);
-        main_thread
-            .shared
-            .ui_to_rt
-            .param_output_gain
-            .store(mt_params.output_gain_db.to_bits(), Ordering::Relaxed);
-        main_thread
-            .shared
-            .ui_to_rt
-            .param_gate_thresh
-            .store(mt_params.gate_threshold_db.to_bits(), Ordering::Relaxed);
-        main_thread
-            .shared
-            .ui_to_rt
-            .param_bypass
-            .store(bypass_bool_to_u32(mt_params.bypass), Ordering::Relaxed);
-        main_thread
-            .shared
-            .ui_to_rt
-            .param_adaptive_compute
-            .store(mt_params.adaptive_compute as u32, Ordering::Relaxed);
-        main_thread
-            .shared
-            .ui_to_rt
-            .param_slim_override
-            .store(mt_params.slim_override as u32, Ordering::Relaxed);
-        main_thread
-            .shared
-            .ui_to_rt
-            .param_oversample
-            .store(mt_params.oversample.to_f32() as u32, Ordering::Relaxed);
-        main_thread
-            .shared
-            .ui_to_rt
-            .param_activation
-            .store(mt_params.activation_precision as u32, Ordering::Relaxed);
+        if payload.publish_rt_atomics {
+            use crate::clap::extensions::params::bypass_bool_to_u32;
+            main_thread
+                .shared
+                .ui_to_rt
+                .param_input_gain
+                .store(mt_params.input_gain_db.to_bits(), Ordering::Relaxed);
+            main_thread
+                .shared
+                .ui_to_rt
+                .param_output_gain
+                .store(mt_params.output_gain_db.to_bits(), Ordering::Relaxed);
+            main_thread
+                .shared
+                .ui_to_rt
+                .param_gate_thresh
+                .store(mt_params.gate_threshold_db.to_bits(), Ordering::Relaxed);
+            main_thread
+                .shared
+                .ui_to_rt
+                .param_bypass
+                .store(bypass_bool_to_u32(mt_params.bypass), Ordering::Relaxed);
+            main_thread
+                .shared
+                .ui_to_rt
+                .param_adaptive_compute
+                .store(mt_params.adaptive_compute as u32, Ordering::Relaxed);
+            main_thread
+                .shared
+                .ui_to_rt
+                .param_slim_override
+                .store(mt_params.slim_override as u32, Ordering::Relaxed);
+            main_thread
+                .shared
+                .ui_to_rt
+                .param_oversample
+                .store(mt_params.oversample.to_f32() as u32, Ordering::Relaxed);
+            main_thread
+                .shared
+                .ui_to_rt
+                .param_activation
+                .store(mt_params.activation_precision as u32, Ordering::Relaxed);
+        }
     }
-    main_thread
-        .shared
-        .store_calibration_config(payload.calibration);
+    if payload.publish_rt_atomics {
+        main_thread
+            .shared
+            .store_calibration_config(payload.calibration);
+        main_thread.shared.store_gate_mode(payload.gate_mode);
+        main_thread.shared.store_cab_bypass(payload.cab_bypass);
+    }
     *lock_cold(
         &main_thread.shared.cold.in_flight_calibration,
         "in_flight_calibration",
     ) = None;
-    main_thread.shared.store_gate_mode(payload.gate_mode);
     *lock_cold(
         &main_thread.shared.cold.in_flight_gate_mode,
         "in_flight_gate_mode",
     ) = None;
-    main_thread.shared.store_cab_bypass(payload.cab_bypass);
     *lock_cold(
         &main_thread.shared.cold.in_flight_cab_bypass,
         "in_flight_cab_bypass",
@@ -276,6 +290,27 @@ pub(crate) fn publish_restore(publish: RestorePublish, main_thread: &NamClapMain
     } else {
         RestoreMode::ForPreset
     };
+
+    // Stale ack guard: never let an older restore transaction clobber UI,
+    // identity, or atomics after a newer transaction was staged or applied.
+    let latest_gen = main_thread
+        .shared
+        .cold
+        .latest_restore_generation
+        .load(Ordering::Acquire);
+    let last_applied = main_thread
+        .shared
+        .cold
+        .last_applied_generation
+        .load(Ordering::Acquire);
+    if generation != 0 && (generation < latest_gen || generation < last_applied) {
+        log::debug!(
+            "NAM-Plug: ignoring stale restore publication (gen={generation}, \
+             latest={latest_gen}, applied={last_applied})"
+        );
+        return;
+    }
+    let already_applied_on_rt = generation != 0 && last_applied == generation;
 
     // ── Model publication (only after the audio thread applied the package) ──
     if let Some(model) = model {
@@ -353,17 +388,12 @@ pub(crate) fn publish_restore(publish: RestorePublish, main_thread: &NamClapMain
             calibration,
             gate_mode,
             cab_bypass,
+            publish_rt_atomics: !already_applied_on_rt,
         },
     );
     // The audio thread already stores these flags while applying this generation;
     // re-storing them here would overwrite a newer GUI/host change made in between.
-    if main_thread
-        .shared
-        .cold
-        .last_applied_generation
-        .load(Ordering::Relaxed)
-        != generation
-    {
+    if !already_applied_on_rt {
         store_conditioning_atomics(&main_thread.shared.ui_to_rt, conditioning);
     }
     main_thread.shared.bump_generation();
