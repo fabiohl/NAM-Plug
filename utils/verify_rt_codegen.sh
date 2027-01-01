@@ -197,7 +197,7 @@ FILTER_ARGS=(--full "$ASM_INPUT" --filtered "$ASM_FILTERED" --summary "$ASM_SUMM
 [ "$TEST_SYNTHETIC" -eq 1 ] && FILTER_ARGS+=(--test-synthetic-violation)
 
 if ! "$FILTER" "${FILTER_ARGS[@]}" >> "$CUR_LOG" 2>&1; then
-    cat "$ASM_SUMMARY" 2>/dev/null >> "$CUR_LOG" || true
+    cat "$ASM_SUMMARY" 2>/dev/null | tee -a "$CUR_LOG" >&2 || true
     echo "RT codegen gate FAILED (see summary above)." >&2
     FAILS+=("filter")
     emit "PHASE: $PHASE_NAME FAIL rc=1 log=$CUR_LOG (RT codegen verification failed for $TARGET_BIN)"
