@@ -256,15 +256,60 @@ unsafe fn sanitize_copy_peak_sum_sq_avx2(src: &[f32], dst: &mut [f32]) -> (f32, 
 
     let mut i = 0;
 
-    // SAFETY: the loop guard keeps every 8-lane load/store within `src` and
-    // `dst` (`i + 8 <= len`). AVX2 and FMA are enabled by `#[target_feature]`.
+    // SAFETY: the loop guards keep every 8-lane load/store within `src` and
+    // `dst` (`i + 16 <= len` and `i + 8 <= len`). AVX2 and FMA are enabled by
+    // `#[target_feature]`.
     let (mut peak, mut sum_sq) = unsafe {
         let abs_mask_i = _mm256_set1_epi32(0x7FFF_FFFF);
         let inf_i = _mm256_set1_epi32(0x7F80_0000);
         let min_normal_i = _mm256_set1_epi32(0x0080_0000);
         let zero_i = _mm256_setzero_si256();
-        let mut max_v = _mm256_setzero_ps();
-        let mut sum_v = _mm256_setzero_ps();
+        let mut max_v0 = _mm256_setzero_ps();
+        let mut max_v1 = _mm256_setzero_ps();
+        let mut sum_v0 = _mm256_setzero_ps();
+        let mut sum_v1 = _mm256_setzero_ps();
+
+        // Unroll 2x with independent accumulators to overlap the integer
+        // bitwise subnormal check with the 4-cycle FMA dependency chain.
+        while i + 16 <= len {
+            let v0 = _mm256_loadu_ps(src.as_ptr().add(i));
+            let v1 = _mm256_loadu_ps(src.as_ptr().add(i + 8));
+
+            let abs_i0 = _mm256_and_si256(_mm256_castps_si256(v0), abs_mask_i);
+            let abs_i1 = _mm256_and_si256(_mm256_castps_si256(v1), abs_mask_i);
+
+            let finite0 = _mm256_cmpgt_epi32(inf_i, abs_i0);
+            let finite1 = _mm256_cmpgt_epi32(inf_i, abs_i1);
+
+            let is_sub0 = _mm256_and_si256(
+                _mm256_cmpgt_epi32(abs_i0, zero_i),
+                _mm256_cmpgt_epi32(min_normal_i, abs_i0),
+            );
+            let is_sub1 = _mm256_and_si256(
+                _mm256_cmpgt_epi32(abs_i1, zero_i),
+                _mm256_cmpgt_epi32(min_normal_i, abs_i1),
+            );
+
+            let keep_ps0 = _mm256_castsi256_ps(_mm256_andnot_si256(is_sub0, finite0));
+            let keep_ps1 = _mm256_castsi256_ps(_mm256_andnot_si256(is_sub1, finite1));
+
+            let clean0 = _mm256_and_ps(v0, keep_ps0);
+            let clean1 = _mm256_and_ps(v1, keep_ps1);
+            _mm256_storeu_ps(dst.as_mut_ptr().add(i), clean0);
+            _mm256_storeu_ps(dst.as_mut_ptr().add(i + 8), clean1);
+
+            let abs_clean0 = _mm256_and_ps(_mm256_castsi256_ps(abs_i0), keep_ps0);
+            let abs_clean1 = _mm256_and_ps(_mm256_castsi256_ps(abs_i1), keep_ps1);
+            max_v0 = _mm256_max_ps(max_v0, abs_clean0);
+            max_v1 = _mm256_max_ps(max_v1, abs_clean1);
+            sum_v0 = _mm256_fmadd_ps(clean0, clean0, sum_v0);
+            sum_v1 = _mm256_fmadd_ps(clean1, clean1, sum_v1);
+
+            i += 16;
+        }
+
+        let mut max_v = _mm256_max_ps(max_v0, max_v1);
+        let mut sum_v = _mm256_add_ps(sum_v0, sum_v1);
 
         while i + 8 <= len {
             let src_ptr = src.as_ptr().add(i);

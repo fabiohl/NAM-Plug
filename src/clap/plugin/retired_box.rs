@@ -77,17 +77,84 @@ pub(crate) enum RetiredBox {
     SriEnvelope(Box<Option<SriBankPair>>),
 }
 
+/// Fixed-capacity lock-free atomic pointer table with an `O(1)` pending count.
+///
+/// `pending` is incremented (`AcqRel`) **before** publishing a slot pointer via
+/// `compare_exchange` and decremented (`Release`) only **after** `drain()`
+/// removes non-null pointers. That ordering guarantees:
+/// - `drain()` never misses a freshly published pointer when it fast-paths on
+///   `pending == 0` (zero `xchg` scans in steady state).
+/// - `free_slots()` is `O(1)` and conservatively bounded (never over-reports
+///   available capacity during a racing push).
+struct OverflowTable<T, const N: usize> {
+    slots: Box<[AtomicPtr<T>; N]>,
+    cursor: AtomicUsize,
+    pending: AtomicUsize,
+}
+
+impl<T, const N: usize> OverflowTable<T, N> {
+    fn new() -> Self {
+        Self {
+            slots: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
+            cursor: AtomicUsize::new(0),
+            pending: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline]
+    fn free_slots(&self) -> usize {
+        N.saturating_sub(self.pending.load(Ordering::Acquire))
+    }
+
+    fn store(&self, raw: *mut T) -> Result<(), *mut T> {
+        // Reserve before publishing so a concurrent `drain()` cannot observe
+        // `pending == 0` after the CAS makes `raw` visible in `slots`.
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        // Relaxed safe: cursor only distributes probe starts; happens-before with off-RT
+        // drain is established by the AcqRel compare_exchange on the slot itself.
+        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % N;
+        for offset in 0..N {
+            let idx = (start + offset) % N;
+            if self.slots[idx]
+                .compare_exchange(ptr::null_mut(), raw, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        self.pending.fetch_sub(1, Ordering::Release);
+        Err(raw)
+    }
+
+    fn drain(&self) -> usize {
+        if self.pending.load(Ordering::Acquire) == 0 {
+            return 0;
+        }
+        let mut drained = 0;
+        for slot in self.slots.iter() {
+            let raw = slot.swap(ptr::null_mut(), Ordering::AcqRel);
+            if !raw.is_null() {
+                // SAFETY: `raw` was produced via `Box::into_raw` on a matching `Box<T>`
+                // and published with `AcqRel` in `store`; `swap(null, AcqRel)` transfers
+                // sole ownership here for off-RT deallocation.
+                drop(unsafe { Box::from_raw(raw) });
+                drained += 1;
+            }
+        }
+        if drained > 0 {
+            self.pending.fetch_sub(drained, Ordering::Release);
+        }
+        drained
+    }
+}
+
 /// Lock-free atomic overflow storage used if both the SPSC ring and the RT
 /// parking lot fill during an unbounded burst without main-thread housekeeping.
 pub(crate) struct RetiredBoxOverflow {
-    cmds: Box<[AtomicPtr<ClapParamPayload>; 256]>,
-    cmd_cursor: AtomicUsize,
-    slims: Box<[AtomicPtr<SlimmableRebuild>; 32]>,
-    slim_cursor: AtomicUsize,
-    cab_mix: Box<[AtomicPtr<CabMixBuf>; 256]>,
-    cab_mix_cursor: AtomicUsize,
-    sri_envelopes: Box<[AtomicPtr<Option<SriBankPair>>; 256]>,
-    sri_cursor: AtomicUsize,
+    cmds: OverflowTable<ClapParamPayload, 256>,
+    slims: OverflowTable<SlimmableRebuild, 32>,
+    cab_mix: OverflowTable<CabMixBuf, 256>,
+    sri_envelopes: OverflowTable<Option<SriBankPair>, 256>,
     /// Monotonic count of boxes discarded or rejected when overflow is full.
     discarded_total: AtomicUsize,
 }
@@ -124,14 +191,10 @@ impl RetiredBoxOverflow {
     /// Allocates empty atomic overflow tables off-RT (`ColdShared::new`).
     pub(crate) fn new() -> Self {
         Self {
-            cmds: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
-            cmd_cursor: AtomicUsize::new(0),
-            slims: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
-            slim_cursor: AtomicUsize::new(0),
-            cab_mix: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
-            cab_mix_cursor: AtomicUsize::new(0),
-            sri_envelopes: Box::new(std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()))),
-            sri_cursor: AtomicUsize::new(0),
+            cmds: OverflowTable::new(),
+            slims: OverflowTable::new(),
+            cab_mix: OverflowTable::new(),
+            sri_envelopes: OverflowTable::new(),
             discarded_total: AtomicUsize::new(0),
         }
     }
@@ -145,7 +208,7 @@ impl RetiredBoxOverflow {
         let res = match item {
             RetiredBox::Command(b) => {
                 let raw = Box::into_raw(b);
-                match Self::store_ptr(&self.cmds[..], &self.cmd_cursor, raw) {
+                match self.cmds.store(raw) {
                     Ok(()) => Ok(()),
                     Err(raw) => {
                         // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
@@ -156,7 +219,7 @@ impl RetiredBoxOverflow {
             }
             RetiredBox::Slimmable(b) => {
                 let raw = Box::into_raw(b);
-                match Self::store_ptr(&self.slims[..], &self.slim_cursor, raw) {
+                match self.slims.store(raw) {
                     Ok(()) => Ok(()),
                     Err(raw) => {
                         // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
@@ -167,7 +230,7 @@ impl RetiredBoxOverflow {
             }
             RetiredBox::CabMixBuf(b) => {
                 let raw = Box::into_raw(b);
-                match Self::store_ptr(&self.cab_mix[..], &self.cab_mix_cursor, raw) {
+                match self.cab_mix.store(raw) {
                     Ok(()) => Ok(()),
                     Err(raw) => {
                         // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
@@ -178,7 +241,7 @@ impl RetiredBoxOverflow {
             }
             RetiredBox::SriEnvelope(b) => {
                 let raw = Box::into_raw(b);
-                match Self::store_ptr(&self.sri_envelopes[..], &self.sri_cursor, raw) {
+                match self.sri_envelopes.store(raw) {
                     Ok(()) => Ok(()),
                     Err(raw) => {
                         // SAFETY: `raw` was produced by `Box::into_raw(b)` just above
@@ -216,81 +279,30 @@ impl RetiredBoxOverflow {
     /// Returns the number of currently free slots in the command overflow table.
     #[inline]
     pub(crate) fn cmd_free_slots(&self) -> usize {
-        self.cmds
-            .iter()
-            .filter(|slot| slot.load(Ordering::Acquire).is_null())
-            .count()
+        self.cmds.free_slots()
     }
 
     /// Returns the number of currently free slots in the slimmable overflow table.
     #[inline]
     pub(crate) fn slim_free_slots(&self) -> usize {
-        self.slims
-            .iter()
-            .filter(|slot| slot.load(Ordering::Acquire).is_null())
-            .count()
+        self.slims.free_slots()
     }
 
     /// Returns the number of currently free slots in the cabinet mix-buffer overflow table.
     #[inline]
     pub(crate) fn cab_mix_free_slots(&self) -> usize {
-        self.cab_mix
-            .iter()
-            .filter(|slot| slot.load(Ordering::Acquire).is_null())
-            .count()
+        self.cab_mix.free_slots()
     }
 
     /// Returns the number of currently free slots in the SRI envelope overflow table.
     #[inline]
     pub(crate) fn sri_free_slots(&self) -> usize {
-        self.sri_envelopes
-            .iter()
-            .filter(|slot| slot.load(Ordering::Acquire).is_null())
-            .count()
-    }
-
-    fn store_ptr<T>(
-        slots: &[AtomicPtr<T>],
-        cursor: &AtomicUsize,
-        raw: *mut T,
-    ) -> Result<(), *mut T> {
-        let len = slots.len();
-        // Relaxed safe: cursor only distributes probe starts; happens-before with off-RT
-        // drain is established by the AcqRel compare_exchange on the slot itself.
-        let start = cursor.fetch_add(1, Ordering::Relaxed) % len;
-        for offset in 0..len {
-            let idx = (start + offset) % len;
-            if slots[idx]
-                .compare_exchange(ptr::null_mut(), raw, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Ok(());
-            }
-        }
-        Err(raw)
+        self.sri_envelopes.free_slots()
     }
 
     /// Reclaims and drops all queued boxes off-RT.
     pub(crate) fn drain(&self) -> usize {
-        Self::drain_slice(&self.cmds[..])
-            + Self::drain_slice(&self.slims[..])
-            + Self::drain_slice(&self.cab_mix[..])
-            + Self::drain_slice(&self.sri_envelopes[..])
-    }
-
-    fn drain_slice<T>(slots: &[AtomicPtr<T>]) -> usize {
-        let mut drained = 0;
-        for slot in slots {
-            let raw = slot.swap(ptr::null_mut(), Ordering::AcqRel);
-            if !raw.is_null() {
-                // SAFETY: `raw` was produced via `Box::into_raw` on a matching `Box<T>`
-                // and published with `AcqRel` in `store_ptr`; `swap(null, AcqRel)` transfers
-                // sole ownership here for off-RT deallocation.
-                drop(unsafe { Box::from_raw(raw) });
-                drained += 1;
-            }
-        }
-        drained
+        self.cmds.drain() + self.slims.drain() + self.cab_mix.drain() + self.sri_envelopes.drain()
     }
 }
 
