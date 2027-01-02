@@ -28,15 +28,12 @@
 #     thread only ever *receives* an already-boxed bank through the SPSC
 #     envelope.
 #   - `Arc::clone` is a refcount bump, never an allocation — not flagged.
-#   - `extensions/cabinet.rs` is scanned in full; its off-RT builders/UI helpers
-#     (`impl CabUiMeta`, `disambiguated_cab_label`, `prewarm_model_to_completion`,
-#     `build_cab_nam_from_bytes`, `build_cab_nam_slot_for_host`,
-#     `build_cab_nam_from_cold`, `build_cab_nam_from_shared`,
-#     `reset_and_prewarm_off_rt`) are skipped by name. Every remaining item in
-#     the file is reachable from the RT path or is allocation-free.
-#   - `plugin/command_scheduler.rs` is scanned only from
-#     `impl<'a> CommandConsumer<'a> {` onward (the RT-reachable consumer and
-#     `SwapRing` surface); everything above it is the main-thread push path.
+#   - `extensions/cabinet.rs` is scanned in full; its remaining off-RT helpers
+#     (`impl CabUiMeta`, `disambiguated_cab_label`, `reset_and_prewarm_off_rt`)
+#     are skipped by name (the neural builders live in `cabinet/builder.rs`).
+#   - `plugin/command_scheduler/consumer.rs` is scanned in full (the RT
+#     consumer and `SwapRing` surface; the main-thread push path lives in
+#     `command_scheduler/producer.rs`).
 #
 # Exit status: 0 when the scanned code is clean, 1 when any pattern matches
 # (fail-closed). This is a structural guard that complements the dynamic
@@ -95,11 +92,10 @@ BEGIN {
     patterns[33] = "inject_rt_status\\("
     N = 33
     matches = ""
-    saw_cmd_sched = 0
-    cmd_sched_anchor_found = 0
+    saw_cmd_consumer = 0
     for (i = 1; i < ARGC; i++) {
-        if (ARGV[i] ~ /plugin\/command_scheduler\.rs$/) {
-            saw_cmd_sched = 1
+        if (ARGV[i] ~ /plugin\/command_scheduler\/consumer\.rs$/) {
+            saw_cmd_consumer = 1
         }
     }
 }
@@ -200,7 +196,6 @@ FNR == 1 {
     region_depth = 0
     seen_open = 0
     in_block_cm = 0
-    cmd_rt_started = 0
 }
 
 {
@@ -267,26 +262,14 @@ FNR == 1 {
     # --- Off-RT regions inside RT-reachable `extensions/cabinet.rs` ---
     # The RT surface (slot accessors, `process_block`, `drain_tail`,
     # `retire_to_gc`) performs no allocation; every skip below is an
-    # off-RT builder / UI / prewarm helper.
+    # off-RT UI / prewarm helper (neural builders live in `cabinet/builder.rs`).
     if (skipping == 0 && FILENAME ~ /extensions\/cabinet\.rs$/ &&
         ($0 ~ /^[ \t]*impl[ \t]+CabUiMeta[ \t]*\{/ ||
-         $0 ~ /^[ \t]*(pub(\(crate\)|\(super\))?[ \t]+)?fn[ \t]+(disambiguated_cab_label|prewarm_model_to_completion|build_cab_nam_from_bytes|build_cab_nam_slot_for_host|build_cab_nam_from_cold|build_cab_nam_from_shared|reset_and_prewarm_off_rt)[ \t]*\(/)) {
+         $0 ~ /^[ \t]*(pub(\(crate\)|\(super\))?[ \t]+)?fn[ \t]+(disambiguated_cab_label|reset_and_prewarm_off_rt)[ \t]*\(/)) {
         begin_region()
         depth_count(s)
         maybe_close_region()
         next
-    }
-
-    # --- `plugin/command_scheduler.rs`: only the consumer half is RT-reachable ---
-    # Everything above `impl<'a> CommandConsumer<'a> {` is the main-thread
-    # push path (coalescing, boxed payloads) and is skipped wholesale.
-    if (skipping == 0 && FILENAME ~ /plugin\/command_scheduler\.rs$/ && !cmd_rt_started) {
-        if ($0 ~ /^impl<'a> CommandConsumer<'a> \{/) {
-            cmd_rt_started = 1
-            cmd_sched_anchor_found = 1
-        } else {
-            next
-        }
     }
 
     # --- Inside a skip region: only track braces ---
@@ -301,8 +284,8 @@ FNR == 1 {
 }
 
 END {
-    if (saw_cmd_sched && !cmd_sched_anchor_found) {
-        print "rt_alloc_scan.awk: ERROR: anchor `impl<'a> CommandConsumer<'a> {` not found in command_scheduler.rs (fail-closed)" > "/dev/stderr"
+    if (!saw_cmd_consumer) {
+        print "rt_alloc_scan.awk: ERROR: plugin/command_scheduler/consumer.rs missing from scan scope (fail-closed)" > "/dev/stderr"
         exit 1
     }
     if (matches != "") {

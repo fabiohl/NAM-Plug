@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Fábio Henrique de Lima Silva (fhl.bsb@gmail.com) All rights reserved.
 
 use super::*;
+use neural_amp_modeler_rs::common::diagnostics::SystemSnapshot;
 
 fn minimal_linear_json(sample_rate: u32, gear_type: Option<&str>) -> Vec<u8> {
     let meta = match gear_type {

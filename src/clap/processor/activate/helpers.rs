@@ -36,6 +36,80 @@ impl Drop for StagedItemsRollbackGuard<'_, '_> {
     }
 }
 
+/// Snapshot of cold/telemetry metadata restored on drop if `activate()` fails
+/// after publishing the new host-visible configuration.
+pub(super) struct MetadataRollbackGuard<'s> {
+    pub(super) shared: &'s NamClapShared,
+    stream_latency: u32,
+    os_latency: u32,
+    applied_os: u32,
+    cab_latency: u32,
+    cab_tail: u32,
+    current_latency: u32,
+    sample_rate: u32,
+    buffer_size: u32,
+    pub(super) disarmed: bool,
+}
+
+impl<'s> MetadataRollbackGuard<'s> {
+    pub(super) fn snapshot(shared: &'s NamClapShared) -> Self {
+        Self {
+            shared,
+            stream_latency: shared.cold.current_stream_latency.load(Ordering::Relaxed),
+            os_latency: shared.cold.current_os_latency.load(Ordering::Relaxed),
+            applied_os: shared
+                .cold
+                .applied_oversample_factor
+                .load(Ordering::Relaxed),
+            cab_latency: shared.cold.current_cabsim_latency.load(Ordering::Relaxed),
+            cab_tail: shared.rt_to_ui.cabsim_tail_samples.load(Ordering::Relaxed),
+            current_latency: shared.rt_to_ui.current_latency.load(Ordering::Relaxed),
+            sample_rate: shared.cold.sample_rate.load(Ordering::Relaxed),
+            buffer_size: shared.cold.buffer_size.load(Ordering::Relaxed),
+            disarmed: false,
+        }
+    }
+}
+
+impl Drop for MetadataRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            self.shared
+                .cold
+                .current_stream_latency
+                .store(self.stream_latency, Ordering::Relaxed);
+            self.shared
+                .cold
+                .current_os_latency
+                .store(self.os_latency, Ordering::Relaxed);
+            self.shared
+                .cold
+                .applied_oversample_factor
+                .store(self.applied_os, Ordering::Relaxed);
+            self.shared
+                .cold
+                .current_cabsim_latency
+                .store(self.cab_latency, Ordering::Relaxed);
+            self.shared
+                .rt_to_ui
+                .cabsim_tail_samples
+                .store(self.cab_tail, Ordering::Relaxed);
+            self.shared
+                .rt_to_ui
+                .current_latency
+                .store(self.current_latency, Ordering::Relaxed);
+            self.shared
+                .cold
+                .sample_rate
+                .store(self.sample_rate, Ordering::Relaxed);
+            self.shared
+                .cold
+                .buffer_size
+                .store(self.buffer_size, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Constructs a new CabSimPair adapter directly from raw IR samples or fallback storage.
 pub(super) fn build_cab_sim_from_raw_samples(
     shared: &NamClapShared,

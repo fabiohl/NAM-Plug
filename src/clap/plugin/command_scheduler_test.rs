@@ -6,6 +6,7 @@ use crate::clap::plugin::ClapParamPayload;
 use crate::clap::plugin::RestoreTxn;
 use crate::clap::plugin::StructuralKind;
 use neural_amp_modeler_rs::common::params::RtProcessingParams;
+use neural_amp_modeler_rs::common::spsc::SwapRing;
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
